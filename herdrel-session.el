@@ -189,6 +189,35 @@ Falls back to the derived `herdrel.group' label only if no document is loaded."
       (let ((lbl (herdrel-state-label record "herdrel.group")))
         (and (stringp lbl) (not (string-empty-p lbl)) lbl)))))
 
+(defun herdrel-terminal-where (record)
+  "Return `(SPACE . TAB)' parsed read-only from RECORD's `where' label, or nil.
+Herdr App publishes `where' as \"<space> / <tab>\" for external clients;
+`herdrel' reads it without modifying any `herdr-app' state."
+  (let ((raw (herdrel-state-label record "where")))
+    (when (and (stringp raw) (not (string-empty-p (string-trim raw))))
+      (let ((trimmed (string-trim raw)))
+        (if (string-match "\\`\\(.+?\\) / \\(.+\\)\\'" trimmed)
+            (cons (string-trim (match-string 1 trimmed))
+                  (string-trim (match-string 2 trimmed)))
+          (cons trimmed nil))))))
+
+(defun herdrel-terminal-workspace (record)
+  "Return read-only workspace/space label for RECORD.
+Prefers Herdr App's `where' space name, then logical `herdrel' group, then
+the directory basename of RECORD's CWD."
+  (or (car (herdrel-terminal-where record))
+      (herdrel-terminal-group record)
+      (when-let* ((cwd (herdrel-terminal-cwd record))
+                  ((and (stringp cwd) (not (string-empty-p cwd)))))
+        (let ((trimmed (directory-file-name cwd)))
+          (if (or (string-empty-p trimmed) (equal trimmed "/"))
+              "/"
+            (file-name-nondirectory trimmed))))))
+
+(defun herdrel-terminal-tab-name (record)
+  "Return read-only tab label from RECORD's `where' label, or nil."
+  (cdr (herdrel-terminal-where record)))
+
 (defun herdrel-normalize-parent (parent)
   "Normalize PARENT terminal address to match viewing Core's address space."
   (when (and (stringp parent) (not (string-empty-p parent)))

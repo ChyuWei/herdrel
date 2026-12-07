@@ -210,9 +210,155 @@ candidates to live terminals."
   :type 'string
   :group 'herdrel)
 
+(defun herdrel-list--col-pin (rec _depth)
+  "Format pinned indicator column for terminal REC."
+  (if (herdrel-terminal-pinned-p rec)
+      (propertize "★" 'face 'herdrel-pinned)
+    ""))
+
+(defun herdrel-list--col-status (rec _depth)
+  "Format OSC 7501 status column for terminal REC."
+  (herdrel-ui--format-status rec))
+
+(defun herdrel-list--col-address (rec depth)
+  "Format Core address column for terminal REC at tree DEPTH."
+  (let ((addr (or (plist-get rec :address) "")))
+    (if (> depth 0)
+        (concat (make-string (* 2 (1- depth)) ?\s)
+                herdrel-list-subagent-prefix
+                addr)
+      addr)))
+
+(defun herdrel-list--col-agent (rec _depth)
+  "Format agent/program name column for terminal REC."
+  (let* ((status (plist-get rec :status))
+         (app (and (listp status) (plist-get status :app)))
+         (tpl (plist-get rec :template))
+         (fg (plist-get (plist-get rec :foreground) :name)))
+    (or (and (stringp app) (not (string-empty-p app)) app)
+        (and (stringp tpl) (not (string-empty-p tpl)) tpl)
+        (and (stringp fg) (not (string-empty-p fg)) fg)
+        "")))
+
+(defun herdrel-list--col-group (rec _depth)
+  "Format logical group column for terminal REC."
+  (or (herdrel-terminal-group rec) ""))
+
+(defun herdrel-list--col-workspace (rec _depth)
+  "Format read-only workspace/space column for terminal REC."
+  (or (herdrel-terminal-workspace rec) ""))
+
+(defun herdrel-list--col-name (rec _depth)
+  "Format display name/title column for terminal REC."
+  (herdrel-terminal-display-name rec))
+
+(defun herdrel-list--col-machine (rec _depth)
+  "Format Core machine column for terminal REC."
+  (or (herdrel-address-machine (plist-get rec :address)) "local"))
+
+(defun herdrel-list--col-foreground (rec _depth)
+  "Format foreground process name column for terminal REC."
+  (let ((fg (plist-get (plist-get rec :foreground) :name)))
+    (if (stringp fg) fg "")))
+
+(defun herdrel-list--col-cwd (rec _depth)
+  "Format working directory column for terminal REC."
+  (propertize (abbreviate-file-name (or (herdrel-terminal-cwd rec) ""))
+              'face 'shadow))
+
+(defun herdrel-list--col-foreground-cwd (rec _depth)
+  "Format combined foreground process and CWD column for terminal REC."
+  (let* ((fg (plist-get (plist-get rec :foreground) :name))
+         (cwd (abbreviate-file-name (or (herdrel-terminal-cwd rec) ""))))
+    (if (and (stringp fg) (not (string-empty-p fg)))
+        (format "%s  %s" fg (propertize cwd 'face 'shadow))
+      (propertize cwd 'face 'shadow))))
+
+(defvar herdrel-list-column-specs
+  `((pin            . ("P" 2 t ,#'herdrel-list--col-pin))
+    (status         . ("Status" 11 t ,#'herdrel-list--col-status))
+    (address        . ("Address" 16 t ,#'herdrel-list--col-address))
+    (agent          . ("Agent" 12 t ,#'herdrel-list--col-agent))
+    (workspace      . ("Workspace" 16 t ,#'herdrel-list--col-workspace))
+    (group          . ("Group" 12 t ,#'herdrel-list--col-group))
+    (name           . ("Name / Title" 26 t ,#'herdrel-list--col-name))
+    (machine        . ("Machine" 10 t ,#'herdrel-list--col-machine))
+    (foreground     . ("Foreground" 14 t ,#'herdrel-list--col-foreground))
+    (cwd            . ("CWD" 0 nil ,#'herdrel-list--col-cwd))
+    (foreground-cwd . ("Foreground / CWD" 0 nil ,#'herdrel-list--col-foreground-cwd)))
+  "Built-in column definitions for `herdrel-list-columns'.
+Each entry is `(KEY . (TITLE WIDTH SORTABLE FORMAT-FN))' where FORMAT-FN
+is called with `(RECORD DEPTH)' and returns a display string.")
+
+(defcustom herdrel-list-columns
+  '(pin status address group name machine foreground-cwd)
+  "Ordered columns displayed in `herdrel-list'.
+Each element may be:
+- A built-in column key from `herdrel-list-column-specs': `pin', `status',
+  `address', `agent', `workspace', `group', `name', `machine', `foreground',
+  `cwd', or `foreground-cwd'.
+- A cons `(KEY . WIDTH)' overriding the width of a built-in column.
+- A custom list `(TITLE WIDTH SORTABLE FORMAT-FN)' where FORMAT-FN takes
+  `(RECORD DEPTH)' and returns a string."
+  :type '(repeat
+          (choice
+           (const :tag "Pinned star" pin)
+           (const :tag "Status" status)
+           (const :tag "Address" address)
+           (const :tag "Agent" agent)
+           (const :tag "Workspace" workspace)
+           (const :tag "Group" group)
+           (const :tag "Name / Title" name)
+           (const :tag "Machine" machine)
+           (const :tag "Foreground" foreground)
+           (const :tag "CWD" cwd)
+           (const :tag "Foreground / CWD" foreground-cwd)
+           (cons :tag "Built-in column with custom width" symbol integer)
+           (list :tag "Custom column"
+                 (string :tag "Title")
+                 (integer :tag "Width")
+                 (boolean :tag "Sortable")
+                 (function :tag "Formatter (REC DEPTH)"))))
+  :set (lambda (sym val)
+         (set-default sym val)
+         (when (fboundp 'herdrel-list-refresh)
+           (herdrel-list-refresh)))
+  :group 'herdrel)
+
 (defvar-local herdrel-list--live-only t "When non-nil, hide finished terminals.")
 (defvar-local herdrel-list--group-filter nil "Active logical group filter, or nil.")
 (defvar-local herdrel-list--status-filter nil "Active status word filter, or nil.")
+(defvar-local herdrel-list--column-formatters nil
+  "List of resolved `(REC DEPTH)' column formatter functions.")
+
+(defun herdrel-list--resolve-column (spec)
+  "Resolve column SPEC into `(TITLE WIDTH SORTABLE FORMAT-FN)'."
+  (cond
+   ((symbolp spec)
+    (or (alist-get spec herdrel-list-column-specs)
+        (error "Herdrel-list: unknown column %S" spec)))
+   ((and (consp spec) (symbolp (car spec)) (integerp (cdr spec)))
+    (let ((base (or (alist-get (car spec) herdrel-list-column-specs)
+                    (error "Herdrel-list: unknown column %S" (car spec)))))
+      (list (nth 0 base) (cdr spec) (nth 2 base) (nth 3 base))))
+   ((and (listp spec) (= (length spec) 4)
+         (stringp (nth 0 spec)) (integerp (nth 1 spec))
+         (functionp (nth 3 spec)))
+    spec)
+   (t
+    (error "Herdrel-list: invalid column specification %S" spec))))
+
+(defun herdrel-list--sync-columns ()
+  "Synchronize `tabulated-list-format' and formatters with `herdrel-list-columns'."
+  (let* ((specs (mapcar #'herdrel-list--resolve-column
+                        (or herdrel-list-columns '(address))))
+         (fmt (vconcat (mapcar (lambda (s) (list (nth 0 s) (nth 1 s) (nth 2 s)))
+                               specs)))
+         (fns (mapcar (lambda (s) (nth 3 s)) specs)))
+    (setq herdrel-list--column-formatters fns)
+    (unless (equal tabulated-list-format fmt)
+      (setq tabulated-list-format fmt)
+      (tabulated-list-init-header))))
 
 (defvar herdrel-list-mode-map
   (let ((map (make-sparse-keymap)))
@@ -244,48 +390,26 @@ candidates to live terminals."
 Press `?' for an interactive keybinding menu.
 
 \\{herdrel-list-mode-map}"
-  (setq tabulated-list-format
-        [("P" 2 t)
-         ("Status" 11 t)
-         ("Address" 16 t)
-         ("Group" 12 t)
-         ("Name / Title" 26 t)
-         ("Machine" 10 t)
-         ("Foreground / CWD" 0 nil)])
   (setq tabulated-list-padding 1)
   (setq tabulated-list-entries #'herdrel-list--entries)
-  (tabulated-list-init-header)
+  (herdrel-list--sync-columns)
   (add-hook 'herdrel-ui-refresh-hook #'herdrel-list--auto-refresh))
 
 (defun herdrel-list--entries ()
   "Build `tabulated-list-entries' from `herdrel--state'."
-  (mapcar
-   (lambda (pair)
-     (let* ((rec (car pair))
-            (depth (cdr pair))
-            (addr (plist-get rec :address))
-            (pin (if (herdrel-terminal-pinned-p rec)
-                     (propertize "★" 'face 'herdrel-pinned)
-                   ""))
-            (status (herdrel-ui--format-status rec))
-            (addr-str (if (> depth 0)
-                          (concat (make-string (* 2 (1- depth)) ?\s)
-                                  herdrel-list-subagent-prefix
-                                  addr)
-                        addr))
-            (grp (or (herdrel-terminal-group rec) ""))
-            (name (herdrel-terminal-display-name rec))
-            (mach (or (herdrel-address-machine addr) "local"))
-            (fg (plist-get rec :foreground))
-            (fg-name (and fg (plist-get fg :name)))
-            (cwd (abbreviate-file-name (or (herdrel-terminal-cwd rec) "")))
-            (fg-col (if (and fg-name (not (string-empty-p fg-name)))
-                        (format "%s  %s" fg-name (propertize cwd 'face 'shadow))
-                      (propertize cwd 'face 'shadow))))
-       (list addr (vector pin status addr-str grp name mach fg-col))))
-   (herdrel-ui-ordered-terminals herdrel-list--live-only
-                                 herdrel-list--group-filter
-                                 herdrel-list--status-filter)))
+  (unless herdrel-list--column-formatters
+    (herdrel-list--sync-columns))
+  (let ((fns herdrel-list--column-formatters))
+    (mapcar
+     (lambda (pair)
+       (let* ((rec (car pair))
+              (depth (cdr pair))
+              (addr (plist-get rec :address)))
+         (list addr (vconcat (mapcar (lambda (fn) (or (funcall fn rec depth) ""))
+                                     fns)))))
+     (herdrel-ui-ordered-terminals herdrel-list--live-only
+                                   herdrel-list--group-filter
+                                   herdrel-list--status-filter))))
 
 (defun herdrel-list-refresh ()
   "Refresh the `*herdrel-list*' buffer."
@@ -294,6 +418,7 @@ Press `?' for an interactive keybinding menu.
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (when (derived-mode-p 'herdrel-list-mode)
+          (herdrel-list--sync-columns)
           (setq mode-name
                 (format "Herdr-List[%s%s%s]"
                         (if (herdrel-connected-p) "on" "off")

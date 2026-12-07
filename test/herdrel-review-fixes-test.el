@@ -760,5 +760,47 @@
             (should (eq cursor-type 'box))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-16-list-customizable-columns ()
+  "`herdrel-list-columns' supports built-ins, width overrides, custom columns, and live refresh."
+  (let* ((st (herdrel-state-create))
+         (herdrel--state st)
+         (herdrel--doc nil)
+         (herdrel--conn nil)
+         (herdrel-list-columns
+          (list 'status 'address 'agent 'workspace '(name . 18) 'cwd
+                (list "Turn" 5 t (lambda (rec _depth)
+                                   (format "T%d" (or (plist-get rec :turn) 0))))))
+         (buf (get-buffer-create "*herdrel-list*")))
+    (unwind-protect
+        (progn
+          (puthash "t1"
+                   (list :address "t1" :state "live" :turn 3
+                         :name "api" :cwd "/tmp/work"
+                         :status (list :state "working" :app "agy")
+                         :labels (list :herdrel.group "hidden-grp"
+                                       :where "MySpace / Tab1"))
+                   (herdrel-state-terminals st))
+          (setf (herdrel-state-order st) '("t1"))
+          (with-current-buffer buf
+            (herdrel-list-mode)
+            (herdrel-list-refresh)
+            (should (equal (length tabulated-list-format) 7))
+            (should (equal (aref tabulated-list-format 2) '("Agent" 12 t)))
+            (should (equal (aref tabulated-list-format 3) '("Workspace" 16 t)))
+            (should (equal (aref tabulated-list-format 4) '("Name / Title" 18 t)))
+            (should (equal (aref tabulated-list-format 6) '("Turn" 5 t)))
+            (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+              (should (string-match-p "agy" txt))
+              (should (string-match-p "MySpace" txt))
+              (should (string-match-p "T3" txt))
+              (should-not (string-match-p "hidden-grp" txt)))
+            ;; Dynamic column change via refresh picks up new columns immediately.
+            (let ((herdrel-list-columns '(address group)))
+              (herdrel-list-refresh)
+              (should (equal (length tabulated-list-format) 2))
+              (should (string-match-p "hidden-grp"
+                                      (buffer-substring-no-properties (point-min) (point-max)))))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here
