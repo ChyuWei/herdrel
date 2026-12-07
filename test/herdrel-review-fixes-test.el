@@ -802,5 +802,87 @@
                                       (buffer-substring-no-properties (point-min) (point-max)))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-17-agents-view-priority-space-folding-and-bubbling ()
+  "`herdrel-agents' mirrors Herdr App: Priority vs Workspace grouping, folded Idle, helper bubbling."
+  (let* ((st (herdrel-state-create))
+         (herdrel--state st)
+         (herdrel--doc nil)
+         (herdrel--conn nil)
+         (herdrel-agents-default-sort 'priority)
+         (herdrel-agents-fold-helpers t)
+         (herdrel-agents-include-non-agents nil)
+         (herdrel-agents--changed (make-hash-table :test 'equal))
+         (buf (get-buffer-create "*herdrel-agents*")))
+    (unwind-protect
+        (progn
+          ;; t1: pinned idle agent in SpaceA
+          (puthash "t1"
+                   (list :address "t1" :state "live" :turn 2
+                         :status (list :state "idle" :app "claude")
+                         :labels (list :herdr.pinned "1" :herdr.seen "2"
+                                       :where "SpaceA / Main"))
+                   (herdrel-state-terminals st))
+          ;; t2: working parent agent in SpaceB with blocked helper t2b
+          (puthash "t2"
+                   (list :address "t2" :state "live" :turn 1
+                         :status (list :state "working" :app "agy")
+                         :labels (list :herdr.seen "0" :where "SpaceB / Refactor"))
+                   (herdrel-state-terminals st))
+          (puthash "t2b"
+                   (list :address "t2b" :state "live" :parent "t2" :turn 1
+                         :name "helper-blocked"
+                         :status (list :state "blocked" :app "codex")
+                         :labels (list :where "SpaceB / Refactor"))
+                   (herdrel-state-terminals st))
+          ;; t3: idle agent in SpaceA (collapsed under Idle by default)
+          (puthash "t3"
+                   (list :address "t3" :state "live" :turn 1
+                         :status (list :state "idle" :app "gemini")
+                         :labels (list :herdr.seen "1" :where "SpaceA / Docs"))
+                   (herdrel-state-terminals st))
+          ;; t4: plain shell (no status/template) -> hidden until `a' toggle
+          (puthash "t4"
+                   (list :address "t4" :state "live" :turn 0
+                         :cwd "/tmp/plain-shell"
+                         :foreground (list :name "zsh"))
+                   (herdrel-state-terminals st))
+          (setf (herdrel-state-order st) '("t1" "t2" "t2b" "t3" "t4"))
+
+          (with-current-buffer buf
+            (herdrel-agents-mode)
+            (herdrel-agents--render)
+            (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+              ;; Pinned section on top; t2 bubbled up to "Needs you" because helper t2b is blocked;
+              ;; blocked helper t2b is forced expanded; Idle is collapsed by default; plain shell hidden.
+              (should (string-match-p "Pinned" txt))
+              (should (string-match-p "Needs you" txt))
+              (should (string-match-p "SpaceB · Refactor" txt))
+              (should (string-match-p "helper-blocked" txt))
+              (should (string-match-p "▸ Idle (1)" txt))
+              (should-not (string-match-p "gemini" txt))
+              (should-not (string-match-p "plain-shell" txt)))
+
+            ;; Toggle Idle section open -> gemini appears.
+            (goto-char (herdrel-agents--find-prop 'herdrel-agents-section "status-idle"))
+            (herdrel-agents-toggle-fold)
+            (should (string-match-p "gemini"
+                                    (buffer-substring-no-properties (point-min) (point-max))))
+
+            ;; Toggle to Workspace (Space) grouping -> sections named SpaceA and SpaceB.
+            (herdrel-agents-toggle-sort)
+            (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+              (should (string-match-p "▾ SpaceB" txt))
+              (should (string-match-p "▾ SpaceA" txt)))
+
+            ;; Toggle show-all (`a') -> plain shell appears under its CWD basename workspace.
+            (herdrel-agents-toggle-all)
+            (should (string-match-p "plain-shell"
+                                    (buffer-substring-no-properties (point-min) (point-max))))
+
+            ;; `herdrel-ui--current-or-prompt-address' picks agent under point.
+            (goto-char (herdrel-agents--find-prop 'herdrel-address "t2"))
+            (should (equal (herdrel-ui--current-or-prompt-address) "t2"))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

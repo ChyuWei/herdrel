@@ -686,6 +686,29 @@ terminals reads via Core `file.read'."
                       (kbd "g?")  #'herdrel-list-menu
                       (kbd "H")   #'herdrel-list-menu
                       (kbd "q")   #'quit-window)
+    (evil-define-key* '(normal motion) herdrel-agents-mode-map
+                      (kbd "RET") #'herdrel-agents-open
+                      (kbd "TAB") #'herdrel-agents-toggle-fold
+                      (kbd "<tab>") #'herdrel-agents-toggle-fold
+                      (kbd "o")   #'herdrel-agents-observe
+                      (kbd "s")   #'herdrel-agents-toggle-sort
+                      (kbd "a")   #'herdrel-agents-toggle-all
+                      (kbd "l")   #'herdrel-list
+                      (kbd "n")   #'herdrel-run
+                      (kbd "t")   #'herdrel-run-template
+                      (kbd "p")   #'herdrel-toggle-pin
+                      (kbd "u")   #'herdrel-mark-unread-command
+                      (kbd "r")   #'herdrel-rename
+                      (kbd "S")   #'herdrel-send
+                      (kbd "d")   #'herdrel-diff
+                      (kbd "F")   #'herdrel-find-file
+                      (kbd "I")   #'herdrel-interrupt
+                      (kbd "D")   #'herdrel-kill
+                      (kbd "x")   #'herdrel-rm
+                      (kbd "gr")  #'herdrel-agents-refresh
+                      (kbd "g?")  #'herdrel-agents-menu
+                      (kbd "H")   #'herdrel-agents-menu
+                      (kbd "q")   #'quit-window)
     (evil-define-key* '(normal motion) herdrel-machines-mode-map
                       (kbd "a")   #'herdrel-machine-add
                       (kbd "c")   #'herdrel-machine-connect

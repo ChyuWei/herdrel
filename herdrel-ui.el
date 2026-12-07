@@ -58,6 +58,16 @@
   "Face for pinned terminal marker."
   :group 'herdrel)
 
+(defface herdrel-agents-section
+  '((t :inherit bold))
+  "Face for section headings in `herdrel-agents'."
+  :group 'herdrel)
+
+(defface herdrel-agents-badge-blocked
+  '((t :inherit error :weight bold :inverse-video t))
+  "Face for the `Needs you' urgency badge in `herdrel-agents'."
+  :group 'herdrel)
+
 ;;; Formatting & Ordering helpers (pure, unit-testable)
 
 (defun herdrel-ui--format-status (record)
@@ -188,6 +198,8 @@ GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
   "Return terminal address for current buffer/row, or prompt via `completing-read'.
 Optional PROMPT and LIVE-ONLY are forwarded to `herdrel-read-terminal'."
   (or (and (derived-mode-p 'herdrel-list-mode) (tabulated-list-get-id))
+      (and (derived-mode-p 'herdrel-agents-mode)
+           (get-text-property (line-beginning-position) 'herdrel-address))
       (herdrel--current-buffer-address)
       (herdrel-read-terminal (or prompt "Terminal: ") live-only)))
 
@@ -479,6 +491,663 @@ Press `?' for an interactive keybinding menu.
       (herdrel-list-refresh))
     (pop-to-buffer buf)
     (message "herdrel-list: ? menu | RET open | o observe | n new | p pin | u unread | m group | d diff")))
+
+;;; `herdrel-agents-mode' (Herdr App style Agents & Workspace view)
+
+(defcustom herdrel-agents-default-sort 'priority
+  "Default grouping/sorting mode for `herdrel-agents'.
+- `priority': Pinned, Needs you, Done, Working, Idle (Idle collapsed).
+- `space': Pinned, then grouped by read-only Workspace (`where' label or CWD)."
+  :type '(choice (const :tag "Priority (Needs you / Done / Working / Idle)" priority)
+                 (const :tag "Grouped by Workspace (Space)" space))
+  :group 'herdrel)
+
+(defcustom herdrel-agents-fold-helpers t
+  "When non-nil, fold sub-agent helpers under their parent by default.
+Helpers with `blocked' status always force their parent's helpers open."
+  :type 'boolean
+  :group 'herdrel)
+
+(defcustom herdrel-agents-include-non-agents nil
+  "When non-nil, include live non-agent terminals in `herdrel-agents' by default."
+  :type 'boolean
+  :group 'herdrel)
+
+(defvar herdrel-agents--changed (make-hash-table :test 'equal)
+  "Map terminal address to `(STATUS . FLOAT-TIME)' of last status change.")
+
+(defvar-local herdrel-agents--sort 'priority
+  "Active sort/group mode in `*herdrel-agents*': `priority' or `space'.")
+(defvar-local herdrel-agents--show-all nil
+  "When non-nil, include all live terminals in `*herdrel-agents*'.")
+(defvar-local herdrel-agents--idle-open nil
+  "Non-nil when the `Idle' section is expanded in `*herdrel-agents*'.")
+(defvar-local herdrel-agents--folded-sections nil
+  "Hash table of collapsed section IDs in `*herdrel-agents*'.")
+(defvar-local herdrel-agents--helper-folds nil
+  "Hash table mapping parent address to explicit helper fold boolean.")
+(defvar-local herdrel-agents--age-timer nil
+  "Periodic 30-second timer refreshing relative durations in `*herdrel-agents*'.")
+
+(defun herdrel-agents--canonical-status (record)
+  "Return canonical 4-state status word for RECORD.
+Returns one of \"blocked\", \"done\", \"working\", or \"idle\"."
+  (pcase (herdrel-terminal-status-word record)
+    ((or "blocked" "error") "blocked")
+    ("done" "done")
+    ("working" "working")
+    (_ "idle")))
+
+(defun herdrel-agents--urgency (status)
+  "Return numeric urgency rank for canonical STATUS."
+  (pcase status
+    ("blocked" 4)
+    ("done" 3)
+    ("working" 2)
+    ("idle" 1)
+    (_ 0)))
+
+(defun herdrel-agents--agent-p (record &optional include-all)
+  "Return non-nil if live terminal RECORD belongs in `herdrel-agents'.
+When INCLUDE-ALL is non-nil, includes non-agent live terminals as well."
+  (and (equal (plist-get record :state) "live")
+       (or include-all
+           (not (null (plist-get record :status)))
+           (let ((tpl (plist-get record :template)))
+             (and (stringp tpl) (not (string-empty-p tpl)))))))
+
+(defun herdrel-agents--track-changes (records now)
+  "Record status transition timestamps for RECORDS at float time NOW."
+  (let ((live (make-hash-table :test 'equal)))
+    (dolist (rec records)
+      (let* ((addr (plist-get rec :address))
+             (st (herdrel-agents--canonical-status rec))
+             (norm (if (equal st "done") "idle" st))
+             (prev (gethash addr herdrel-agents--changed)))
+        (puthash addr t live)
+        (unless (and prev (equal (car prev) norm))
+          (puthash addr (cons norm now) herdrel-agents--changed))))
+    ;; Prune stale records older than 30 days.
+    (let (stale)
+      (maphash (lambda (addr entry)
+                 (when (and (not (gethash addr live))
+                            (> (- now (cdr entry)) (* 30 86400.0)))
+                   (push addr stale)))
+               herdrel-agents--changed)
+      (dolist (a stale) (remhash a herdrel-agents--changed)))))
+
+(defun herdrel-agents--format-age (seconds)
+  "Format elapsed SECONDS compactly as `<1m', `5m', `2h', or `3d'."
+  (let ((mins (floor (max 0 seconds) 60)))
+    (cond
+     ((< mins 1) "<1m")
+     ((< mins 60) (format "%dm" mins))
+     ((< mins (* 24 60)) (format "%dh" (/ mins 60)))
+     (t (format "%dd" (/ mins (* 24 60)))))))
+
+(defun herdrel-agents--clean-title (str)
+  "Strip leading status glyphs and whitespace from terminal title STR."
+  (if (not (stringp str))
+      ""
+    (string-trim
+     (replace-regexp-in-string
+      "\\`\\(?:\\[ [!.] \\]\\|[✋⏳●○◐◆✓★•·─│├└]+\\|[[:space:]]+\\)+" "" str))))
+
+(defun herdrel-agents--agent-name (record)
+  "Return short agent or program identifier for RECORD."
+  (let* ((st (plist-get record :status))
+         (app (and (listp st) (plist-get st :app)))
+         (tpl (plist-get record :template))
+         (fg (plist-get (plist-get record :foreground) :name)))
+    (or (and (stringp app) (not (string-empty-p app)) app)
+        (and (stringp tpl) (not (string-empty-p tpl)) tpl)
+        (and (stringp fg) (not (string-empty-p fg)) fg)
+        "term")))
+
+(defun herdrel-agents--detail-label (record)
+  "Return clean detail/tab label for RECORD, or nil if redundant/noisy."
+  (let* ((addr (plist-get record :address))
+         (prog (herdrel-agents--agent-name record))
+         (custom (herdrel-state-label record "herdrel.name"))
+         (tab (herdrel-terminal-tab-name record))
+         (name (plist-get record :name))
+         (raw-title (plist-get record :title))
+         (live (herdrel-agents--clean-title raw-title))
+         (noisy (or (string-empty-p live)
+                    (equal live addr)
+                    (equal (downcase live) (downcase prog))
+                    (string-match-p "\\`[~/]\\|\\`[A-Za-z]:\\\\" live)
+                    (string-match-p "@" live)
+                    (string-match-p "\\`[0-9]+\\'" live)))
+         (cand (cond
+                ((and (stringp custom) (not (string-empty-p custom))) custom)
+                ((and (stringp tab) (not (string-empty-p tab))
+                      (not (equal (downcase tab) (downcase prog)))
+                      (not (string-match-p "\\`[0-9]+\\'" tab)))
+                 tab)
+                ((not noisy) live)
+                ((and (stringp name) (not (string-empty-p name))
+                      (not (equal name addr))
+                      (not (equal (downcase name) (downcase prog))))
+                 name)
+                (t nil))))
+    cand))
+
+(defun herdrel-agents--build-helpers (parent families listed &optional lead)
+  "Recursively build helper list `(REC STATUS PREFIX)' under PARENT.
+FAMILIES maps parent address to child records; LISTED maps agent addresses
+to canonical status; LEAD accumulates ancestor tree connector strings."
+  (let* ((members (gethash parent families))
+         (total (length members))
+         (idx 0)
+         (out nil))
+    (dolist (child members)
+      (setq idx (1+ idx))
+      (let* ((last-p (= idx total))
+             (caddr (plist-get child :address))
+             (raw-st (or (gethash caddr listed)
+                         (let ((s (herdrel-agents--canonical-status child)))
+                           (if (equal s "done") "idle" s))))
+             (prefix (concat (apply #'concat lead) (if last-p "└─ " "├─ ")))
+             (next-lead (append lead (list (if last-p "   " "│  ")))))
+        (push (list child raw-st prefix) out)
+        (dolist (desc (herdrel-agents--build-helpers caddr families listed next-lead))
+          (push desc out))))
+    (nreverse out)))
+
+(defun herdrel-agents--status-mark (status &optional compact)
+  "Return propertized right-side status mark for canonical STATUS.
+When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
+  (pcase status
+    ("blocked"
+     (propertize (if compact " ! " " Needs you ")
+                 'face 'herdrel-agents-badge-blocked))
+    ("working"
+     (propertize "◐" 'face 'herdrel-status-working))
+    ("done"
+     (propertize "●" 'face 'herdrel-status-done))
+    (_
+     (propertize "○" 'face 'herdrel-status-idle))))
+
+(defun herdrel-agents--section-label (section-id)
+  "Return human-readable section heading for priority SECTION-ID."
+  (pcase section-id
+    ("blocked" "Needs you")
+    ("done" "Done")
+    ("working" "Working")
+    ("idle" "Idle")
+    (_ section-id)))
+
+(defun herdrel-agents--section-face (state)
+  "Return face for section header with priority STATE."
+  (pcase state
+    ("blocked" 'herdrel-status-blocked)
+    ("done" 'herdrel-status-done)
+    ("working" 'herdrel-status-working)
+    ("idle" 'herdrel-status-idle)
+    (_ 'herdrel-agents-section)))
+
+(defun herdrel-agents--truncate (str max-width)
+  "Truncate STR cleanly to MAX-WIDTH display columns with `…'."
+  (let ((w (string-width str)))
+    (cond
+     ((<= max-width 0) "")
+     ((<= w max-width) str)
+     ((<= max-width 1) "…")
+     (t (concat (truncate-string-to-width str (1- max-width)) "…")))))
+
+(defun herdrel-agents--format-row (rec status helpers now by-priority folded forced width)
+  "Render a single top-level agent row for REC with STATUS and HELPERS.
+NOW is current float time; BY-PRIORITY selects priority vs workspace mode;
+FOLDED and FORCED control the helper fold badge; WIDTH is target line width."
+  (let* ((addr (plist-get rec :address))
+         (pinned (herdrel-terminal-pinned-p rec))
+         (full (or by-priority pinned))
+         (agent-name (herdrel-agents--agent-name rec))
+         (space (herdrel-terminal-workspace rec))
+         (detail (herdrel-agents--detail-label rec))
+         (title (if full
+                    (or space detail agent-name)
+                  (or detail agent-name)))
+         (subtitle (and full space detail (not (equal space detail))
+                        (concat " · " detail)))
+         (machine (herdrel-address-machine addr))
+         (changed (cdr (gethash addr herdrel-agents--changed)))
+         (age-str (herdrel-agents--format-age (if changed (- now changed) 0)))
+         (helper-count (length helpers))
+         (helper-top
+          (cl-reduce (lambda (best h)
+                       (if (> (herdrel-agents--urgency (nth 1 h))
+                              (herdrel-agents--urgency best))
+                           (nth 1 h) best))
+                     helpers :initial-value nil))
+         (mark (herdrel-agents--status-mark status (and by-priority (not pinned))))
+         (right-parts nil)
+         (pin-str (if pinned (propertize "★ " 'face 'herdrel-pinned) "  "))
+         (agent-badge (propertize (format "%-8s" (herdrel-agents--truncate agent-name 8))
+                                  'face (if (equal status "idle")
+                                            'herdrel-status-idle
+                                          'font-lock-function-name-face)))
+         (title-face (if (equal status "idle") 'herdrel-status-idle 'default)))
+    (when machine
+      (push (propertize machine 'face 'shadow) right-parts))
+    (when (> helper-count 0)
+      (push (propertize
+             (if folded (format "▸%d" helper-count) "▾")
+             'face (if (and folded helper-top (not (equal helper-top "idle")))
+                       (herdrel-agents--section-face helper-top)
+                     'shadow))
+            right-parts))
+    (push (propertize age-str 'face 'shadow) right-parts)
+    (push mark right-parts)
+    (let* ((right (string-join (nreverse right-parts) "  "))
+           (prefix (concat pin-str agent-badge "  "))
+           (avail (max 10 (- width (string-width prefix) (string-width right) 2)))
+           (title-text (propertize title 'face title-face))
+           (sub-text (if subtitle (propertize subtitle 'face 'shadow) ""))
+           (left-body (herdrel-agents--truncate (concat title-text sub-text) avail))
+           (gap (max 2 (- width (string-width prefix)
+                          (string-width left-body) (string-width right))))
+           (line (concat prefix left-body (make-string gap ?\s) right)))
+      (propertize line
+                  'herdrel-address addr
+                  'herdrel-agents-parent (when (and (> helper-count 0) (not forced)) addr)
+                  'help-echo (string-join
+                              (delq nil (list space detail machine addr))
+                              " · ")))))
+
+(defun herdrel-agents--format-helper-row (helper by-priority width)
+  "Render a nested HELPER `(REC STATUS PREFIX)' sub-row for WIDTH.
+BY-PRIORITY controls compact status mark formatting."
+  (let* ((rec (nth 0 helper))
+         (status (nth 1 helper))
+         (tree (nth 2 helper))
+         (addr (plist-get rec :address))
+         (custom (herdrel-state-label rec "herdrel.name"))
+         (tname (plist-get rec :name))
+         (tpl (plist-get rec :template))
+         (label (or (and (stringp custom) (not (string-empty-p custom)) custom)
+                    (and (stringp tname) (not (string-empty-p tname)) tname)
+                    (and (stringp tpl) (not (string-empty-p tpl)) tpl)
+                    (herdrel-agents--agent-name rec)
+                    addr))
+         (prefix (concat "    " (propertize tree 'face 'shadow)))
+         (mark (herdrel-agents--status-mark status by-priority))
+         (avail (max 10 (- width (string-width prefix) (string-width mark) 2)))
+         (body (propertize (herdrel-agents--truncate label avail)
+                           'face (if (equal status "idle") 'herdrel-status-idle 'default)))
+         (gap (max 2 (- width (string-width prefix)
+                        (string-width body) (string-width mark))))
+         (line (concat prefix body (make-string gap ?\s) mark)))
+    (propertize line
+                'herdrel-address addr
+                'help-echo (format "Sub-agent %s (%s)" label addr))))
+
+(defun herdrel-agents--build-groups (all-records include-all by-priority now)
+  "Compute ordered sections for `herdrel-agents' from ALL-RECORDS.
+INCLUDE-ALL keeps non-agent live terminals; BY-PRIORITY selects priority
+vs workspace grouping; NOW is current float time for age tracking.
+Returns a plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'.
+Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
+  (let* ((live-all (seq-filter (lambda (r) (equal (plist-get r :state) "live"))
+                               all-records))
+         (agents (seq-filter (lambda (r) (herdrel-agents--agent-p r include-all))
+                             live-all))
+         (listed (make-hash-table :test 'equal))
+         (families (make-hash-table :test 'equal))
+         (helpers-ht (make-hash-table :test 'equal))
+         (nested (make-hash-table :test 'equal))
+         (order-pos (make-hash-table :test 'equal))
+         (idx 0))
+    (herdrel-agents--track-changes agents now)
+    (dolist (a agents)
+      (let ((addr (plist-get a :address)))
+        (puthash addr (herdrel-agents--canonical-status a) listed)
+        (puthash addr idx order-pos)
+        (setq idx (1+ idx))))
+    (dolist (k live-all)
+      (when-let* ((p (herdrel-normalize-parent (plist-get k :parent))))
+        (puthash p (append (gethash p families) (list k)) families)))
+    (dolist (a agents)
+      (let* ((addr (plist-get a :address))
+             (kids (herdrel-agents--build-helpers addr families listed)))
+        (puthash addr kids helpers-ht)
+        (dolist (h kids)
+          (puthash (plist-get (nth 0 h) :address) t nested))))
+    (let* ((top
+            (mapcar
+             (lambda (a)
+               (let* ((addr (plist-get a :address))
+                      (own (gethash addr listed))
+                      (kids (gethash addr helpers-ht))
+                      (eff (cl-reduce
+                            (lambda (best h)
+                              (let ((hs (if (equal (nth 1 h) "done") "idle" (nth 1 h))))
+                                (if (> (herdrel-agents--urgency hs)
+                                       (herdrel-agents--urgency best))
+                                    hs best)))
+                            kids :initial-value own)))
+                 (cons a eff)))
+             (seq-filter (lambda (a)
+                           (or (herdrel-terminal-pinned-p a)
+                               (not (gethash (plist-get a :address) nested))))
+                         agents)))
+           (top (if by-priority
+                    (sort (copy-sequence top)
+                          (lambda (x y)
+                            (let ((ux (herdrel-agents--urgency (cdr x)))
+                                  (uy (herdrel-agents--urgency (cdr y))))
+                              (if (/= ux uy)
+                                  (> ux uy)
+                                (let ((tx (or (cdr (gethash (plist-get (car x) :address)
+                                                            herdrel-agents--changed))
+                                              0.0))
+                                      (ty (or (cdr (gethash (plist-get (car y) :address)
+                                                            herdrel-agents--changed))
+                                              0.0)))
+                                  (if (/= tx ty)
+                                      (> tx ty)
+                                    (< (or (gethash (plist-get (car x) :address) order-pos) 0)
+                                       (or (gethash (plist-get (car y) :address) order-pos) 0))))))))
+                  top))
+           (pinned (seq-filter (lambda (x) (herdrel-terminal-pinned-p (car x))) top))
+           (rest (seq-filter (lambda (x) (not (herdrel-terminal-pinned-p (car x)))) top))
+           (groups nil)
+           (needs (length (seq-filter (lambda (a) (equal (gethash (plist-get a :address) listed)
+                                                         "blocked"))
+                                      agents))))
+      (when pinned
+        (push (list :id "pinned" :label "Pinned" :state nil :members pinned) groups))
+      (if by-priority
+          (let ((buckets nil))
+            (dolist (item rest)
+              (let* ((sec (or (cdr item) "idle"))
+                     (id (concat "status-" sec))
+                     (cur (car buckets)))
+                (if (and cur (equal (plist-get cur :id) id))
+                    (plist-put cur :members (append (plist-get cur :members) (list item)))
+                  (push (list :id id
+                              :label (herdrel-agents--section-label sec)
+                              :state sec
+                              :members (list item))
+                        buckets))))
+            (setq groups (append (nreverse groups) (nreverse buckets))))
+        ;; Grouped by Workspace (`where' space / group / CWD basename).
+        (let ((by-space (make-hash-table :test 'equal))
+              (space-order nil))
+          (dolist (item rest)
+            (let ((sp (or (herdrel-terminal-workspace (car item)) "Other")))
+              (unless (gethash sp by-space)
+                (push sp space-order))
+              (puthash sp (append (gethash sp by-space) (list item)) by-space)))
+          (dolist (sp (nreverse space-order))
+            (push (list :id (concat "space-" sp)
+                        :label sp
+                        :state nil
+                        :members (gethash sp by-space))
+                  groups))
+          (setq groups (nreverse groups))))
+      (list :total (length agents)
+            :needs needs
+            :groups groups
+            :helpers helpers-ht))))
+
+(defun herdrel-agents--find-prop (prop val)
+  "Return first buffer position where text property PROP equals VAL, or nil."
+  (let ((pos (point-min))
+        (found nil))
+    (while (and pos (not found) (< pos (point-max)))
+      (if (equal (get-text-property pos prop) val)
+          (setq found pos)
+        (setq pos (next-single-property-change pos prop))))
+    found))
+
+(defun herdrel-agents--render ()
+  "Render `*herdrel-agents*' contents in place, preserving cursor target."
+  (let* ((prev-addr (get-text-property (line-beginning-position) 'herdrel-address))
+         (prev-sec (get-text-property (line-beginning-position) 'herdrel-agents-section))
+         (prev-line (line-number-at-pos))
+         (win (get-buffer-window (current-buffer) t))
+         (width (max 56 (min 104 (if (window-live-p win)
+                                     (1- (window-body-width win))
+                                   80))))
+         (by-priority (eq herdrel-agents--sort 'priority))
+         (now (float-time))
+         (all (if herdrel--state
+                  (herdrel-state-terminals-list herdrel--state t)
+                nil))
+         (model (herdrel-agents--build-groups
+                 all herdrel-agents--show-all by-priority now))
+         (total (plist-get model :total))
+         (needs (plist-get model :needs))
+         (groups (plist-get model :groups))
+         (helpers-ht (plist-get model :helpers))
+         (inhibit-read-only t))
+    (setq header-line-format
+          (concat
+           " "
+           (propertize "Agents" 'face 'bold)
+           (if (> total 0)
+               (propertize (format " %d" total) 'face 'shadow)
+             "")
+           (if (and (not by-priority) (> needs 0))
+               (propertize (format "  ·  %d need%s you" needs (if (= needs 1) "s" ""))
+                           'face 'herdrel-status-blocked)
+             "")
+           (propertize
+            (format "   [%s%s]   s:sort  a:%s  TAB:fold  ?:menu"
+                    (if by-priority "Priority" "By Workspace")
+                    (if herdrel-agents--show-all " · all" "")
+                    (if herdrel-agents--show-all "agents" "all"))
+            'face 'shadow)))
+    (setq mode-name
+          (format "Herdr-Agents[%s]"
+                  (if (herdrel-connected-p)
+                      (if by-priority "prio" "space")
+                    "off")))
+    (erase-buffer)
+    (if (null groups)
+        (insert "\n  "
+                (propertize
+                 (if herdrel-agents--show-all
+                     "No live Herdr Core terminals. Press `n' to run one."
+                   "Agents show up here once they report their status. Press `a' to show all terminals.")
+                 'face 'shadow)
+                "\n")
+      (let ((first-sec t))
+        (dolist (grp groups)
+          (unless first-sec (insert "\n"))
+          (setq first-sec nil)
+          (let* ((id (plist-get grp :id))
+                 (label (plist-get grp :label))
+                 (state (plist-get grp :state))
+                 (members (plist-get grp :members))
+                 (idle-p (equal state "idle"))
+                 (open (if idle-p
+                           herdrel-agents--idle-open
+                         (not (gethash id herdrel-agents--folded-sections))))
+                 (top-st (cl-reduce
+                          (lambda (best item)
+                            (if (> (herdrel-agents--urgency (cdr item))
+                                   (herdrel-agents--urgency best))
+                                (cdr item) best))
+                          members :initial-value nil))
+                 (chev (if open "▾" "▸"))
+                 (hdr-left
+                  (concat " "
+                          (propertize chev 'face 'shadow)
+                          " "
+                          (propertize label 'face (herdrel-agents--section-face state))
+                          (when (or by-priority (not open))
+                            (propertize (format " (%d)" (length members)) 'face 'shadow))))
+                 (hdr-right
+                  (when (and (not open) (not by-priority)
+                             top-st (not (equal top-st "idle")))
+                    (herdrel-agents--status-mark top-st t)))
+                 (hdr-line
+                  (if hdr-right
+                      (let ((gap (max 2 (- width (string-width hdr-left)
+                                           (string-width hdr-right)))))
+                        (concat hdr-left (make-string gap ?\s) hdr-right))
+                    hdr-left)))
+            (insert (propertize hdr-line 'herdrel-agents-section id) "\n")
+            (when open
+              (dolist (item members)
+                (let* ((rec (car item))
+                       (eff-st (cdr item))
+                       (addr (plist-get rec :address))
+                       (kids (gethash addr helpers-ht))
+                       (forced (cl-some (lambda (h) (equal (nth 1 h) "blocked")) kids))
+                       (choice (gethash addr herdrel-agents--helper-folds 'unset))
+                       (folded (and (if (eq choice 'unset)
+                                        herdrel-agents-fold-helpers
+                                      choice)
+                                    (not forced))))
+                  (insert (herdrel-agents--format-row
+                           rec eff-st kids now by-priority folded forced width)
+                          "\n")
+                  (unless folded
+                    (dolist (h kids)
+                      (insert (herdrel-agents--format-helper-row h by-priority width)
+                              "\n"))))))))))
+    ;; Restore point to the same agent or section header when possible.
+    (goto-char (point-min))
+    (let ((found nil))
+      (when prev-addr
+        (when-let* ((pos (herdrel-agents--find-prop 'herdrel-address prev-addr)))
+          (goto-char pos) (beginning-of-line) (setq found t)))
+      (when (and (not found) prev-sec)
+        (when-let* ((pos (herdrel-agents--find-prop 'herdrel-agents-section prev-sec)))
+          (goto-char pos) (beginning-of-line) (setq found t)))
+      (unless found
+        (forward-line (max 0 (1- prev-line)))))))
+
+(defun herdrel-agents-refresh ()
+  "Refresh the `*herdrel-agents*' buffer."
+  (interactive)
+  (when-let* ((buf (get-buffer "*herdrel-agents*")))
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when (derived-mode-p 'herdrel-agents-mode)
+          (herdrel-agents--render))))))
+
+(defun herdrel-agents--auto-refresh ()
+  "Refresh `*herdrel-agents*' if open when Core state changes."
+  (when (get-buffer "*herdrel-agents*")
+    (herdrel-agents-refresh)))
+
+(defun herdrel-agents--cleanup ()
+  "Cancel periodic duration timer when `*herdrel-agents*' is killed."
+  (when herdrel-agents--age-timer
+    (cancel-timer herdrel-agents--age-timer)
+    (setq herdrel-agents--age-timer nil)))
+
+(defun herdrel-agents-toggle-fold ()
+  "Toggle collapse state of the section or parent agent's helpers at point."
+  (interactive)
+  (let ((sec (get-text-property (line-beginning-position) 'herdrel-agents-section))
+        (parent (get-text-property (line-beginning-position) 'herdrel-agents-parent)))
+    (cond
+     (sec
+      (if (equal sec "status-idle")
+          (setq herdrel-agents--idle-open (not herdrel-agents--idle-open))
+        (if (gethash sec herdrel-agents--folded-sections)
+            (remhash sec herdrel-agents--folded-sections)
+          (puthash sec t herdrel-agents--folded-sections)))
+      (herdrel-agents--render))
+     (parent
+      (let* ((cur (gethash parent herdrel-agents--helper-folds 'unset))
+             (folded (if (eq cur 'unset) herdrel-agents-fold-helpers cur)))
+        (puthash parent (not folded) herdrel-agents--helper-folds))
+      (herdrel-agents--render)))))
+
+(defun herdrel-agents-open ()
+  "Open/attach the agent at point, or toggle fold when on a section header."
+  (interactive)
+  (cond
+   ((get-text-property (line-beginning-position) 'herdrel-agents-section)
+    (herdrel-agents-toggle-fold))
+   ((when-let* ((addr (get-text-property (line-beginning-position) 'herdrel-address)))
+      (herdrel-open-terminal addr)
+      t))))
+
+(defun herdrel-agents-observe ()
+  "Open the agent at point in read-only observe mode."
+  (interactive)
+  (when-let* ((addr (get-text-property (line-beginning-position) 'herdrel-address)))
+    (herdrel-open-terminal addr :observe t)))
+
+(defun herdrel-agents-toggle-sort ()
+  "Toggle `*herdrel-agents*' between Priority and Workspace (Space) grouping."
+  (interactive)
+  (setq herdrel-agents--sort
+        (if (eq herdrel-agents--sort 'priority) 'space 'priority))
+  (herdrel-agents--render))
+
+(defun herdrel-agents-toggle-all ()
+  "Toggle showing only agents vs all live terminals in `*herdrel-agents*'."
+  (interactive)
+  (setq herdrel-agents--show-all (not herdrel-agents--show-all))
+  (herdrel-agents--render))
+
+(defvar herdrel-agents-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'herdrel-agents-open)
+    (define-key map (kbd "TAB") #'herdrel-agents-toggle-fold)
+    (define-key map (kbd "<tab>") #'herdrel-agents-toggle-fold)
+    (define-key map (kbd "o") #'herdrel-agents-observe)
+    (define-key map (kbd "s") #'herdrel-agents-toggle-sort)
+    (define-key map (kbd "a") #'herdrel-agents-toggle-all)
+    (define-key map (kbd "l") #'herdrel-list)
+    (define-key map (kbd "n") #'herdrel-run)
+    (define-key map (kbd "t") #'herdrel-run-template)
+    (define-key map (kbd "p") #'herdrel-toggle-pin)
+    (define-key map (kbd "u") #'herdrel-mark-unread-command)
+    (define-key map (kbd "r") #'herdrel-rename)
+    (define-key map (kbd "S") #'herdrel-send)
+    (define-key map (kbd "d") #'herdrel-diff)
+    (define-key map (kbd "F") #'herdrel-find-file)
+    (define-key map (kbd "i") #'herdrel-interrupt)
+    (define-key map (kbd "k") #'herdrel-kill)
+    (define-key map (kbd "x") #'herdrel-rm)
+    (define-key map (kbd "g") #'herdrel-agents-refresh)
+    (define-key map (kbd "?") #'herdrel-agents-menu)
+    map)
+  "Keymap for `herdrel-agents-mode'.")
+
+;;;###autoload
+(define-derived-mode herdrel-agents-mode special-mode "Herdr-Agents"
+  "Major mode displaying Herdr Core agents in a Herdr App style grouped view.
+Supports Priority (Pinned / Needs you / Done / Working / Idle) and
+Workspace (read-only `where' space / CWD) grouping, foldable sub-agents,
+and right-aligned status marks and durations.  Press `?' for a menu.
+
+\\{herdrel-agents-mode-map}"
+  (setq-local truncate-lines t)
+  (setq-local herdrel-agents--sort herdrel-agents-default-sort)
+  (setq-local herdrel-agents--show-all herdrel-agents-include-non-agents)
+  (setq-local herdrel-agents--idle-open nil)
+  (setq-local herdrel-agents--folded-sections (make-hash-table :test 'equal))
+  (setq-local herdrel-agents--helper-folds (make-hash-table :test 'equal))
+  (hl-line-mode 1)
+  (add-hook 'herdrel-ui-refresh-hook #'herdrel-agents--auto-refresh)
+  (add-hook 'kill-buffer-hook #'herdrel-agents--cleanup nil t)
+  (unless herdrel-agents--age-timer
+    (setq herdrel-agents--age-timer
+          (run-with-timer 30 30 #'herdrel-agents--auto-refresh))))
+
+;;;###autoload
+(defun herdrel-agents ()
+  "Display the Herdr App style Agents & Workspace overview via `pop-to-buffer'."
+  (interactive)
+  (herdrel-ensure-connected)
+  (let ((buf (get-buffer-create "*herdrel-agents*")))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'herdrel-agents-mode)
+        (herdrel-agents-mode))
+      (herdrel-agents--render))
+    (pop-to-buffer buf)
+    (message "herdrel-agents: ? menu | RET open | TAB fold | s priority/space | a all | p pin | l table")))
 
 ;;; `herdrel-machines-mode' (`tabulated-list-mode')
 
@@ -948,6 +1617,7 @@ through Core `file.read' and display via `pop-to-buffer'."
 
 (defvar herdrel-command-map
   (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "A") #'herdrel-agents)
     (define-key map (kbd "l") #'herdrel-list)
     (define-key map (kbd "s") #'herdrel-switch)
     (define-key map (kbd "a") #'herdrel-next-attention)
@@ -983,6 +1653,32 @@ Bind it to your preferred prefix, e.g.:
   (keymap-global-set \"C-c h\" herdrel-command-map)")
 
 ;;; Built-in `transient' interactive keybinding menus (zero external deps)
+
+;;;###autoload (autoload 'herdrel-agents-menu "herdrel-ui" nil t)
+(transient-define-prefix herdrel-agents-menu ()
+  "Interactive keybinding menu for `herdrel-agents-mode'."
+  [["View & Layout"
+    ("RET" "Open / toggle section" herdrel-agents-open)
+    ("TAB" "Toggle fold (section/helpers)" herdrel-agents-toggle-fold)
+    ("o"   "Observe (read-only)" herdrel-agents-observe)
+    ("s"   "Toggle Priority / Workspace" herdrel-agents-toggle-sort)
+    ("a"   "Toggle Agents-only / All" herdrel-agents-toggle-all)
+    ("l"   "Full terminal table" herdrel-list)]
+   ["Agent Actions"
+    ("p" "Toggle pin" herdrel-toggle-pin)
+    ("u" "Mark unread" herdrel-mark-unread-command)
+    ("r" "Rename" herdrel-rename)
+    ("S" "Send text" herdrel-send)
+    ("d" "Git diff" herdrel-diff)
+    ("F" "Find file" herdrel-find-file)]
+   ["Lifecycle"
+    ("n" "New terminal" herdrel-run)
+    ("t" "New from template" herdrel-run-template)
+    ("i" "Interrupt" herdrel-interrupt)
+    ("k" "Kill terminal" herdrel-kill)
+    ("x" "Remove finished" herdrel-rm)
+    ("g" "Refresh" herdrel-agents-refresh)
+    ("q" "Quit window" quit-window)]])
 
 ;;;###autoload (autoload 'herdrel-list-menu "herdrel-ui" nil t)
 (transient-define-prefix herdrel-list-menu ()
@@ -1027,7 +1723,8 @@ Bind it to your preferred prefix, e.g.:
 (transient-define-prefix herdrel-menu ()
   "Top-level interactive command menu for `herdrel'."
   [["Navigate"
-    ("l" "List terminals" herdrel-list)
+    ("A" "Agents overview" herdrel-agents)
+    ("l" "List all terminals" herdrel-list)
     ("s" "Switch terminal" herdrel-switch)
     ("a" "Next needing attention" herdrel-next-attention)
     ("j" "Project switch" herdrel-project-switch)
