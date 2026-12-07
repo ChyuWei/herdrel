@@ -45,9 +45,29 @@
   :type 'integer
   :group 'herdrel)
 
-(defcustom herdrel-vt-resize-debounce 0.06
+(defcustom herdrel-vt-resize-debounce 0.15
   "Seconds to debounce window resize notifications sent to Core."
   :type 'number
+  :group 'herdrel)
+
+(defcustom herdrel-vt-main-screen-rows-resize 'grow-only
+  "How to handle height-only (same width) window changes on the main screen.
+Many CLI agents render on the main screen rather than the alternate screen
+and repaint their entire UI on every SIGWINCH, duplicating scrollback when
+a transient menu, minibuffer, or bottom popup temporarily shrinks height.
+- `grow-only' (default): ignore height shrinks on the main screen so popups
+  never trigger SIGWINCH (and restoring to the original height is a no-op),
+  while still allowing height growth when maximizing a small window; entering
+  alt-screen (`vim', `less', `htop') automatically syncs the true height.
+- `ignore': skip all automatic rows-only RESIZE on the main screen.
+- `always': resize on any rows or cols change (still skipping transient
+  minibuffer height changes).
+- A positive number of seconds: defer rows-only resizes on the main screen
+  by that delay so transient popups cancel out without sending RESIZE."
+  :type '(choice (const :tag "Grow only on main screen (recommended)" grow-only)
+                 (const :tag "Ignore rows-only resize on main screen" ignore)
+                 (const :tag "Always resize" always)
+                 (number :tag "Defer rows-only resize (seconds)"))
   :group 'herdrel)
 
 (defcustom herdrel-vt-attach-history 2000
@@ -80,6 +100,8 @@ without turning the terminal background dark."
   "Last `buffer-modified-tick' processed by `herdrel-vt--apply-contrast'.")
 (defvar-local herdrel-vt--contrast-range nil
   "Last (START . END) range processed by `herdrel-vt--apply-contrast'.")
+(defvar-local herdrel-vt--last-alt-screen-p nil
+  "Last observed `ghostel--alt-screen-p' state for alt-screen entry sync.")
 
 (defvar-local herdrel-vt--conn nil "Active `herdrel-rpc-connection'.")
 (defvar-local herdrel-vt--core-id nil "Core instance ID (`hello.core.id') owning this buffer.")
@@ -249,6 +271,12 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
       (when (and (integerp cols) (> cols 0) (integerp rows) (> rows 0))
         (cons cols rows)))))
 
+(defun herdrel-vt--rows-only-main-screen-p (cols)
+  "Return non-nil if COLS equals the last sent width while on the main screen."
+  (and herdrel-vt--last-sent-size
+       (= cols (car herdrel-vt--last-sent-size))
+       (not (and ghostel--term (ghostel--alt-screen-p ghostel--term)))))
+
 (defun herdrel-vt-should-request-resize-p (buffer window cols rows)
   "Return non-nil if WINDOW is allowed to request (COLS . ROWS) for BUFFER."
   (with-current-buffer buffer
@@ -262,11 +290,11 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
                 (progn
                   (setq herdrel-vt--leader-window leader)
                   (or (null window) (eq window leader)))))
-         ;; Avoid transient minibuffer rows-only resize on main screen.
-         (not (and (active-minibuffer-window)
-                   herdrel-vt--last-sent-size
-                   (= cols (car herdrel-vt--last-sent-size))
-                   (not (and ghostel--term (ghostel--alt-screen-p ghostel--term))))))))
+         (not (and (herdrel-vt--rows-only-main-screen-p cols)
+                   (or (eq herdrel-vt-main-screen-rows-resize 'ignore)
+                       (and (eq herdrel-vt-main-screen-rows-resize 'grow-only)
+                            (<= rows (cdr herdrel-vt--last-sent-size)))
+                       (active-minibuffer-window)))))))
 
 (defun herdrel-vt--flush-debounced-resize (buffer)
   "Send queued resize or passive FACTS.size for BUFFER."
@@ -294,17 +322,31 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
 
 (defun herdrel-vt-request-resize (buffer window cols rows &optional immediate)
   "Schedule (or send if IMMEDIATE) a COLS x ROWS resize for BUFFER from WINDOW."
-  (when (herdrel-vt-should-request-resize-p buffer window cols rows)
-    (with-current-buffer buffer
-      (setq herdrel-vt--pending-resize (cons cols rows))
-      (when herdrel-vt--resize-timer
-        (cancel-timer herdrel-vt--resize-timer)
-        (setq herdrel-vt--resize-timer nil))
-      (if (or immediate (<= herdrel-vt-resize-debounce 0))
-          (herdrel-vt--flush-debounced-resize buffer)
-        (setq herdrel-vt--resize-timer
-              (run-with-timer herdrel-vt-resize-debounce nil
-                              #'herdrel-vt--flush-debounced-resize buffer))))))
+  (with-current-buffer buffer
+    (if (equal (cons cols rows) herdrel-vt--last-sent-size)
+        ;; Window returned to the already-applied size: cancel any pending timer.
+        (when herdrel-vt--resize-timer
+          (cancel-timer herdrel-vt--resize-timer)
+          (setq herdrel-vt--resize-timer nil
+                herdrel-vt--pending-resize nil))
+      (when (herdrel-vt-should-request-resize-p buffer window cols rows)
+        (let ((delay (cond
+                      (immediate 0)
+                      ((and (herdrel-vt--rows-only-main-screen-p cols)
+                            (numberp herdrel-vt-main-screen-rows-resize)
+                            (> herdrel-vt-main-screen-rows-resize 0))
+                       (max herdrel-vt-resize-debounce
+                            herdrel-vt-main-screen-rows-resize))
+                      (t herdrel-vt-resize-debounce))))
+          (setq herdrel-vt--pending-resize (cons cols rows))
+          (when herdrel-vt--resize-timer
+            (cancel-timer herdrel-vt--resize-timer)
+            (setq herdrel-vt--resize-timer nil))
+          (if (<= delay 0)
+              (herdrel-vt--flush-debounced-resize buffer)
+            (setq herdrel-vt--resize-timer
+                  (run-with-timer delay nil
+                                  #'herdrel-vt--flush-debounced-resize buffer))))))))
 
 ;;;###autoload
 (defun herdrel-vt-claim-size (&optional buffer)
@@ -416,11 +458,20 @@ drop all replies."
         (herdrel-transport-send-credit tr herdrel-vt--channel amount)))))
 
 (defun herdrel-vt--feed-vt-chunk (chunk)
-  "Feed raw unibyte CHUNK into `ghostel' with automatic-reply separation."
+  "Feed raw unibyte CHUNK into `ghostel' with automatic-reply separation.
+When the terminal enters alt-screen (e.g. `vim', `less', `htop'), immediately
+syncs the leader window's exact rows and cols so fullscreen TUIs never clip."
   (let ((ghostel-pty-out-function (if herdrel-vt--observe-p
                                       #'ignore
                                     (herdrel-vt--make-auto-reply-fn))))
-    (ghostel-write-output chunk)))
+    (ghostel-write-output chunk))
+  (let ((alt (and ghostel--term (ghostel--alt-screen-p ghostel--term) t)))
+    (when (and alt (not herdrel-vt--last-alt-screen-p))
+      (setq herdrel-vt--last-alt-screen-p t)
+      (when-let* ((leader (herdrel-vt-pick-leader-window (current-buffer)))
+                  (sz (herdrel-vt-window-grid-size leader)))
+        (herdrel-vt-request-resize (current-buffer) leader (car sz) (cdr sz) t)))
+    (setq herdrel-vt--last-alt-screen-p alt)))
 
 (defun herdrel-vt--drain-step (buffer)
   "Drain up to `herdrel-vt-chunk-budget' bytes from BUFFER's FIFO queue.
@@ -464,7 +515,8 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
                  (let ((cols (plist-get val :cols))
                        (rows (plist-get val :rows))
                        (leads (plist-get val :leads)))
-                   (setq herdrel-vt--leads-p leads)
+                   (setq herdrel-vt--leads-p leads
+                         herdrel-vt--last-sent-size (cons cols rows))
                    (herdrel-vt--apply-local-size rows cols)
                    (run-hook-with-args 'herdrel-vt-size-control-hook buffer cols rows leads)))
                 (:resize
@@ -715,7 +767,7 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
       (setq-local herdrel-vt--resize-notifications-p (and resize-notifications t))
       (setq-local herdrel-vt--leads-p nil)
       (setq-local herdrel-vt--leader-window (herdrel-vt-pick-leader-window buffer))
-      (setq-local herdrel-vt--last-sent-size nil)
+      (setq-local herdrel-vt--last-sent-size (ghostel-terminal-size))
       (setq-local herdrel-vt--last-facts nil)
       (setq-local herdrel-vt--focus-state nil)
       (setq-local herdrel-vt--passive-focus-pending (and resumed (not observe) t))
@@ -754,6 +806,7 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
       ;; Enforce readable contrast on every redraw and scroll without advice.
       (setq-local herdrel-vt--contrast-tick nil)
       (setq-local herdrel-vt--contrast-range nil)
+      (setq-local herdrel-vt--last-alt-screen-p nil)
       (add-hook 'ghostel-inhibit-anchor-functions #'herdrel-vt--post-redraw-contrast nil t)
       (add-hook 'window-scroll-functions #'herdrel-vt--on-window-scroll nil t)
 

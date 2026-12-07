@@ -650,5 +650,60 @@
           (should (equal (buffer-name buf) "*my-custom-agent*")))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-14-main-screen-rows-only-resize-policy ()
+  "Main-screen `grow-only' skips shrinks, allows growth, and syncs on alt-screen entry."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-14"))
+         (conn (plist-get fake :conn))
+         (sent-resizes nil)
+         (buf (ghostel-make-terminal "*rf-resize-pol*" 24 80))
+         (win (selected-window))
+         (herdrel-vt-resize-debounce 0)
+         (herdrel-vt-main-screen-rows-resize 'grow-only))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
+                  ((symbol-function 'herdrel-transport-send-frame)
+                   (lambda (_tr _ch kind payload)
+                     (when (eql kind herdrel-frame-resize)
+                       (push (herdrel-transport-decode-resize payload) sent-resizes)))))
+          (set-window-buffer win buf)
+          (herdrel-vt--configure-buffer buf conn "t1" 44)
+          ;; 1. Initial size seeded from ghostel: requesting same 80x24 sends nothing.
+          (should (equal (buffer-local-value 'herdrel-vt--last-sent-size buf) '(80 . 24)))
+          (herdrel-vt-request-resize buf win 80 24 t)
+          (should (null sent-resizes))
+
+          ;; 2. Main screen + `grow-only': shrink (80x16) is skipped, restore (80x24) is no-op.
+          (herdrel-vt-request-resize buf win 80 16 t)
+          (herdrel-vt-request-resize buf win 80 24 t)
+          (should (null sent-resizes))
+
+          ;; 3. Main screen + `grow-only': real height growth (80x40, e.g. C-x 1) IS sent.
+          (herdrel-vt-request-resize buf win 80 40 t)
+          (should (equal sent-resizes '((80 . 40))))
+
+          ;; 4. Width change (100x40) IS sent.
+          (herdrel-vt-request-resize buf win 100 40 t)
+          (should (equal sent-resizes '((100 . 40) (80 . 40))))
+
+          ;; 5. Entering alt-screen (e.g. vim) auto-syncs true leader window size.
+          (setq sent-resizes nil)
+          (cl-letf (((symbol-function 'herdrel-vt-window-grid-size)
+                     (lambda (_w) '(100 . 20))))
+            (with-current-buffer buf
+              (herdrel-vt--feed-vt-chunk (unibyte-string 27 ?\[ ?? ?1 ?0 ?4 ?9 ?h))))
+          (should (equal sent-resizes '((100 . 20))))
+
+          ;; 6. Exit alt-screen + numeric settle delay: popup shrink then restore cancels timer.
+          (with-current-buffer buf
+            (herdrel-vt--feed-vt-chunk (unibyte-string 27 ?\[ ?? ?1 ?0 ?4 ?9 ?l)))
+          (let ((herdrel-vt-main-screen-rows-resize 0.2))
+            (setq sent-resizes nil)
+            (herdrel-vt-request-resize buf win 100 12)
+            (should (timerp (buffer-local-value 'herdrel-vt--resize-timer buf)))
+            (herdrel-vt-request-resize buf win 100 20)
+            (should (null (buffer-local-value 'herdrel-vt--resize-timer buf)))
+            (should (null sent-resizes))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here
