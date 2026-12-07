@@ -1,0 +1,238 @@
+;;; herdrel-p1-test.el --- Unit and isolated Core E2E tests for P1 MVP -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'herdrel)
+
+(defun herdrel-p1-test--wait-until (pred &optional timeout)
+  "Pump process I/O and timers until PRED returns non-nil or TIMEOUT expires."
+  (let ((deadline (+ (float-time) (or timeout 5.0))))
+    (while (and (< (float-time) deadline) (not (funcall pred)))
+      (accept-process-output nil 0.02))
+    (funcall pred)))
+
+;;; =====================================================================
+;;; Pure Unit Tests (Status, Seen/Pinned, Ordering, Completion Metadata)
+;;; =====================================================================
+
+(ert-deftest herdrel-p1-status-seen-pinned-and-tree-order ()
+  "Verify OSC 7501 status rules, missing-seen semantics, pin sorting, and sub-agent nesting."
+  (let ((r-blocked '(:address "t1" :state "live" :status (:state "blocked") :turn 2 :labels (:herdr.seen "2")))
+        (r-working '(:address "t2" :state "live" :status (:state "working") :turn 1 :labels (:herdr.seen "0")))
+        (r-done    '(:address "t3" :state "live" :status (:state "idle") :turn 3 :labels (:herdr.seen "2")))
+        (r-idle    '(:address "t4" :state "live" :status (:state "idle") :turn 3 :labels (:herdr.seen "3")))
+        (r-noseen  '(:address "t5" :state "live" :status (:state "idle") :turn 3 :labels nil))
+        (r-pinned  '(:address "t6" :state "live" :status (:state "idle") :turn 1 :labels (:herdr.seen "1" :herdr.pinned "1")))
+        (r-child   '(:address "t7" :state "live" :parent "t1" :status (:state "working") :turn 0 :labels nil)))
+    ;; Status words per herdr-app/docs/labels.md
+    (should (equal (herdrel-terminal-status-word r-blocked) "blocked"))
+    (should (equal (herdrel-terminal-status-word r-working) "working"))
+    (should (equal (herdrel-terminal-status-word r-done) "done"))
+    (should (equal (herdrel-terminal-status-word r-idle) "idle"))
+    ;; Missing herdr.seen is NOT 0 -> stays "idle", not "done".
+    (should (equal (herdrel-terminal-status-word r-noseen) "idle"))
+    (should (herdrel-terminal-unread-p r-done))
+    (should-not (herdrel-terminal-unread-p r-noseen))
+    (should (herdrel-terminal-pinned-p r-pinned))
+    (should-not (herdrel-terminal-pinned-p r-idle))
+    ;; Attention rank: blocked(0) < done(1), working/idle => nil.
+    (should (eql (herdrel-terminal-attention-rank r-blocked) 0))
+    (should (eql (herdrel-terminal-attention-rank r-done) 1))
+    (should (null (herdrel-terminal-attention-rank r-working)))
+    (should (null (herdrel-terminal-attention-rank r-idle)))
+
+    ;; Tree ordering: pinned first, then blocked (with its child t7 at depth 1), then done, then working.
+    (let ((herdrel--state (herdrel-state-create))
+          (herdrel--doc nil)
+          (herdrel--machines nil)
+          (herdrel--conn nil))
+      (herdrel-state-apply-snapshot
+       herdrel--state
+       (list :seq 1 :terminals (vector r-idle r-working r-child r-done r-blocked r-pinned)))
+      (let* ((ordered (herdrel-ui-ordered-terminals t))
+             (summary (mapcar (lambda (p) (cons (plist-get (car p) :address) (cdr p))) ordered)))
+        (should (equal (nth 0 summary) '("t6" . 0))) ; pinned
+        (should (equal (nth 1 summary) '("t1" . 0))) ; blocked root
+        (should (equal (nth 2 summary) '("t7" . 1))) ; sub-agent of t1
+        (should (equal (nth 3 summary) '("t3" . 0))) ; unread done
+        (should (equal (nth 4 summary) '("t2" . 0))) ; working
+        (should (equal (nth 5 summary) '("t4" . 0)))))))
+
+(ert-deftest herdrel-p1-completion-metadata-category-and-grouping ()
+  "Verify `completing-read' table exposes category, group-function, and affixation."
+  (let* ((herdrel--doc '(:groups [(:name "backend" :terminals ["t1"])]))
+         (r1 '(:address "t1" :state "live" :name "api" :cwd "/tmp"
+               :status (:state "working") :labels (:herdr.pinned "1")))
+         (r2 '(:address "box/t2" :state "live" :title "remote" :cwd "/srv"
+               :status (:state "blocked") :labels nil))
+         (tbl (herdrel-ui--completion-table (list (cons r1 0) (cons r2 0))))
+         (meta (funcall tbl "" nil 'metadata))
+         (group-fn (cdr (assq 'group-function (cdr meta))))
+         (affix-fn (cdr (assq 'affixation-function (cdr meta)))))
+    (should (eq (cdr (assq 'category (cdr meta))) 'herdrel-terminal))
+    (should (equal (funcall group-fn "t1" nil) "backend"))
+    (should (equal (funcall group-fn "box/t2" nil) "Machine: box"))
+    (let ((affixed (funcall affix-fn '("t1" "box/t2"))))
+      (should (= (length affixed) 2))
+      (should (string-match-p "★" (nth 1 (car affixed))))
+      (should (string-match-p "working" (nth 2 (car affixed))))
+      (should (string-match-p "blocked" (nth 2 (cadr affixed)))))))
+
+;;; =====================================================================
+;;; Isolated Herdr Core E2E Test (Full P1 MVP Workflow)
+;;; =====================================================================
+
+(ert-deftest herdrel-int-p1-full-mvp-workflow ()
+  "Verify full P1 MVP against isolated Core: groups, run, list, pin/unread, diff, file, reconnect."
+  (let* ((tmp (format "/tmp/hp1-%d-%d" (emacs-pid) (random 10000)))
+         (repo-dir (expand-file-name "repo" tmp))
+         (hc (or (getenv "HERDREL_TEST_HC") (herdrel-transport-find-hc)))
+         (process-environment
+          (append (list (format "HC_SESSION=hp1-%d-%d" (emacs-pid) (random 10000))
+                        (concat "XDG_STATE_HOME=" (expand-file-name "s" tmp))
+                        (concat "XDG_CONFIG_HOME=" (expand-file-name "c" tmp))
+                        (concat "XDG_RUNTIME_DIR=" (expand-file-name "r" tmp)))
+                  process-environment))
+         ;; Isolate global session vars for test cleanliness.
+         (herdrel--conn nil)
+         (herdrel--state nil)
+         (herdrel--machines nil)
+         (herdrel--doc nil)
+         (herdrel--doc-version 0)
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (herdrel--seen-written (make-hash-table :test 'equal))
+         (herdrel--last-status (make-hash-table :test 'equal))
+         (herdrel--reconnect-timer nil)
+         (herdrel--reconnect-attempt 0)
+         (herdrel--manual-disconnect nil)
+         (herdrel-auto-reconnect nil)
+         (addr nil)
+         (vt-buf nil))
+    (make-directory (expand-file-name "s" tmp) t)
+    (make-directory (expand-file-name "c" tmp) t)
+    (make-directory (expand-file-name "r" tmp) t)
+    (make-directory repo-dir t)
+    (unwind-protect
+        (progn
+          ;; Prepare tiny git repo with an unstaged change to test `herdrel-diff' & `file.read'.
+          (let ((default-directory repo-dir))
+            (call-process "git" nil nil nil "init" "-q")
+            (call-process "git" nil nil nil "config" "user.email" "test@example.com")
+            (call-process "git" nil nil nil "config" "user.name" "Test")
+            (with-temp-file (expand-file-name "hello.txt" repo-dir)
+              (insert "line1\n"))
+            (call-process "git" nil nil nil "add" "hello.txt")
+            (call-process "git" nil nil nil "commit" "-q" "-m" "init")
+            (with-temp-file (expand-file-name "hello.txt" repo-dir)
+              (insert "line1\nline2-modified\n")))
+
+          ;; 1. Connect to isolated Core.
+          (herdrel-connect (list hc "connect"))
+          (should (herdrel-connected-p))
+
+          ;; 2. Create & rename logical group in `herdrel' doc (never touching `herdr-app`).
+          (herdrel-group-create "alpha")
+          (should (member "alpha" (herdrel-group-names)))
+          (herdrel-group-rename "alpha" "agents")
+          (should (member "agents" (herdrel-group-names)))
+          (should-not (member "alpha" (herdrel-group-names)))
+          (let ((app-doc (herdrel-state-doc-get herdrel--conn "herdr-app")))
+            (should (null (plist-get app-doc :value)))
+            (should (= (plist-get app-doc :version) 0)))
+
+          ;; 3. Create a live terminal in group "agents" that reports OSC 7501 working -> idle.
+          (let* ((script "printf '\\033]7501;state=working\\007'; sleep 0.15; printf '\\033]7501;state=idle\\007READY-P1\\r\\n'; sleep 10")
+                 (pair (herdrel-create-terminal
+                        :argv (list "/bin/sh" "-c" script)
+                        :cwd repo-dir
+                        :name "demo-agent"
+                        :group "agents")))
+            (setq addr (car pair)
+                  vt-buf (cdr pair))
+            (should (stringp addr))
+            (should (buffer-live-p vt-buf)))
+
+          ;; Wait until turn=1 arrives via events channel.
+          (should (herdrel-p1-test--wait-until
+                   (lambda ()
+                     (let ((rec (herdrel-state-terminal herdrel--state addr)))
+                       (and rec (>= (or (plist-get rec :turn) 0) 1))))
+                   5.0))
+
+          ;; 4. Verify `herdrel-list` renders the terminal row with group & name.
+          (herdrel-list)
+          (with-current-buffer "*herdrel-list*"
+            (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+              (should (string-match-p addr txt))
+              (should (string-match-p "agents" txt))
+              (should (string-match-p "demo-agent" txt))))
+
+          ;; 5. Pin, mark unread, rename -> verify Core labels update via event stream.
+          (herdrel-set-pinned addr t)
+          (herdrel-mark-unread addr)
+          (herdrel-rename-terminal addr "renamed-agent")
+          (should (herdrel-p1-test--wait-until
+                   (lambda ()
+                     (let ((rec (herdrel-state-terminal herdrel--state addr)))
+                       (and rec
+                            (herdrel-terminal-pinned-p rec)
+                            (herdrel-terminal-unread-p rec)
+                            (equal (herdrel-terminal-display-name rec) "renamed-agent"))))
+                   4.0))
+          ;; Unpin removes `herdr.pinned`.
+          (herdrel-set-pinned addr nil)
+          (should (herdrel-p1-test--wait-until
+                   (lambda ()
+                     (not (herdrel-terminal-pinned-p
+                           (herdrel-state-terminal herdrel--state addr))))
+                   4.0))
+
+          ;; 6. Verify Core `file.read` & `herdrel-diff` (`machine.exec` + `diff-mode`).
+          (let ((fres (herdrel-read-file-via-core "hello.txt" nil repo-dir)))
+            (should (string-match-p "line2-modified" (plist-get fres :text))))
+          (herdrel-diff addr)
+          (let ((diff-buf (get-buffer (format "*herdrel-diff: %s*" addr))))
+            (should (buffer-live-p diff-buf))
+            (with-current-buffer diff-buf
+              (should (derived-mode-p 'diff-mode))
+              (should (string-match-p "\\+line2-modified"
+                                      (buffer-substring-no-properties (point-min) (point-max)))))
+            (kill-buffer diff-buf))
+
+          ;; 7. Disconnect & reconnect: surviving terminal, group, and open buffer recover!
+          (herdrel-disconnect)
+          (should-not (herdrel-connected-p))
+          (herdrel-connect (list hc "connect"))
+          (should (herdrel-connected-p))
+          (should (herdrel-state-terminal herdrel--state addr))
+          (should (equal (herdrel-terminal-group (herdrel-state-terminal herdrel--state addr))
+                         "agents"))
+          ;; Open VT buffer was automatically reattached.
+          (should (integerp (buffer-local-value 'herdrel-vt--channel vt-buf)))
+
+          ;; 8. Explicit kill & rm clean up Core terminal record.
+          (herdrel-kill-terminal addr)
+          (should (herdrel-p1-test--wait-until
+                   (lambda ()
+                     (equal (plist-get (herdrel-state-terminal herdrel--state addr) :state)
+                            "finished"))
+                   4.0))
+          (herdrel-remove-terminal addr)
+          (should (herdrel-p1-test--wait-until
+                   (lambda ()
+                     (null (herdrel-state-terminal herdrel--state addr)))
+                   4.0)))
+      ;; Guaranteed cleanup
+      (when (get-buffer "*herdrel-list*") (kill-buffer "*herdrel-list*"))
+      (when (get-buffer "*herdrel-machines*") (kill-buffer "*herdrel-machines*"))
+      (when (buffer-live-p vt-buf) (kill-buffer vt-buf))
+      (when (and addr (herdrel-connected-p))
+        (ignore-errors (herdrel-kill-terminal addr)))
+      (ignore-errors (herdrel-disconnect))
+      (ignore-errors (call-process hc nil nil nil "server" "stop"))
+      (ignore-errors (delete-directory tmp t)))))
+
+(provide 'herdrel-p1-test)
+;;; herdrel-p1-test.el ends here

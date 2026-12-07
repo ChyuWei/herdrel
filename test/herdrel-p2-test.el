@@ -1,0 +1,208 @@
+;;; herdrel-p2-test.el --- Unit and isolated Core E2E tests for P2 extras -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'herdrel)
+
+;;; =====================================================================
+;;; Pure Unit Tests (P2.1 - P2.6)
+;;; =====================================================================
+
+(ert-deftest herdrel-p2-region-context-and-compose ()
+  "Verify `herdrel-format-region-context' and `herdrel-compose' send flow."
+  (let ((sent nil))
+    (cl-letf (((symbol-function 'herdrel-send-text)
+               (lambda (addr text &optional _force)
+                 (push (cons addr text) sent))))
+      (with-temp-buffer
+        (emacs-lisp-mode)
+        (insert "(defun foo ()\n  (+ 1 2))\n")
+        (let ((ctx (herdrel-format-region-context (point-min) (point-max) "Please refactor:")))
+          (should (string-prefix-p "Please refactor:\n\n" ctx))
+          (should (string-match-p ":L1-L2`" ctx))
+          (should (string-match-p "```elisp\n(defun foo ()" ctx)))
+        ;; Test compose buffer with active region
+        (set-mark (point-min))
+        (goto-char (point-max))
+        (activate-mark)
+        (let ((cbuf (herdrel-compose "t7")))
+          (should (buffer-live-p cbuf))
+          (with-current-buffer cbuf
+            (should (derived-mode-p 'herdrel-compose-mode))
+            (should (equal herdrel-compose--target "t7"))
+            (should (string-match-p "```elisp" (buffer-string)))
+            (goto-char (point-max))
+            (insert "Add docstring.")
+            (herdrel-compose-send))
+          (should-not (buffer-live-p cbuf))
+          (should (= (length sent) 1))
+          (should (equal (caar sent) "t7"))
+          (should (string-match-p "Add docstring\\." (cdar sent))))))))
+
+(ert-deftest herdrel-p2-project-filtering-and-tramp-sync ()
+  "Verify project terminal filtering and optional TRAMP `default-directory' mapping."
+  (let ((herdrel--state (herdrel-state-create))
+        (herdrel--doc nil)
+        (herdrel--machines nil)
+        (herdrel--conn nil))
+    (herdrel-state-apply-snapshot
+     herdrel--state
+     '(:seq 1 :terminals
+            [(:address "t1" :state "live" :cwd "/tmp/proj-a/src" :labels nil)
+             (:address "t2" :state "live" :cwd "/tmp/proj-b" :labels nil)
+             (:address "box/t3" :state "live" :cwd "/tmp/proj-a" :labels nil)]))
+    (let* ((matches (herdrel-project-terminals "/tmp/proj-a" t))
+           (addrs (mapcar (lambda (p) (plist-get (car p) :address)) matches)))
+      (should (equal addrs '("t1")))))
+
+  ;; TRAMP mapping
+  (let ((herdrel-machine-tramp-alist '(("box" . "/ssh:box:")))
+        (buf (generate-new-buffer "*herdrel-tramp-test*")))
+    (unwind-protect
+        (progn
+          (should (equal (herdrel-tramp-path "box" "/srv/app") "/ssh:box:/srv/app"))
+          (should (null (herdrel-tramp-path "other" "/srv/app")))
+          (with-current-buffer buf
+            (setq-local default-directory "/tmp/")
+            (herdrel-vt-sync-cwd buf "/srv/app" "other")
+            (should (equal default-directory "/tmp/"))
+            (herdrel-vt-sync-cwd buf "/srv/app" "box")
+            (should (equal default-directory "/ssh:box:/srv/app/"))))
+      (kill-buffer buf))))
+
+(ert-deftest herdrel-p2-mode-line-counts-and-toggle ()
+  "Verify `herdrel-mode-line-format' counts and minor mode registration."
+  (let ((herdrel--state (herdrel-state-create)))
+    (herdrel-state-apply-snapshot
+     herdrel--state
+     '(:seq 1 :terminals
+            [(:address "t1" :state "live" :status (:state "blocked") :turn 1 :labels (:herdr.seen "1"))
+             (:address "t2" :state "live" :status (:state "idle") :turn 3 :labels (:herdr.seen "2"))
+             (:address "t3" :state "live" :status (:state "working") :turn 0 :labels (:herdr.seen "0"))]))
+    (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () t)))
+      (let ((txt (herdrel-mode-line-format herdrel--state)))
+        (should (string-match-p "1!" txt))
+        (should (string-match-p "1✓" txt))
+        (should (string-match-p "1…" txt)))
+      (unwind-protect
+          (progn
+            (herdrel-mode-line-mode 1)
+            (should (member '("" herdrel-mode-line-string) global-mode-string))
+            (should (string-match-p "1!" herdrel-mode-line-string)))
+        (herdrel-mode-line-mode -1)
+        (should-not (member '("" herdrel-mode-line-string) global-mode-string))))))
+
+(ert-deftest herdrel-p2-bookmark-and-desktop-record ()
+  "Verify `bookmark.el' and `desktop.el' record generation on VT buffers."
+  (let ((buf (generate-new-buffer "*herdrel-bm-test*"))
+        (herdrel--state (herdrel-state-create))
+        (herdrel--doc '(:groups [(:name "ops" :terminals ["t9"])])))
+    (herdrel-state-apply-snapshot
+     herdrel--state
+     '(:seq 1 :terminals [(:address "t9" :state "live" :labels (:herdrel.group "ops"))]))
+    (unwind-protect
+        (with-current-buffer buf
+          (setq-local herdrel-vt--address "t9")
+          (setq-local herdrel-vt--observe-p nil)
+          (let ((bm (herdrel-bookmark-make-record))
+                (dt (herdrel-desktop-save-buffer "/tmp")))
+            (should (equal (bookmark-prop-get bm 'herdrel-address) "t9"))
+            (should (eq (bookmark-prop-get bm 'handler) 'herdrel-bookmark-jump))
+            (should (equal (bookmark-prop-get bm 'herdrel-group) "ops"))
+            (should (equal dt '(:address "t9" :observe nil)))))
+      (kill-buffer buf))))
+
+(ert-deftest herdrel-p2-evil-adaptation-non-conflicting ()
+  "When `evil' is available, verify `herdrel--setup-evil' preserves `k' and binds `D'/`g?'."
+  (skip-unless (require 'evil nil t))
+  (herdrel--setup-evil)
+  (let ((normal-map (evil-get-auxiliary-keymap herdrel-list-mode-map 'normal)))
+    (should normal-map)
+    (should (eq (lookup-key normal-map (kbd "D")) #'herdrel-kill))
+    (should (eq (lookup-key normal-map (kbd "a")) #'herdrel-run))
+    (should (eq (lookup-key normal-map (kbd "g?")) #'herdrel-list-menu))
+    (should (eq (lookup-key normal-map (kbd "gr")) #'herdrel-list-refresh))
+    ;; `k' must NOT be overridden in Evil normal state so Vim up-motion stays intact!
+    (should-not (eq (lookup-key normal-map (kbd "k")) #'herdrel-kill)))
+  (should (eq (evil-initial-state 'herdrel-compose-mode) 'insert)))
+
+;;; =====================================================================
+;;; Isolated Herdr Core E2E Test (Chunked `terminal.put_*` & Bookmark Restore)
+;;; =====================================================================
+
+(ert-deftest herdrel-int-p2-chunked-upload-and-bookmark-jump ()
+  "Verify chunked `terminal.put_begin/chunk/finish' and `herdrel-bookmark-jump' on live Core."
+  (let* ((tmp (format "/tmp/hp2-%d-%d" (emacs-pid) (random 10000)))
+         (hc (or (getenv "HERDREL_TEST_HC") (herdrel-transport-find-hc)))
+         (process-environment
+          (append (list (format "HC_SESSION=hp2-%d-%d" (emacs-pid) (random 10000))
+                        (concat "XDG_STATE_HOME=" (expand-file-name "s" tmp))
+                        (concat "XDG_CONFIG_HOME=" (expand-file-name "c" tmp))
+                        (concat "XDG_RUNTIME_DIR=" (expand-file-name "r" tmp)))
+                  process-environment))
+         (herdrel--conn nil)
+         (herdrel--state nil)
+         (herdrel--machines nil)
+         (herdrel--doc nil)
+         (herdrel--doc-version 0)
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (herdrel--seen-written (make-hash-table :test 'equal))
+         (herdrel--last-status (make-hash-table :test 'equal))
+         (herdrel--reconnect-timer nil)
+         (herdrel--reconnect-attempt 0)
+         (herdrel--manual-disconnect nil)
+         (herdrel-auto-reconnect nil)
+         ;; Force multiple chunks (3 chunks for ~10 KiB payload).
+         (herdrel-put-chunk-size 4096)
+         (addr nil)
+         (vt-buf nil)
+         (restored-buf nil))
+    (make-directory (expand-file-name "s" tmp) t)
+    (make-directory (expand-file-name "c" tmp) t)
+    (make-directory (expand-file-name "r" tmp) t)
+    (unwind-protect
+        (progn
+          (herdrel-connect (list hc "connect"))
+          (let ((pair (herdrel-create-terminal :argv (list "/bin/sh" "-c" "sleep 10"))))
+            (setq addr (car pair)
+                  vt-buf (cdr pair)))
+
+          ;; 1. Chunked file upload via `terminal.put_begin/chunk/finish'
+          (let* ((src (expand-file-name "payload.bin" tmp))
+                 (expected (apply #'unibyte-string
+                                  (cl-loop for i below 10000 collect (mod i 256)))))
+            (with-temp-file src
+              (set-buffer-multibyte nil)
+              (insert expected))
+            (let* ((res (herdrel-put-local-file addr src))
+                   (uploaded-path (plist-get res :path)))
+              (should (stringp uploaded-path))
+              (should (= (plist-get res :bytes) 10000))
+              (should (file-readable-p uploaded-path))
+              (let ((actual (with-temp-buffer
+                              (set-buffer-multibyte nil)
+                              (insert-file-contents-literally uploaded-path)
+                              (buffer-string))))
+                (should (equal actual expected)))))
+
+          ;; 2. Bookmark record -> kill buffer (detach) -> `herdrel-bookmark-jump' reattaches!
+          (let ((bm (with-current-buffer vt-buf
+                      (herdrel-bookmark-make-record))))
+            (kill-buffer vt-buf)
+            (setq vt-buf nil)
+            (setq restored-buf (herdrel-bookmark-jump bm))
+            (should (buffer-live-p restored-buf))
+            (should (equal (buffer-local-value 'herdrel-vt--address restored-buf) addr))
+            (should (integerp (buffer-local-value 'herdrel-vt--channel restored-buf)))))
+      (when (buffer-live-p restored-buf) (kill-buffer restored-buf))
+      (when (buffer-live-p vt-buf) (kill-buffer vt-buf))
+      (when (and addr (herdrel-connected-p))
+        (ignore-errors (herdrel-kill-terminal addr)))
+      (ignore-errors (herdrel-disconnect))
+      (ignore-errors (call-process hc nil nil nil "server" "stop"))
+      (ignore-errors (delete-directory tmp t)))))
+
+(provide 'herdrel-p2-test)
+;;; herdrel-p2-test.el ends here
