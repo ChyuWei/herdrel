@@ -33,6 +33,9 @@
 (declare-function herdrel-desktop-save-buffer "herdrel-extras" (desktop-dirname))
 (declare-function herdrel--handle-dropped-files "herdrel-extras" (files))
 
+(defvar evil-default-cursor)
+(defvar evil-emacs-state-cursor)
+
 ;;; Customization
 
 (defcustom herdrel-vt-chunk-budget (* 32 1024)
@@ -91,6 +94,17 @@ without turning the terminal background dark."
                  (number :tag "WCAG ratio (e.g. 4.5)"))
   :group 'herdrel)
 
+(defcustom herdrel-vt-hide-cursor-while-streaming 0.15
+  "Hide the Emacs cursor during active terminal output bursts, or nil.
+When set to a positive number of seconds (default 0.15), suppresses the
+Emacs cursor while non-interactive terminal output is actively streaming so
+a hopping block cursor never flashes across the buffer during TUI updates.
+The cursor is restored once output pauses for this duration, immediately
+when the user types, or upon entering copy/Emacs read-only mode."
+  :type '(choice (const :tag "Disabled" nil)
+                 (number :tag "Quiet seconds before restoring cursor"))
+  :group 'herdrel)
+
 ;;; Buffer-local state
 
 (defvar herdrel-vt--next-attach-id 0
@@ -102,6 +116,14 @@ without turning the terminal background dark."
   "Debounced timer enforcing contrast when scrolling into deep scrollback.")
 (defvar-local herdrel-vt--last-alt-screen-p nil
   "Last observed `ghostel--alt-screen-p' state for alt-screen entry sync.")
+(defvar-local herdrel-vt--streaming-cursor-hidden nil
+  "Non-nil while the Emacs cursor is suppressed during streaming output.")
+(defvar-local herdrel-vt--saved-ignore-cursor-change nil
+  "Saved value of `ghostel-ignore-cursor-change' before streaming suppression.")
+(defvar-local herdrel-vt--cursor-restore-timer nil
+  "Idle timer restoring the cursor after streaming output settles.")
+(defvar-local herdrel-vt--last-user-input-time nil
+  "Float timestamp of the last user input sent to Core in this buffer.")
 
 (defvar-local herdrel-vt--conn nil "Active `herdrel-rpc-connection'.")
 (defvar-local herdrel-vt--core-id nil "Core instance ID (`hello.core.id') owning this buffer.")
@@ -432,6 +454,77 @@ drop all replies."
                       (herdrel-transport-send-automatic-input tr herdrel-vt--channel reply-bytes)
                     (herdrel-transport-send-data tr herdrel-vt--channel reply-bytes)))))))))))
 
+(defun herdrel-vt--sync-evil-cursor ()
+  "Sync `cursor-type' for Evil emacs-state without overriding terminal hiding."
+  (cond
+   (herdrel-vt--streaming-cursor-hidden
+    (setq cursor-type nil))
+   ((and (fboundp 'ghostel--terminal-input-mode-p)
+         (ghostel--terminal-input-mode-p)
+         (fboundp 'ghostel--apply-cursor-style))
+    (ghostel--apply-cursor-style))
+   (t
+    (setq cursor-type (default-value 'cursor-type)))))
+
+(defun herdrel-vt--install-evil-cursor-guard ()
+  "Prevent `evil-refresh-cursor' from overriding hidden/streaming VT cursors."
+  (when (boundp 'evil-local-mode)
+    (setq-local evil-default-cursor #'ignore)
+    (setq-local evil-emacs-state-cursor #'herdrel-vt--sync-evil-cursor)))
+
+(defun herdrel-vt--restore-stream-cursor (buffer &optional apply-style)
+  "Restore cursor visibility in BUFFER after streaming suppression ends.
+When APPLY-STYLE is non-nil and BUFFER is in a terminal input mode,
+immediately reapplies `ghostel--apply-cursor-style'."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when herdrel-vt--cursor-restore-timer
+        (cancel-timer herdrel-vt--cursor-restore-timer)
+        (setq herdrel-vt--cursor-restore-timer nil))
+      (when herdrel-vt--streaming-cursor-hidden
+        (setq herdrel-vt--streaming-cursor-hidden nil
+              ghostel-ignore-cursor-change herdrel-vt--saved-ignore-cursor-change)
+        (when (and apply-style
+                   (fboundp 'ghostel--terminal-input-mode-p)
+                   (ghostel--terminal-input-mode-p)
+                   (fboundp 'ghostel--apply-cursor-style))
+          (ghostel--apply-cursor-style))))))
+
+(defun herdrel-vt--hide-cursor-for-stream (buffer)
+  "Temporarily hide the Emacs cursor in BUFFER during non-interactive streaming."
+  (when (and (numberp herdrel-vt-hide-cursor-while-streaming)
+             (> herdrel-vt-hide-cursor-while-streaming 0)
+             (buffer-live-p buffer))
+    (with-current-buffer buffer
+      (when (and (not herdrel-vt--observe-p)
+                 (fboundp 'ghostel--terminal-input-mode-p)
+                 (ghostel--terminal-input-mode-p)
+                 (or (null herdrel-vt--last-user-input-time)
+                     (> (- (float-time) herdrel-vt--last-user-input-time) 0.15)))
+        (herdrel-vt--install-evil-cursor-guard)
+        (unless herdrel-vt--streaming-cursor-hidden
+          (setq herdrel-vt--saved-ignore-cursor-change ghostel-ignore-cursor-change
+                herdrel-vt--streaming-cursor-hidden t)
+          (setq-local ghostel-ignore-cursor-change t)
+          (when (fboundp 'ghostel--cursor-blink-stop)
+            (ghostel--cursor-blink-stop))
+          (setq cursor-type nil))
+        (when herdrel-vt--cursor-restore-timer
+          (cancel-timer herdrel-vt--cursor-restore-timer))
+        (setq herdrel-vt--cursor-restore-timer
+              (run-with-timer herdrel-vt-hide-cursor-while-streaming nil
+                              #'herdrel-vt--restore-stream-cursor buffer t))))))
+
+(defun herdrel-vt--on-readonly-enter ()
+  "Clear streaming cursor suppression upon entering copy or Emacs mode."
+  (herdrel-vt--restore-stream-cursor (current-buffer) nil))
+
+(defun herdrel-vt--on-readonly-exit ()
+  "Reapply terminal cursor style upon returning to live terminal input mode."
+  (when (and (not herdrel-vt--streaming-cursor-hidden)
+             (fboundp 'ghostel--apply-cursor-style))
+    (ghostel--apply-cursor-style)))
+
 (defun herdrel-vt--make-user-input-fn ()
   "Return the buffer-local `ghostel-pty-out-function' for human DATA input."
   (let ((buf (current-buffer)))
@@ -439,7 +532,9 @@ drop all replies."
       (when (and (buffer-live-p buf) (> (string-bytes bytes) 0))
         (with-current-buffer buf
           (when (and herdrel-vt--conn herdrel-vt--channel (not herdrel-vt--observe-p))
-            (setq herdrel-vt--passive-focus-pending nil)
+            (setq herdrel-vt--passive-focus-pending nil
+                  herdrel-vt--last-user-input-time (float-time))
+            (herdrel-vt--restore-stream-cursor buf t)
             (let ((tr (herdrel-rpc--transport herdrel-vt--conn)))
               (when (herdrel-transport-live-p tr)
                 (herdrel-transport-send-data tr herdrel-vt--channel bytes)))))))))
@@ -489,8 +584,10 @@ drop all replies."
 
 (defun herdrel-vt--feed-vt-chunk (chunk)
   "Feed raw unibyte CHUNK into `ghostel' with automatic-reply separation.
-When the terminal enters alt-screen (e.g. `vim', `less', `htop'), immediately
-syncs the leader window's exact rows and cols so fullscreen TUIs never clip."
+Suppresses the Emacs cursor during active output bursts and, when entering
+alt-screen (e.g. `vim', `less', `htop'), immediately syncs the leader
+window's exact rows and cols so fullscreen TUIs never clip."
+  (herdrel-vt--hide-cursor-for-stream (current-buffer))
   (let ((ghostel-pty-out-function (if herdrel-vt--observe-p
                                       #'ignore
                                     (herdrel-vt--make-auto-reply-fn))))
@@ -755,6 +852,7 @@ leaves `default-directory' unchanged."
         (when herdrel-vt--contrast-scroll-timer
           (cancel-timer herdrel-vt--contrast-scroll-timer)
           (setq herdrel-vt--contrast-scroll-timer nil))
+        (herdrel-vt--restore-stream-cursor buf nil)
         (setq herdrel-vt--attach-id nil
               herdrel-vt--passive-focus-pending nil
               herdrel-vt--rx-queue nil
@@ -843,6 +941,12 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
       (setq-local herdrel-vt--contrast-tick nil)
       (setq-local herdrel-vt--contrast-scroll-timer nil)
       (setq-local herdrel-vt--last-alt-screen-p nil)
+      (setq-local herdrel-vt--streaming-cursor-hidden nil)
+      (setq-local herdrel-vt--cursor-restore-timer nil)
+      (setq-local herdrel-vt--last-user-input-time nil)
+      (herdrel-vt--install-evil-cursor-guard)
+      (add-hook 'ghostel-readonly-enter-hook #'herdrel-vt--on-readonly-enter nil t)
+      (add-hook 'ghostel-readonly-exit-hook #'herdrel-vt--on-readonly-exit nil t)
       (add-hook 'ghostel-inhibit-anchor-functions #'herdrel-vt--post-redraw-contrast nil t)
       (add-hook 'window-scroll-functions #'herdrel-vt--on-window-scroll nil t)
 

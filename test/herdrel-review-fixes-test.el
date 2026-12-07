@@ -705,5 +705,60 @@
             (should (null sent-resizes))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-15-streaming-hides-cursor-and-evil-respects-it ()
+  "Streaming output hides the Emacs cursor, resists Evil refresh, and restores when idle or typing."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-15"))
+         (conn (plist-get fake :conn))
+         (buf (ghostel-make-terminal "*rf-stream-cursor*" 10 40))
+         (herdrel-vt-hide-cursor-while-streaming 0.05))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
+                  ((symbol-function 'herdrel-transport-send-frame) (lambda (&rest _) nil)))
+          (herdrel-vt--configure-buffer buf conn "t1" 45)
+          (with-current-buffer buf
+            (setq-local ghostel--cursor-style 1)
+            (setq cursor-type 'box)
+            ;; 1. Streaming chunk hides cursor & blocks ghostel cursor changes.
+            (herdrel-vt--feed-vt-chunk (unibyte-string ?h ?e ?l ?l ?o))
+            (should herdrel-vt--streaming-cursor-hidden)
+            (should (null cursor-type))
+            (should ghostel-ignore-cursor-change)
+            (should (timerp herdrel-vt--cursor-restore-timer))
+
+            ;; 2. Evil cursor refresh in emacs-state must NOT resurrect box cursor.
+            (when (require 'evil nil t)
+              (evil-local-mode 1)
+              (evil-emacs-state)
+              (herdrel-vt--install-evil-cursor-guard)
+              (evil-refresh-cursor)
+              (should (null cursor-type)))
+
+            ;; 3. After quiet period, cursor restores to ghostel's style (box).
+            (sleep-for 0.08)
+            (should-not herdrel-vt--streaming-cursor-hidden)
+            (should-not ghostel-ignore-cursor-change)
+            (should (eq cursor-type 'box))
+
+            ;; 4. When terminal hides cursor (style nil), Evil refresh keeps it nil.
+            (setq-local ghostel--cursor-style nil)
+            (ghostel--apply-cursor-style)
+            (should (null cursor-type))
+            (when (featurep 'evil)
+              (evil-refresh-cursor)
+              (should (null cursor-type)))
+
+            ;; 5. User keystroke restores cursor immediately and suppresses hiding for echo.
+            (setq-local ghostel--cursor-style 1)
+            (herdrel-vt--feed-vt-chunk (unibyte-string ?x))
+            (should herdrel-vt--streaming-cursor-hidden)
+            (funcall ghostel-pty-out-function (unibyte-string ?a))
+            (should-not herdrel-vt--streaming-cursor-hidden)
+            (should (eq cursor-type 'box))
+            ;; Immediate echo right after typing keeps cursor visible.
+            (herdrel-vt--feed-vt-chunk (unibyte-string ?a))
+            (should-not herdrel-vt--streaming-cursor-hidden)
+            (should (eq cursor-type 'box))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here
