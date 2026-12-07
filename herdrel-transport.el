@@ -201,11 +201,17 @@
     (herdrel-transport-send-frame transport channel herdrel-frame-facts json)))
 
 (defun herdrel-transport-send-close (transport channel)
-  "Detach from CHANNEL by sending an empty CLOSE (kind 2) frame."
-  (remhash channel (herdrel-transport-channels transport))
+  "Detach from CHANNEL by sending an empty CLOSE (kind 2) frame.
+Installs a discard placeholder until Core acknowledges with CLOSE so
+in-flight frames on the wire never accumulate in the `early' table."
   (remhash channel (herdrel-transport-early transport))
-  (when (herdrel-transport-live-p transport)
-    (herdrel-transport-send-frame transport channel herdrel-frame-close (unibyte-string))))
+  (if (herdrel-transport-live-p transport)
+      (progn
+        ;; Discard any late frames on CHANNEL until Core sends CLOSE
+        ;; (at which point `herdrel-transport--dispatch-stream' removes it).
+        (puthash channel #'ignore (herdrel-transport-channels transport))
+        (herdrel-transport-send-frame transport channel herdrel-frame-close (unibyte-string)))
+    (remhash channel (herdrel-transport-channels transport))))
 
 ;;; Channel registration & early-frame replay
 

@@ -34,6 +34,7 @@
 (declare-function herdrel-disconnect "herdrel" ())
 (declare-function herdrel-connected-p "herdrel" ())
 (declare-function herdrel-ensure-connected "herdrel" ())
+(declare-function herdrel--current-buffer-address "herdrel" ())
 (declare-function herdrel-address-machine "herdrel" (address))
 (declare-function herdrel-terminal-pinned-p "herdrel" (record))
 (declare-function herdrel-terminal-status-word "herdrel" (record))
@@ -227,7 +228,7 @@
 (defun herdrel-ui--current-or-prompt-address (&optional prompt live-only)
   "Return terminal address for current buffer/row, or prompt via `completing-read'."
   (or (and (derived-mode-p 'herdrel-list-mode) (tabulated-list-get-id))
-      (and (boundp 'herdrel-vt--address) herdrel-vt--address)
+      (herdrel--current-buffer-address)
       (herdrel-read-terminal (or prompt "Terminal: ") live-only)))
 
 (defun herdrel-read-terminal (&optional prompt live-only)

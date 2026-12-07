@@ -61,9 +61,14 @@
 
 ;;; Buffer-local state
 
+(defvar herdrel-vt--next-attach-id 0
+  "Monotonic counter identifying each attach stream instance.")
+
 (defvar-local herdrel-vt--conn nil "Active `herdrel-rpc-connection'.")
+(defvar-local herdrel-vt--core-id nil "Core instance ID (`hello.core.id') owning this buffer.")
 (defvar-local herdrel-vt--address nil "Core terminal address (e.g. \"t1\" or \"box/t7\").")
 (defvar-local herdrel-vt--channel nil "Active attach stream channel u32, or nil if detached.")
+(defvar-local herdrel-vt--attach-id nil "Monotonic integer ID of the active attach stream.")
 (defvar-local herdrel-vt--observe-p nil "Non-nil when attached in read-only observe mode.")
 (defvar-local herdrel-vt--automatic-input-p nil "Non-nil when path negotiated `automatic_input'.")
 (defvar-local herdrel-vt--size-control-p nil "Non-nil when path negotiated `size_control'.")
@@ -73,6 +78,8 @@
 (defvar-local herdrel-vt--last-sent-size nil "Last (COLS . ROWS) sent via RESIZE or FACTS.size.")
 (defvar-local herdrel-vt--last-facts nil "Last FACTS plist sent to Core.")
 (defvar-local herdrel-vt--focus-state nil "Last FOCUS boolean sent to Core.")
+(defvar-local herdrel-vt--passive-focus-pending nil
+  "Non-nil after a `:resumed t' attach until initial focus is recorded passively.")
 
 ;; Backpressure FIFO queue & timers
 (defvar-local herdrel-vt--rx-queue nil "FIFO queue of stream items awaiting VT consumption.")
@@ -236,7 +243,8 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
                (sz (and win (herdrel-vt-window-grid-size win)))
                (tr (herdrel-rpc--transport herdrel-vt--conn)))
           (when (and sz (herdrel-transport-live-p tr))
-            (setq herdrel-vt--leader-window win
+            (setq herdrel-vt--passive-focus-pending nil
+                  herdrel-vt--leader-window win
                   herdrel-vt--last-sent-size sz)
             (herdrel-transport-send-resize
              tr herdrel-vt--channel (car sz) (cdr sz))
@@ -285,6 +293,7 @@ drop all replies."
       (when (and (buffer-live-p buf) (> (string-bytes bytes) 0))
         (with-current-buffer buf
           (when (and herdrel-vt--conn herdrel-vt--channel (not herdrel-vt--observe-p))
+            (setq herdrel-vt--passive-focus-pending nil)
             (let ((tr (herdrel-rpc--transport herdrel-vt--conn)))
               (when (herdrel-transport-live-p tr)
                 (herdrel-transport-send-data tr herdrel-vt--channel bytes)))))))))
@@ -351,45 +360,53 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
             (stop nil))
         (while (and herdrel-vt--rx-queue (not stop))
           (let* ((item (herdrel-vt--pop-queue))
-                 (tag (car item))
-                 (val (cdr item)))
-            (pcase tag
-              (:data
-               (let ((len (string-bytes val)))
-                 (if (<= len budget)
-                     (progn
-                       (setq herdrel-vt--rx-bytes (max 0 (- herdrel-vt--rx-bytes len))
-                             budget (- budget len)
-                             consumed (+ consumed len))
-                       (herdrel-vt--feed-vt-chunk val))
-                   ;; Split chunk at budget boundary and yield to Emacs main loop.
-                   (let ((head (substring val 0 budget))
-                         (rest (substring val budget)))
-                     (herdrel-vt--push-front (cons :data rest))
-                     (setq herdrel-vt--rx-bytes (max 0 (- herdrel-vt--rx-bytes budget))
-                           consumed (+ consumed budget)
-                           budget 0
-                           stop t)
-                     (herdrel-vt--feed-vt-chunk head)))))
-              (:size-control
-               (let ((cols (plist-get val :cols))
-                     (rows (plist-get val :rows))
-                     (leads (plist-get val :leads)))
-                 (setq herdrel-vt--leads-p leads)
-                 (herdrel-vt--apply-local-size rows cols)
-                 (run-hook-with-args 'herdrel-vt-size-control-hook buffer cols rows leads)))
-              (:resize
-               (herdrel-vt--apply-local-size (cdr val) (car val)))
-              (:close
-               (setq herdrel-vt--channel nil)
-               (when (functionp herdrel-vt--on-close-fn)
-                 (funcall herdrel-vt--on-close-fn buffer val))
-               (run-hook-with-args 'herdrel-vt-close-hook buffer val))
-              (:lost
-               (setq herdrel-vt--channel nil)
-               (when (functionp herdrel-vt--on-lost-fn)
-                 (funcall herdrel-vt--on-lost-fn buffer val))
-               (run-hook-with-args 'herdrel-vt-lost-hook buffer val)))))
+                 (item-id (nth 0 item))
+                 (tag (nth 1 item))
+                 (val (nth 2 item)))
+            (if (not (eql item-id herdrel-vt--attach-id))
+                ;; Stale item from a superseded attach: drop safely.
+                (when (eq tag :data)
+                  (setq herdrel-vt--rx-bytes
+                        (max 0 (- herdrel-vt--rx-bytes (string-bytes val)))))
+              (pcase tag
+                (:data
+                 (let ((len (string-bytes val)))
+                   (if (<= len budget)
+                       (progn
+                         (setq herdrel-vt--rx-bytes (max 0 (- herdrel-vt--rx-bytes len))
+                               budget (- budget len)
+                               consumed (+ consumed len))
+                         (herdrel-vt--feed-vt-chunk val))
+                     ;; Split chunk at budget boundary and yield to Emacs main loop.
+                     (let ((head (substring val 0 budget))
+                           (rest (substring val budget)))
+                       (herdrel-vt--push-front (list item-id :data rest))
+                       (setq herdrel-vt--rx-bytes (max 0 (- herdrel-vt--rx-bytes budget))
+                             consumed (+ consumed budget)
+                             budget 0
+                             stop t)
+                       (herdrel-vt--feed-vt-chunk head)))))
+                (:size-control
+                 (let ((cols (plist-get val :cols))
+                       (rows (plist-get val :rows))
+                       (leads (plist-get val :leads)))
+                   (setq herdrel-vt--leads-p leads)
+                   (herdrel-vt--apply-local-size rows cols)
+                   (run-hook-with-args 'herdrel-vt-size-control-hook buffer cols rows leads)))
+                (:resize
+                 (herdrel-vt--apply-local-size (cdr val) (car val)))
+                (:close
+                 (setq herdrel-vt--channel nil
+                       herdrel-vt--attach-id nil)
+                 (when (functionp herdrel-vt--on-close-fn)
+                   (funcall herdrel-vt--on-close-fn buffer val))
+                 (run-hook-with-args 'herdrel-vt-close-hook buffer val))
+                (:lost
+                 (setq herdrel-vt--channel nil
+                       herdrel-vt--attach-id nil)
+                 (when (functionp herdrel-vt--on-lost-fn)
+                   (funcall herdrel-vt--on-lost-fn buffer val))
+                 (run-hook-with-args 'herdrel-vt-lost-hook buffer val))))))
         ;; Return CREDIT strictly after VT consumption.
         (herdrel-vt--return-credit consumed (null herdrel-vt--rx-queue))
         ;; Yield and continue on next event-loop tick if items remain.
@@ -432,11 +449,16 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
               (let ((sel (selected-window)))
                 (when (eq (window-buffer sel) buf)
                   (setq herdrel-vt--leader-window sel))))
-            (unless (eq focused herdrel-vt--focus-state)
-              (setq herdrel-vt--focus-state focused)
-              (let ((tr (herdrel-rpc--transport herdrel-vt--conn)))
-                (when (herdrel-transport-live-p tr)
-                  (herdrel-transport-send-focus tr herdrel-vt--channel focused))))))))))
+            (if herdrel-vt--passive-focus-pending
+                ;; Passive `:resumed t' attach: record initial focus without
+                ;; sending FOCUS=1 so we do not steal Core size ownership.
+                (setq herdrel-vt--focus-state focused
+                      herdrel-vt--passive-focus-pending nil)
+              (unless (eq focused herdrel-vt--focus-state)
+                (setq herdrel-vt--focus-state focused)
+                (let ((tr (herdrel-rpc--transport herdrel-vt--conn)))
+                  (when (herdrel-transport-live-p tr)
+                    (herdrel-transport-send-focus tr herdrel-vt--channel focused)))))))))))
 
 (defun herdrel-vt--sync-all-focus (&rest _)
   "Update Core FOCUS state across all live `herdrel-vt' buffers."
@@ -476,18 +498,19 @@ leaves `default-directory' unchanged."
 
 ;;; Stream binding, Attach & Detach
 
-(defun herdrel-vt--stream-handler (buffer kind payload)
-  "Receive a raw framed message for BUFFER from `herdrel-transport'."
-  (when (buffer-live-p buffer)
+(defun herdrel-vt--stream-handler (buffer attach-id kind payload)
+  "Receive a raw framed message for BUFFER / ATTACH-ID from `herdrel-transport'."
+  (when (and (buffer-live-p buffer)
+             (eql attach-id (buffer-local-value 'herdrel-vt--attach-id buffer)))
     (pcase kind
       ((pred (eql herdrel-frame-data))
-       (herdrel-vt--enqueue buffer (cons :data payload) (string-bytes payload)))
+       (herdrel-vt--enqueue buffer (list attach-id :data payload) (string-bytes payload)))
       ((pred (eql herdrel-frame-size-control))
        (when-let* ((sc (herdrel-transport-decode-size-control payload)))
-         (herdrel-vt--enqueue buffer (cons :size-control sc))))
+         (herdrel-vt--enqueue buffer (list attach-id :size-control sc))))
       ((pred (eql herdrel-frame-resize))
        (when-let* ((sz (herdrel-transport-decode-resize payload)))
-         (herdrel-vt--enqueue buffer (cons :resize sz))))
+         (herdrel-vt--enqueue buffer (list attach-id :resize sz))))
       ((pred (eql herdrel-frame-close))
        (let ((reason (if (> (string-bytes payload) 0)
                          (condition-case nil
@@ -497,9 +520,9 @@ leaves `default-directory' unchanged."
                                                 :false-object :json-false)
                            (error (list :raw (decode-coding-string payload 'utf-8))))
                        nil)))
-         (herdrel-vt--enqueue buffer (cons :close reason))))
+         (herdrel-vt--enqueue buffer (list attach-id :close reason))))
       (:lost
-       (herdrel-vt--enqueue buffer (cons :lost payload))))))
+       (herdrel-vt--enqueue buffer (list attach-id :lost payload))))))
 
 (defun herdrel-vt-detach (&optional buffer)
   "Detach BUFFER from its Core attach stream without ending the Core program."
@@ -513,7 +536,9 @@ leaves `default-directory' unchanged."
         (when herdrel-vt--resize-timer
           (cancel-timer herdrel-vt--resize-timer)
           (setq herdrel-vt--resize-timer nil))
-        (setq herdrel-vt--rx-queue nil
+        (setq herdrel-vt--attach-id nil
+              herdrel-vt--passive-focus-pending nil
+              herdrel-vt--rx-queue nil
               herdrel-vt--rx-tail nil
               herdrel-vt--rx-bytes 0
               herdrel-vt--uncredited-bytes 0)
@@ -527,11 +552,14 @@ leaves `default-directory' unchanged."
   (herdrel-vt-detach (current-buffer)))
 
 (cl-defun herdrel-vt--configure-buffer (buffer conn address channel
-                                               &key observe automatic-input
+                                               &key observe resumed automatic-input
                                                size-control resize-notifications
                                                on-close on-lost)
   "Bind BUFFER (already initialized with `ghostel-make-terminal') to CHANNEL."
   (with-current-buffer buffer
+    ;; Detach any previously bound stream before installing the new attach.
+    (when herdrel-vt--channel
+      (herdrel-vt-detach buffer))
     ;; Disable local heuristics that conflict with Herdr Core ownership.
     (setq-local ghostel-detect-password-prompts nil)
     (setq-local ghostel-kill-buffer-on-exit nil)
@@ -539,63 +567,70 @@ leaves `default-directory' unchanged."
     (remove-hook 'kill-buffer-query-functions #'ghostel--kill-buffer-query t)
     (add-hook 'kill-buffer-hook #'herdrel-vt--on-kill-buffer nil t)
 
-    (setq-local herdrel-vt--conn conn)
-    (setq-local herdrel-vt--address address)
-    (setq-local herdrel-vt--channel channel)
-    (setq-local herdrel-vt--observe-p (and observe t))
-    (setq-local herdrel-vt--automatic-input-p (and automatic-input t))
-    (setq-local herdrel-vt--size-control-p (and size-control t))
-    (setq-local herdrel-vt--resize-notifications-p (and resize-notifications t))
-    (setq-local herdrel-vt--leads-p nil)
-    (setq-local herdrel-vt--leader-window (herdrel-vt-pick-leader-window buffer))
-    (setq-local herdrel-vt--last-sent-size nil)
-    (setq-local herdrel-vt--last-facts nil)
-    (setq-local herdrel-vt--focus-state nil)
-    (setq-local herdrel-vt--rx-queue nil)
-    (setq-local herdrel-vt--rx-tail nil)
-    (setq-local herdrel-vt--rx-bytes 0)
-    (setq-local herdrel-vt--uncredited-bytes 0)
-    (setq-local herdrel-vt--on-close-fn on-close)
-    (setq-local herdrel-vt--on-lost-fn on-lost)
+    (let* ((attach-id (setq herdrel-vt--next-attach-id
+                            (1+ herdrel-vt--next-attach-id)))
+           (hello (and conn (herdrel-rpc-hello-result conn)))
+           (core-id (plist-get (plist-get hello :core) :id)))
+      (setq-local herdrel-vt--conn conn)
+      (setq-local herdrel-vt--core-id core-id)
+      (setq-local herdrel-vt--address address)
+      (setq-local herdrel-vt--channel channel)
+      (setq-local herdrel-vt--attach-id attach-id)
+      (setq-local herdrel-vt--observe-p (and observe t))
+      (setq-local herdrel-vt--automatic-input-p (and automatic-input t))
+      (setq-local herdrel-vt--size-control-p (and size-control t))
+      (setq-local herdrel-vt--resize-notifications-p (and resize-notifications t))
+      (setq-local herdrel-vt--leads-p nil)
+      (setq-local herdrel-vt--leader-window (herdrel-vt-pick-leader-window buffer))
+      (setq-local herdrel-vt--last-sent-size nil)
+      (setq-local herdrel-vt--last-facts nil)
+      (setq-local herdrel-vt--focus-state nil)
+      (setq-local herdrel-vt--passive-focus-pending (and resumed (not observe) t))
+      (setq-local herdrel-vt--rx-queue nil)
+      (setq-local herdrel-vt--rx-tail nil)
+      (setq-local herdrel-vt--rx-bytes 0)
+      (setq-local herdrel-vt--uncredited-bytes 0)
+      (setq-local herdrel-vt--on-close-fn on-close)
+      (setq-local herdrel-vt--on-lost-fn on-lost)
 
-    ;; Wire `ghostel' bridged callbacks.
-    (setq-local ghostel-pty-out-function
-                (if observe #'ignore (herdrel-vt--make-user-input-fn)))
-    (setq-local ghostel-send-files-function
-                (if observe #'ignore #'herdrel--handle-dropped-files))
-    (setq-local bookmark-make-record-function #'herdrel-bookmark-make-record)
-    (setq-local desktop-save-buffer #'herdrel-desktop-save-buffer)
-    (setq-local ghostel-resize-function
-                (if observe
-                    #'ignore
-                  (lambda (_rows _cols)
-                    ;; Ignore ghostel's multi-window `smallest' calculation;
-                    ;; size strictly from our single leader window.
-                    (when-let* ((leader (herdrel-vt-pick-leader-window buffer))
-                                (sz (herdrel-vt-window-grid-size leader)))
-                      (herdrel-vt-request-resize buffer leader (car sz) (cdr sz))))))
+      ;; Wire `ghostel' bridged callbacks.
+      (setq-local ghostel-pty-out-function
+                  (if observe #'ignore (herdrel-vt--make-user-input-fn)))
+      (setq-local ghostel-send-files-function
+                  (if observe #'ignore #'herdrel--handle-dropped-files))
+      (setq-local bookmark-make-record-function #'herdrel-bookmark-make-record)
+      (setq-local desktop-save-buffer #'herdrel-desktop-save-buffer)
+      (setq-local ghostel-resize-function
+                  (if observe
+                      #'ignore
+                    (lambda (_rows _cols)
+                      ;; Ignore ghostel's multi-window `smallest' calculation;
+                      ;; size strictly from our single leader window.
+                      (when-let* ((leader (herdrel-vt-pick-leader-window buffer))
+                                  (sz (herdrel-vt-window-grid-size leader)))
+                        (herdrel-vt-request-resize buffer leader (car sz) (cdr sz))))))
 
-    ;; Observer mode stays strictly read-only (disable fast-exit before building keymap).
-    (when observe
-      (let ((inhibit-message t)
-            (ghostel-readonly-fast-exit nil))
-        (ghostel-emacs-mode))
-      (setq-local ghostel--readonly-fast-exit nil)
-      (setq-local buffer-read-only t))
+      ;; Observer mode stays strictly read-only (disable fast-exit before building keymap).
+      (when observe
+        (let ((inhibit-message t)
+              (ghostel-readonly-fast-exit nil))
+          (ghostel-emacs-mode))
+        (setq-local ghostel--readonly-fast-exit nil)
+        (setq-local buffer-read-only t))
 
-    ;; Install lightweight global hooks once for focus & theme FACTS updates.
-    (add-function :after after-focus-change-function #'herdrel-vt--sync-all-focus)
-    (add-hook 'window-selection-change-functions #'herdrel-vt--sync-all-focus)
-    (add-hook 'window-buffer-change-functions #'herdrel-vt--sync-all-focus)
-    (when (boundp 'enable-theme-functions)
-      (add-hook 'enable-theme-functions #'herdrel-vt--on-theme-change))
+      ;; Install lightweight global hooks once for focus & theme FACTS updates.
+      (add-function :after after-focus-change-function #'herdrel-vt--sync-all-focus)
+      (add-hook 'window-selection-change-functions #'herdrel-vt--sync-all-focus)
+      (add-hook 'window-buffer-change-functions #'herdrel-vt--sync-all-focus)
+      (when (boundp 'enable-theme-functions)
+        (add-hook 'enable-theme-functions #'herdrel-vt--on-theme-change))
 
-    ;; Claim channel on transport (replaying any early frames in order).
-    (herdrel-transport-register-channel
-     (herdrel-rpc--transport conn)
-     channel
-     (lambda (kind payload)
-       (herdrel-vt--stream-handler buffer kind payload))))
+      ;; Claim channel on transport (replaying any early frames in order).
+      (herdrel-transport-register-channel
+       (herdrel-rpc--transport conn)
+       channel
+       (lambda (kind payload)
+         (herdrel-vt--stream-handler buffer attach-id kind payload)))))
   buffer)
 
 (cl-defun herdrel-vt-attach (conn address
@@ -644,6 +679,10 @@ without stealing size ownership."
       (when (and observe want-rn (not got-rn))
         (herdrel-transport-send-close (herdrel-rpc--transport conn) ch)
         (error "herdrel-vt: observer path for %s does not support resize_notifications" address))
+      ;; Detach any existing stream on BUFFER before `ghostel-make-terminal'
+      ;; resets buffer-local variables.
+      (when (buffer-live-p buffer)
+        (herdrel-vt-detach buffer))
       (let* ((term-cols (or (plist-get term-rec :cols) init-cols))
              (term-rows (or (plist-get term-rec :rows) init-rows))
              (buf-name (format herdrel-vt-buffer-name-format address))
@@ -651,6 +690,7 @@ without stealing size ownership."
         (herdrel-vt--configure-buffer
          buf conn address ch
          :observe observe
+         :resumed resumed
          :automatic-input got-auto
          :size-control got-sc
          :resize-notifications got-rn

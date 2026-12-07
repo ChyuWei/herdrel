@@ -40,6 +40,7 @@
 
 (declare-function herdrel-connected-p "herdrel" ())
 (declare-function herdrel-ensure-connected "herdrel" ())
+(declare-function herdrel--current-buffer-address "herdrel" ())
 (declare-function herdrel-address-machine "herdrel" (address))
 (declare-function herdrel-terminal-status-word "herdrel" (record))
 (declare-function herdrel-terminal-attention-rank "herdrel" (record))
@@ -232,7 +233,7 @@ With prefix arg, also prompt for an accompanying INSTRUCTION."
   "Open a dedicated compose buffer to draft a prompt for terminal ADDRESS.
 If a region is active, pre-populates the buffer with the formatted region."
   (interactive
-   (list (or (and (boundp 'herdrel-vt--address) herdrel-vt--address)
+   (list (or (herdrel--current-buffer-address)
              (herdrel-read-terminal "Compose prompt for terminal: " t))))
   (let* ((prefill (when (use-region-p)
                     (concat (herdrel-format-region-context

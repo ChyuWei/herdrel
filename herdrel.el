@@ -66,6 +66,9 @@ Uses `xterm-256color' (matching Herdr App) so system utilities like macOS
 
 (defvar herdrel--conn nil "Active global `herdrel-rpc-connection'.")
 (defvar herdrel--state nil "Active global `herdrel-state'.")
+(defvar herdrel--core-id nil "Core instance ID (`hello.core.id') of the active session.")
+(defvar herdrel--connect-command nil "Explicit command list used for the active/last `herdrel-connect'.")
+(defvar herdrel--connect-env nil "Snapshot of Core-targeting env vars from the last `herdrel-connect'.")
 (defvar herdrel--machines nil "Cached list of `MachineView' plists from Core.")
 (defvar herdrel--doc nil "Cached `herdrel' document value plist.")
 (defvar herdrel--doc-version 0 "Version of cached `herdrel' document.")
@@ -79,6 +82,25 @@ Uses `xterm-256color' (matching Herdr App) so system utilities like macOS
 (defvar herdrel--reconnect-attempt 0 "Consecutive reconnect attempt counter.")
 (defvar herdrel--manual-disconnect nil "Non-nil after explicit `herdrel-disconnect'.")
 (defvar herdrel--hooks-installed nil "Non-nil once global hooks are registered.")
+(defvar herdrel--ui-refresh-timer nil "Coalescing timer for `herdrel-ui-refresh-hook'.")
+
+(defconst herdrel--session-env-vars
+  '("HC_SESSION" "HC_SOCKET" "XDG_RUNTIME_DIR" "XDG_STATE_HOME" "XDG_CONFIG_HOME")
+  "Core-targeting env vars captured on connect for automatic reconnect.")
+
+(defun herdrel--snapshot-connect-env ()
+  "Capture current values of `herdrel--session-env-vars' as an alist."
+  (mapcar (lambda (var) (cons var (getenv var)))
+          herdrel--session-env-vars))
+
+(defun herdrel--schedule-ui-refresh ()
+  "Coalesce bursts of `herdrel-ui-refresh-hook' runs onto one timer tick."
+  (unless herdrel--ui-refresh-timer
+    (setq herdrel--ui-refresh-timer
+          (run-at-time 0 nil
+                       (lambda ()
+                         (setq herdrel--ui-refresh-timer nil)
+                         (run-hooks 'herdrel-ui-refresh-hook))))))
 
 ;;; Pure helpers: address, status, seen, pinned, groups
 
@@ -155,18 +177,21 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
       (plist-get record :cwd)))
 
 (defun herdrel-terminal-group (record)
-  "Return logical group name for RECORD from `herdrel.group' label or doc."
-  (or (let ((lbl (herdrel-state-label record "herdrel.group")))
-        (and (stringp lbl) (> (length lbl) 0) lbl))
-      (let ((addr (plist-get record :address))
-            (groups (plist-get herdrel--doc :groups))
-            found)
-        (when (and addr groups)
-          (seq-doseq (g groups)
-            (when (and (not found)
-                       (seq-position (plist-get g :terminals) addr #'equal))
-              (setq found (plist-get g :name)))))
-        found)))
+  "Return logical group name for RECORD.
+When the `herdrel' Core document has been loaded, it is authoritative.
+Falls back to the derived `herdrel.group' label only if no document is loaded."
+  (let ((addr (plist-get record :address)))
+    (if herdrel--doc
+        (let ((groups (plist-get herdrel--doc :groups))
+              found)
+          (when (and addr groups)
+            (seq-doseq (g groups)
+              (when (and (not found)
+                         (seq-position (plist-get g :terminals) addr #'equal))
+                (setq found (plist-get g :name)))))
+          found)
+      (let ((lbl (herdrel-state-label record "herdrel.group")))
+        (and (stringp lbl) (> (length lbl) 0) lbl)))))
 
 (defun herdrel-normalize-parent (parent)
   "Normalize PARENT terminal address to match viewing Core's address space."
@@ -195,8 +220,11 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
 ;;; Connection lifecycle & automatic recovery
 
 (defun herdrel-connected-p ()
-  "Return non-nil if `herdrel' currently has a live Core connection."
-  (and herdrel--conn (jsonrpc-running-p herdrel--conn)))
+  "Return non-nil if `herdrel' has a live Core connection and event subscription."
+  (and herdrel--conn
+       (jsonrpc-running-p herdrel--conn)
+       herdrel--state
+       (integerp (herdrel-state-channel herdrel--state))))
 
 (defun herdrel--cancel-reconnect ()
   "Cancel any pending reconnect timer."
@@ -215,13 +243,22 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
       (setq herdrel--reconnect-timer
             (run-with-timer delay nil #'herdrel--attempt-reconnect)))))
 
+(defun herdrel--connect-using-saved ()
+  "Connect using previously captured `herdrel--connect-command' and env, if any."
+  (if (or herdrel--connect-command herdrel--connect-env)
+      (let ((process-environment (copy-sequence process-environment)))
+        (dolist (pair herdrel--connect-env)
+          (setenv (car pair) (cdr pair)))
+        (herdrel-connect herdrel--connect-command))
+    (herdrel-connect)))
+
 (defun herdrel--attempt-reconnect ()
-  "Timer callback attempting to reconnect to Herdr Core."
+  "Timer callback attempting to reconnect to the same Herdr Core target."
   (setq herdrel--reconnect-timer nil)
   (unless (or herdrel--manual-disconnect (herdrel-connected-p))
     (condition-case err
         (progn
-          (herdrel-connect)
+          (herdrel--connect-using-saved)
           (message "herdrel: reconnected to Herdr Core"))
       (error
        (message "herdrel: reconnect attempt %d failed (%s)"
@@ -229,7 +266,9 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
        (herdrel--schedule-reconnect)))))
 
 (defun herdrel--reattach-open-buffers ()
-  "Reattach all live Emacs VT buffers after reconnect (using `:resumed t')."
+  "Reattach detached live Emacs VT buffers belonging to the current Core.
+Skips buffers already attached on the active connection and refuses to
+attach buffers whose `herdrel-vt--core-id' belongs to a different Core."
   (let (pairs)
     (maphash (lambda (addr buf)
                (if (buffer-live-p buf)
@@ -239,10 +278,20 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
     (dolist (pair pairs)
       (let* ((addr (car pair))
              (buf (cdr pair))
+             (buf-conn (buffer-local-value 'herdrel-vt--conn buf))
+             (buf-ch (buffer-local-value 'herdrel-vt--channel buf))
+             (buf-core (buffer-local-value 'herdrel-vt--core-id buf))
              (rec (and herdrel--state (herdrel-state-terminal herdrel--state addr))))
-        (when (and rec (equal (plist-get rec :state) "live")
-                   (not (equal (plist-get rec :reason) "signaled"))
-                   (not (equal (plist-get rec :reason) "spawn_pending")))
+        (cond
+         ;; Already attached on the current connection: leave untouched.
+         ((and buf-ch (eq buf-conn herdrel--conn)) nil)
+         ;; Different Core instance: never silently attach to a same-named terminal.
+         ((and buf-core herdrel--core-id (not (equal buf-core herdrel--core-id)))
+          (message "herdrel: skipping reattach of %s (buffer belongs to Core %s, connected to %s)"
+                   addr buf-core herdrel--core-id))
+         ((and rec (equal (plist-get rec :state) "live")
+               (not (equal (plist-get rec :reason) "signaled"))
+               (not (equal (plist-get rec :reason) "spawn_pending")))
           (condition-case err
               (let ((obs (buffer-local-value 'herdrel-vt--observe-p buf)))
                 (herdrel-vt-attach herdrel--conn addr
@@ -252,20 +301,24 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
                                    :on-close #'herdrel--on-vt-close))
             (error
              (message "herdrel: reattach %s failed: %s"
-                      addr (error-message-string err)))))))))
+                      addr (error-message-string err))))))))))
 
 (defun herdrel--on-vt-close (buffer reason)
   "Handle Core CLOSING an attach stream for BUFFER with REASON."
   (let ((why (and (listp reason) (plist-get reason :reason)))
-        (addr (buffer-local-value 'herdrel-vt--address buffer)))
+        (addr (buffer-local-value 'herdrel-vt--address buffer))
+        (conn (buffer-local-value 'herdrel-vt--conn buffer)))
     (when (and (equal why "size_control_lost")
                (herdrel-connected-p)
+               (eq conn herdrel--conn)
                (buffer-live-p buffer)
                addr)
       ;; Relayed path lost size_control support; reattach to negotiate fallback.
       (run-at-time 0 nil
                    (lambda ()
-                     (when (and (buffer-live-p buffer) (herdrel-connected-p))
+                     (when (and (buffer-live-p buffer)
+                                (herdrel-connected-p)
+                                (eq conn herdrel--conn))
                        (ignore-errors
                          (herdrel-vt-attach herdrel--conn addr
                                             :buffer buffer
@@ -273,15 +326,36 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
                                             :resumed nil
                                             :on-close #'herdrel--on-vt-close))))))))
 
-(defun herdrel--on-disconnect (_conn event)
-  "Handle unexpected drop of the Core connection."
-  (setq herdrel--conn nil)
-  (run-hooks 'herdrel-ui-refresh-hook)
-  (unless herdrel--manual-disconnect
-    (message "herdrel: disconnected from Core (%s); will reconnect" event)
-    (herdrel--schedule-reconnect)))
+(defun herdrel--on-disconnect (conn event)
+  "Handle unexpected drop of the active Core connection CONN."
+  (when (eq conn herdrel--conn)
+    (setq herdrel--conn nil)
+    (run-hooks 'herdrel-ui-refresh-hook)
+    (unless herdrel--manual-disconnect
+      (message "herdrel: disconnected from Core (%s); will reconnect" event)
+      (herdrel--schedule-reconnect))))
 
 ;;; State event handlers & foreground `herdr.seen' sync
+
+(defun herdrel--live-buffer (address)
+  "Return the live Emacs VT buffer for ADDRESS belonging to the current Core."
+  (when-let* ((buf (and address (gethash address herdrel--buffers))))
+    (when (buffer-live-p buf)
+      (let ((buf-core (buffer-local-value 'herdrel-vt--core-id buf)))
+        (when (or (null buf-core)
+                  (null herdrel--core-id)
+                  (equal buf-core herdrel--core-id))
+          buf)))))
+
+(defun herdrel--current-buffer-address ()
+  "Return `herdrel-vt--address' for the current buffer if it matches active Core.
+Signals `user-error' if the buffer belongs to a different Core instance."
+  (when (and (boundp 'herdrel-vt--address) herdrel-vt--address)
+    (let ((buf-core (and (boundp 'herdrel-vt--core-id) herdrel-vt--core-id)))
+      (when (and buf-core herdrel--core-id (not (equal buf-core herdrel--core-id)))
+        (user-error "Buffer %s belongs to Core %s, not active Core %s"
+                    (buffer-name) buf-core herdrel--core-id))
+      herdrel-vt--address)))
 
 (defun herdrel--on-state-change (state reason detail)
   "React to terminal snapshot/event updates on STATE."
@@ -290,10 +364,13 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
       ('event
        (let* ((type (plist-get detail :type))
               (addr (plist-get detail :terminal))
-              (rec (and addr (herdrel-state-terminal state addr)))
-              (buf (and addr (gethash addr herdrel--buffers))))
+              ;; Prefer the per-event immutable snapshot so deferred hook
+              ;; dispatch never loses intermediate transitions or turn numbers.
+              (rec (or (plist-get detail :_record)
+                       (and addr (herdrel-state-terminal state addr))))
+              (buf (herdrel--live-buffer addr)))
          ;; Sync `default-directory' on foreground/created/restarted.
-         (when (and buf (buffer-live-p buf) rec
+         (when (and buf rec
                     (member type '("foreground" "created" "restarted")))
            (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
                                 (herdrel-address-machine addr)))
@@ -316,53 +393,70 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
                   (herdrel-terminal-status-word rec)
                   herdrel--last-status)
          (when-let* ((addr (plist-get rec :address))
-                     (buf (gethash addr herdrel--buffers)))
-           (when (buffer-live-p buf)
-             (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
-                                  (herdrel-address-machine addr)))))))
-    (run-hooks 'herdrel-ui-refresh-hook)))
+                     (buf (herdrel--live-buffer addr)))
+           (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
+                                (herdrel-address-machine addr)))))
+      ('closed
+       ;; Event subscription closed while the pipe may still be alive:
+       ;; tear down the half-open connection and schedule automatic reconnect.
+       (when (and herdrel--conn (not herdrel--manual-disconnect))
+         (let ((old herdrel--conn))
+           (setq herdrel--conn nil)
+           (ignore-errors (jsonrpc-shutdown old)))
+         (message "herdrel: event subscription closed; will reconnect")
+         (herdrel--schedule-reconnect))))
+    (herdrel--schedule-ui-refresh)))
 
-(defun herdrel--on-doc-change (state name _version _machine)
-  "Reload cached `herdrel' document when Core signals a doc update."
+(defun herdrel--on-doc-change (state name version _machine)
+  "Reload cached `herdrel' document when Core signals a newer doc version."
   (when (and (eq state herdrel--state)
              (equal name herdrel-document-name)
+             (or (null version) (> version herdrel--doc-version))
              (herdrel-connected-p))
-    (run-at-time 0 nil #'herdrel-refresh-doc)))
+    (herdrel-rpc-async-request
+     herdrel--conn 'doc.get (list :name herdrel-document-name)
+     :success-fn (lambda (res)
+                   (when (eq state herdrel--state)
+                     (setq herdrel--doc (plist-get res :value)
+                           herdrel--doc-version (or (plist-get res :version) 0))
+                     (herdrel--schedule-ui-refresh))))))
 
 (defun herdrel--on-missed (state _seq)
-  "Refetch watched documents and machines after a `missed' notification."
+  "Refetch watched documents/machines and recover detached buffers after `missed'."
   (when (and (eq state herdrel--state) (herdrel-connected-p))
     (run-at-time 0 nil (lambda ()
-                         (when (herdrel-connected-p)
+                         (when (and (eq state herdrel--state) (herdrel-connected-p))
                            (ignore-errors (herdrel-refresh-doc))
-                           (ignore-errors (herdrel-refresh-machines)))))))
+                           (ignore-errors (herdrel-refresh-machines))
+                           (herdrel--reattach-open-buffers))))))
 
 (defun herdrel--on-terminal-lost (state addr _record)
   "Notify user when a kept terminal becomes `lost' and awaits a new shell."
   (when (eq state herdrel--state)
-    (when-let* ((buf (gethash addr herdrel--buffers)))
-      (when (buffer-live-p buf)
-        (message "herdrel: terminal %s lost; waiting for Core recovery" addr)))))
+    (when (herdrel--live-buffer addr)
+      (message "herdrel: terminal %s lost; waiting for Core recovery" addr))))
 
 (defun herdrel--on-terminal-restarted (state addr _record)
   "Automatically reattach open buffer when a kept terminal is `restarted'."
   (when (and (eq state herdrel--state) (herdrel-connected-p))
-    (when-let* ((buf (gethash addr herdrel--buffers)))
-      (when (buffer-live-p buf)
-        (run-at-time 0 nil
-                     (lambda ()
-                       (when (and (buffer-live-p buf) (herdrel-connected-p))
-                         (condition-case err
-                             (let ((obs (buffer-local-value 'herdrel-vt--observe-p buf)))
-                               (herdrel-vt-attach herdrel--conn addr
-                                                  :buffer buf
-                                                  :observe obs
-                                                  :resumed (not obs)
-                                                  :on-close #'herdrel--on-vt-close)
-                               (message "herdrel: reattached restarted terminal %s" addr))
-                           (error
-                            (message "herdrel: reattach restarted %s failed: %s"
-                                     addr (error-message-string err)))))))))))
+    (when-let* ((buf (herdrel--live-buffer addr)))
+      (run-at-time 0 nil
+                   (lambda ()
+                     (when (and (eq state herdrel--state)
+                                (buffer-live-p buf)
+                                (eq (herdrel--live-buffer addr) buf)
+                                (herdrel-connected-p))
+                       (condition-case err
+                           (let ((obs (buffer-local-value 'herdrel-vt--observe-p buf)))
+                             (herdrel-vt-attach herdrel--conn addr
+                                                :buffer buf
+                                                :observe obs
+                                                :resumed (not obs)
+                                                :on-close #'herdrel--on-vt-close)
+                             (message "herdrel: reattached restarted terminal %s" addr))
+                         (error
+                          (message "herdrel: reattach restarted %s failed: %s"
+                                   addr (error-message-string err))))))))))
 
 (defun herdrel--buffer-visible-in-focused-frame-p (buffer)
   "Return non-nil if BUFFER is visibly displayed in an actively focused frame."
@@ -378,7 +472,7 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
 Writes at most once per turn unless FORCE is non-nil, per `labels.md'."
   (when (and (herdrel-connected-p) herdrel--state (stringp address))
     (when-let* ((rec (herdrel-state-terminal herdrel--state address))
-                (buf (gethash address herdrel--buffers))
+                (buf (herdrel--live-buffer address))
                 ((or force (herdrel--buffer-visible-in-focused-frame-p buf))))
       (let* ((turn (or (plist-get rec :turn) 0))
              (cur-seen (herdrel-terminal-seen-turn rec))
@@ -420,18 +514,36 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
   (interactive)
   (herdrel--install-hooks)
   (herdrel--cancel-reconnect)
-  (setq herdrel--manual-disconnect nil)
-  (when (herdrel-connected-p)
-    (jsonrpc-shutdown herdrel--conn))
+  (setq herdrel--manual-disconnect nil
+        herdrel--connect-command command
+        herdrel--connect-env (herdrel--snapshot-connect-env))
+  (when herdrel--conn
+    (let ((old herdrel--conn))
+      (setq herdrel--conn nil)
+      (ignore-errors (jsonrpc-shutdown old))))
   (let ((conn (herdrel-rpc-connect :name "herdrel"
                                    :command command
                                    :on-disconnect #'herdrel--on-disconnect))
         (st (herdrel-state-create)))
-    (setq herdrel--conn conn
-          herdrel--state st
-          herdrel--reconnect-attempt 0)
-    ;; Subscribe BEFORE reading documents (per herdr-core/schema/README.md).
-    (herdrel-state-subscribe st conn)
+    ;; Subscribe BEFORE publishing `herdrel--conn' / `herdrel--state'
+    ;; (and before reading documents per Core protocol).
+    (condition-case err
+        (herdrel-state-subscribe st conn)
+      (error
+       (ignore-errors (jsonrpc-shutdown conn))
+       (signal (car err) (cdr err))))
+    (let* ((hello (herdrel-rpc-hello-result conn))
+           (core-id (plist-get (plist-get hello :core) :id)))
+      (unless (equal core-id herdrel--core-id)
+        (clrhash herdrel--seen-written)
+        (setq herdrel--doc nil
+              herdrel--doc-version 0
+              herdrel--machines nil))
+      (setq herdrel--conn conn
+            herdrel--state st
+            herdrel--core-id core-id
+            herdrel--reconnect-attempt 0))
+    (herdrel--on-state-change st 'snapshot (herdrel-state-seq st))
     (ignore-errors (herdrel-refresh-machines))
     (ignore-errors (herdrel-refresh-doc))
     (herdrel--reattach-open-buffers)
@@ -446,14 +558,22 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
   (when herdrel--state
     (ignore-errors (herdrel-state-unsubscribe herdrel--state)))
   (when herdrel--conn
-    (ignore-errors (jsonrpc-shutdown herdrel--conn)))
-  (setq herdrel--conn nil)
+    (let ((old herdrel--conn))
+      (setq herdrel--conn nil)
+      (ignore-errors (jsonrpc-shutdown old))))
+  (setq herdrel--state nil
+        herdrel--core-id nil
+        herdrel--connect-command nil
+        herdrel--connect-env nil
+        herdrel--doc nil
+        herdrel--doc-version 0
+        herdrel--machines nil)
   (run-hooks 'herdrel-ui-refresh-hook))
 
 (defun herdrel-ensure-connected ()
-  "Ensure a live Core connection exists, connecting on demand if needed."
+  "Ensure a live Core connection exists, reconnecting with saved target if any."
   (unless (herdrel-connected-p)
-    (herdrel-connect))
+    (herdrel--connect-using-saved))
   herdrel--conn)
 
 ;;; Documents & Logical Groups (`herdrel` document)
@@ -538,14 +658,12 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
                :labels (list :herdrel.group "")))))))
 
 (defun herdrel-terminal-set-group (address group)
-  "Assign terminal ADDRESS to logical GROUP (nil or empty string removes group)."
+  "Assign terminal ADDRESS to logical GROUP (nil or empty string removes group).
+Writes the authoritative `herdrel' document via CAS first and only updates
+the derived `herdrel.group' label after the document write succeeds."
   (herdrel-ensure-connected)
   (let ((clean (and (stringp group) (string-trim group))))
     (when (and clean (string-empty-p clean)) (setq clean nil))
-    (herdrel-rpc-request
-     herdrel--conn 'terminal.label
-     (list :terminal address
-           :labels (list :herdrel.group (or clean ""))))
     (herdrel--update-doc
      (lambda (doc)
        (let* ((found nil)
@@ -562,17 +680,28 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
                 (append (plist-get doc :groups) nil))))
          (when (and clean (not found))
            (setq groups (append groups (list (list :name clean :terminals (vector address))))))
-         (list :groups (vconcat groups)))))))
+         (list :groups (vconcat groups)))))
+    (herdrel-rpc-async-request
+     herdrel--conn 'terminal.label
+     (list :terminal address
+           :labels (list :herdrel.group (or clean ""))))))
 
 ;;; Terminal operations
+
+(defun herdrel--on-terminal-buffer-kill ()
+  "Remove current terminal buffer from `herdrel--buffers' when killed."
+  (when (and herdrel-vt--address
+             (eq (gethash herdrel-vt--address herdrel--buffers) (current-buffer)))
+    (remhash herdrel-vt--address herdrel--buffers)))
 
 (cl-defun herdrel-open-terminal (address &key observe resumed display-action)
   "Open or attach to Core terminal ADDRESS and display via `pop-to-buffer'.
 Respects `display-buffer-alist'.  Returns the terminal buffer."
   (herdrel-ensure-connected)
-  (let* ((existing (gethash address herdrel--buffers))
-         (reuse (and (buffer-live-p existing)
+  (let* ((existing (herdrel--live-buffer address))
+         (reuse (and existing
                      (buffer-local-value 'herdrel-vt--channel existing)
+                     (eq (buffer-local-value 'herdrel-vt--conn existing) herdrel--conn)
                      (eq (buffer-local-value 'herdrel-vt--observe-p existing)
                          (and observe t))))
          (buf (if reuse
@@ -582,18 +711,14 @@ Respects `display-buffer-alist'.  Returns the terminal buffer."
                        (rows (or (cdr sz) 24))
                        (new-buf (herdrel-vt-attach
                                  herdrel--conn address
-                                 :buffer (and (buffer-live-p existing) existing)
+                                 :buffer existing
                                  :cols cols :rows rows
                                  :observe observe
                                  :resumed resumed
                                  :on-close #'herdrel--on-vt-close)))
                   (puthash address new-buf herdrel--buffers)
                   (with-current-buffer new-buf
-                    (add-hook 'kill-buffer-hook
-                              (lambda ()
-                                (when (eq (gethash address herdrel--buffers) (current-buffer))
-                                  (remhash address herdrel--buffers)))
-                              nil t))
+                    (add-hook 'kill-buffer-hook #'herdrel--on-terminal-buffer-kill nil t))
                   new-buf))))
     (pop-to-buffer buf display-action)
     (unless observe
@@ -615,8 +740,6 @@ Returns cons (ADDRESS . BUFFER)."
                        :keep (if keep t :json-false)
                        :size (list :cols cols :rows rows)
                        :display facts)))
-    (when (and (stringp group) (> (length (string-trim group)) 0))
-      (setq labels (plist-put labels :herdrel.group (string-trim group))))
     (when (and (stringp name) (> (length (string-trim name)) 0))
       (setq labels (plist-put labels :herdrel.name (string-trim name)))
       (setq params (plist-put params :name (string-trim name))))

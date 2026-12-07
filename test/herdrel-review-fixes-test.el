@@ -1,0 +1,557 @@
+;;; herdrel-review-fixes-test.el --- Regression tests for review fixes #1-#6 -*- lexical-binding: t; -*-
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'herdrel)
+
+;;; Helpers for in-memory fake transport/connection
+
+(defun herdrel-rf--make-fake-conn (core-id)
+  "Create a minimal in-memory `herdrel-rpc-connection' with framed transport."
+  (let* ((tr (herdrel-transport-start :send-fn #'ignore :on-channel0 #'ignore))
+         (conn (make-instance 'herdrel-rpc-connection
+                              :name "rf-fake"
+                              :transport tr)))
+    (setf (herdrel-rpc-hello-result conn)
+          (list :core (list :id core-id :name "local")
+                :features ["automatic_input"
+                           "resize_notifications"
+                           "size_control"]))
+    (herdrel-transport-set-framed tr)
+    (list :conn conn :transport tr)))
+
+(defun herdrel-rf--make-ndjson-event (seq type addr data)
+  "Encode a single NDJSON `event' notification line as unibyte UTF-8."
+  (encode-coding-string
+   (concat (json-serialize
+            (list :jsonrpc "2.0"
+                  :method "event"
+                  :params (list :seq seq :type type :terminal addr :data data)))
+           "\n")
+   'utf-8))
+
+;;; =====================================================================
+;;; Fix #1: Reconnect preserves COMMAND/env & guards against Core mismatch
+;;; =====================================================================
+
+(ert-deftest herdrel-fix-1-reconnect-preserves-command-and-guards-core-id ()
+  "Reconnect reuses explicit COMMAND/env and refuses to reattach across different Core IDs."
+  (let* ((herdrel--conn nil)
+         (herdrel--state nil)
+         (herdrel--core-id nil)
+         (herdrel--connect-command nil)
+         (herdrel--connect-env nil)
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (herdrel--seen-written (make-hash-table :test 'equal))
+         (herdrel--last-status (make-hash-table :test 'equal))
+         (herdrel--manual-disconnect nil)
+         (herdrel--reconnect-timer nil)
+         (captured-cmd nil)
+         (captured-session nil)
+         (reattached nil)
+         (buf-a (generate-new-buffer "*rf-core-a*")))
+    (unwind-protect
+        (progn
+          ;; Simulate explicit connect command & HC_SESSION env captured on connect.
+          (setq herdrel--connect-command '("/custom/hc" "connect" "--flag")
+                herdrel--connect-env '(("HC_SESSION" . "custom-sess")
+                                       ("HC_SOCKET" . nil)
+                                       ("XDG_RUNTIME_DIR" . nil)
+                                       ("XDG_STATE_HOME" . nil)
+                                       ("XDG_CONFIG_HOME" . nil)))
+          (cl-letf (((symbol-function 'herdrel-connect)
+                     (lambda (&optional cmd)
+                       (setq captured-cmd cmd
+                             captured-session (getenv "HC_SESSION")))))
+            (herdrel--attempt-reconnect))
+          (should (equal captured-cmd '("/custom/hc" "connect" "--flag")))
+          (should (equal captured-session "custom-sess"))
+
+          ;; Buffer belongs to core-a (detached after disconnect).
+          (with-current-buffer buf-a
+            (setq-local herdrel-vt--core-id "core-a")
+            (setq-local herdrel-vt--address "t1")
+            (setq-local herdrel-vt--channel nil)
+            (setq-local herdrel-vt--observe-p nil))
+          (puthash "t1" buf-a herdrel--buffers)
+
+          ;; Connected to core-b which also has a live "t1": MUST NOT reattach buf-a.
+          (let* ((fake-b (herdrel-rf--make-fake-conn "core-b"))
+                 (st-b (herdrel-state-create)))
+            (herdrel-state-apply-snapshot
+             st-b '(:seq 1 :terminals [(:address "t1" :state "live")]))
+            (setq herdrel--conn (plist-get fake-b :conn)
+                  herdrel--state st-b
+                  herdrel--core-id "core-b")
+            (should-not (herdrel--live-buffer "t1"))
+            (cl-letf (((symbol-function 'herdrel-vt-attach)
+                       (lambda (_conn addr &rest _args) (push addr reattached) buf-a)))
+              (herdrel--reattach-open-buffers)
+              (should (null reattached))))
+
+          ;; Connected back to core-a: SHOULD reattach buf-a with :resumed t.
+          (let* ((fake-a (herdrel-rf--make-fake-conn "core-a"))
+                 (st-a (herdrel-state-create))
+                 (got-resumed nil))
+            (herdrel-state-apply-snapshot
+             st-a '(:seq 2 :terminals [(:address "t1" :state "live")]))
+            (setq herdrel--conn (plist-get fake-a :conn)
+                  herdrel--state st-a
+                  herdrel--core-id "core-a")
+            (should (eq (herdrel--live-buffer "t1") buf-a))
+            (cl-letf (((symbol-function 'herdrel-vt-attach)
+                       (lambda (_conn addr &rest args)
+                         (push addr reattached)
+                         (setq got-resumed (plist-get args :resumed))
+                         buf-a)))
+              (herdrel--reattach-open-buffers)
+              (should (equal reattached '("t1")))
+              (should (eq got-resumed t)))))
+      (when (buffer-live-p buf-a) (kill-buffer buf-a)))))
+
+;;; =====================================================================
+;;; Fix #2: Attach ownership isolates stale channel frames & CLOSE
+;;; =====================================================================
+
+(ert-deftest herdrel-fix-2-attach-ownership-isolates-stale-stream ()
+  "Switching attach mode closes old channel and drops stale frames/CLOSE."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-1"))
+         (conn (plist-get fake :conn))
+         (tr (plist-get fake :transport))
+         (sent nil)
+         (vt-chunks nil)
+         (close-events nil)
+         (buf (ghostel-make-terminal "*rf-attach-own*" 24 80)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
+                  ((symbol-function 'herdrel-transport-send-frame)
+                   (lambda (_tr ch kind payload)
+                     (push (list ch kind payload) sent)))
+                  ((symbol-function 'ghostel-write-output)
+                   (lambda (chunk) (push chunk vt-chunks))))
+          ;; First attach: interactive on channel 10.
+          (herdrel-vt--configure-buffer
+           buf conn "t1" 10
+           :observe nil
+           :on-close (lambda (_b r) (push r close-events)))
+          (let ((old-aid (buffer-local-value 'herdrel-vt--attach-id buf)))
+            (should (eql (buffer-local-value 'herdrel-vt--channel buf) 10))
+            (should (integerp old-aid))
+
+            ;; Switch same buffer to observe mode on channel 20.
+            (herdrel-vt--configure-buffer
+             buf conn "t1" 20
+             :observe t
+             :on-close (lambda (_b r) (push r close-events)))
+            (let ((new-aid (buffer-local-value 'herdrel-vt--attach-id buf)))
+              (should (eql (buffer-local-value 'herdrel-vt--channel buf) 20))
+              (should (> new-aid old-aid))
+              ;; Verify CLOSE was sent on old channel 10.
+              (should (cl-some (lambda (f)
+                                 (and (eql (nth 0 f) 10)
+                                      (eql (nth 1 f) herdrel-frame-close)))
+                               sent))
+
+              ;; Late DATA and CLOSE arriving on old channel 10 must be discarded
+              ;; cleanly without entering `early', touching VT, or clearing channel 20.
+              (herdrel-transport-feed-bytes
+               tr (herdrel-transport-encode-frame 10 herdrel-frame-data (unibyte-string ?O ?L ?D)))
+              (should-not (gethash 10 (herdrel-transport-early tr)))
+              (herdrel-transport-feed-bytes
+               tr (herdrel-transport-encode-frame 10 herdrel-frame-close (unibyte-string)))
+              (should-not (gethash 10 (herdrel-transport-channels tr)))
+
+              ;; Even if a stale queued item from old-aid were present, drain drops it.
+              (herdrel-vt--enqueue buf (list old-aid :close '(:reason "stale")))
+              (herdrel-vt--enqueue buf (list old-aid :data (unibyte-string ?S ?T ?A ?L ?E)) 5)
+              ;; Deliver real data on new channel 20.
+              (herdrel-transport-feed-bytes
+               tr (herdrel-transport-encode-frame 20 herdrel-frame-data (unibyte-string ?N ?E ?W)))
+              (herdrel-vt-flush-queue buf)
+
+              (should (eql (buffer-local-value 'herdrel-vt--channel buf) 20))
+              (should (null close-events))
+              (let ((fed (apply #'concat (nreverse vt-chunks))))
+                (should (equal fed (unibyte-string ?N ?E ?W)))))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+;;; =====================================================================
+;;; Fix #3: Atomic connect/subscribe + missed recovers detached buffers
+;;; =====================================================================
+
+(ert-deftest herdrel-fix-3-subscribe-failure-and-missed-reattach ()
+  "Failed `events.subscribe' leaves disconnected state; `missed' recovers detached buffers."
+  (let* ((herdrel--conn nil)
+         (herdrel--state nil)
+         (herdrel--core-id nil)
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (herdrel--seen-written (make-hash-table :test 'equal))
+         (herdrel--last-status (make-hash-table :test 'equal))
+         (herdrel--manual-disconnect nil)
+         (herdrel--reconnect-timer nil)
+         (fake (herdrel-rf--make-fake-conn "core-3"))
+         (conn (plist-get fake :conn))
+         (shutdown-called nil))
+    ;; Part A: subscribe fails -> conn is shut down and `herdrel-connected-p' stays nil.
+    (cl-letf (((symbol-function 'herdrel-rpc-connect) (lambda (&rest _) conn))
+              ((symbol-function 'herdrel-state-subscribe)
+               (lambda (&rest _) (error "subscribe boom")))
+              ((symbol-function 'jsonrpc-shutdown)
+               (lambda (c) (when (eq c conn) (setq shutdown-called t))))
+              ((symbol-function 'jsonrpc-running-p) (lambda (_) t)))
+      (should-error (herdrel-connect))
+      (should shutdown-called)
+      (should-not (herdrel-connected-p))
+      (should (null herdrel--conn))
+      (should (null herdrel--state)))
+
+    ;; Part B: `missed' reattaches detached live buffer t1 without churning attached t2.
+    (let ((st (herdrel-state-create))
+          (buf-t1 (generate-new-buffer "*rf-missed-t1*"))
+          (buf-t2 (generate-new-buffer "*rf-missed-t2*"))
+          (reattached nil))
+      (unwind-protect
+          (progn
+            (setf (herdrel-state-channel st) 7
+                  (herdrel-state-conn st) conn)
+            (setq herdrel--conn conn
+                  herdrel--state st
+                  herdrel--core-id "core-3")
+            (with-current-buffer buf-t1
+              (setq-local herdrel-vt--core-id "core-3")
+              (setq-local herdrel-vt--conn conn)
+              (setq-local herdrel-vt--channel nil)
+              (setq-local herdrel-vt--observe-p nil))
+            (with-current-buffer buf-t2
+              (setq-local herdrel-vt--core-id "core-3")
+              (setq-local herdrel-vt--conn conn)
+              (setq-local herdrel-vt--channel 99)
+              (setq-local herdrel-vt--observe-p nil))
+            (puthash "t1" buf-t1 herdrel--buffers)
+            (puthash "t2" buf-t2 herdrel--buffers)
+            (cl-letf (((symbol-function 'jsonrpc-running-p) (lambda (_) t))
+                      ((symbol-function 'herdrel-refresh-doc) #'ignore)
+                      ((symbol-function 'herdrel-refresh-machines) #'ignore)
+                      ((symbol-function 'herdrel-vt-attach)
+                       (lambda (_c addr &rest _args) (push addr reattached) buf-t1)))
+              ;; `herdrel-state-apply-snapshot' with MISSED-P=t fires `herdrel-state-missed-hook'
+              ;; which runs `herdrel--on-missed'.
+              (herdrel-state-apply-snapshot
+               st '(:seq 42 :terminals [(:address "t1" :state "live")
+                                        (:address "t2" :state "live")])
+               t)
+              (sleep-for 0.05)
+              (should (equal reattached '("t1")))))
+        (when (buffer-live-p buf-t1) (kill-buffer buf-t1))
+        (when (buffer-live-p buf-t2) (kill-buffer buf-t2))))))
+
+;;; =====================================================================
+;;; Fix #4: Public hooks run outside transport filter & CREDIT always returns
+;;; =====================================================================
+
+(ert-deftest herdrel-fix-4-deferred-hooks-no-deadlock-and-guaranteed-credit ()
+  "Event hooks run outside `in-filter' so sync RPC cannot deadlock, and CREDIT always returns."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-4"))
+         (conn (plist-get fake :conn))
+         (tr (plist-get fake :transport))
+         (st (herdrel-state-create))
+         (sent-credits nil)
+         (hook-in-filter :not-run)
+         (hook-second-ran nil)
+         (herdrel-state-credit-threshold 16)
+         (herdrel-state-change-hook nil))
+    (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
+              ((symbol-function 'herdrel-transport-send-frame)
+               (lambda (_tr ch kind payload)
+                 (when (eql kind herdrel-frame-credit)
+                   (push (cons ch (herdrel-transport-decode-u32-le payload 0)) sent-credits))))
+              ((symbol-function 'herdrel-rpc-request)
+               (lambda (_conn method _params)
+                 (if (eq method 'events.subscribe)
+                     '(:channel 5 :seq 1 :terminals [(:address "t1" :state "live")])
+                   (error "unexpected rpc %S" method)))))
+      (herdrel-state-subscribe st conn)
+      (setq sent-credits nil)
+      ;; Install a throwing hook first, plus a second hook inspecting `in-filter'.
+      (add-hook 'herdrel-state-change-hook
+                (lambda (_s _r _d) (error "user hook boom")))
+      (add-hook 'herdrel-state-change-hook
+                (lambda (_s reason _d)
+                  (when (eq reason 'event)
+                    (setq hook-in-filter (herdrel-transport-in-filter tr)
+                          hook-second-ran t)))
+                t)
+
+      ;; Feed an event frame (> 16 bytes) through the transport filter.
+      (let* ((ev (herdrel-rf--make-ndjson-event 2 "title" "t1" '(:title "hello-world")))
+             (frame (herdrel-transport-encode-frame 5 herdrel-frame-data ev)))
+        (herdrel-transport-feed-bytes tr frame)
+        ;; Immediately after `feed-bytes':
+        ;; 1. State was updated in-filter.
+        (should (equal (plist-get (herdrel-state-terminal st "t1") :title) "hello-world"))
+        ;; 2. Public hook was NOT invoked synchronously inside the filter.
+        (should (eq hook-in-filter :not-run))
+        ;; 3. CREDIT was already returned despite hooks being deferred/throwing.
+        (should (cl-some (lambda (c) (and (eql (car c) 5) (>= (cdr c) (string-bytes ev))))
+                         sent-credits))
+
+        ;; Flush deferred hooks (outside process filter): second hook runs even though first threw.
+        (herdrel-state-flush-hooks st)
+        (should (eq hook-in-filter nil))
+        (should hook-second-ran)))))
+
+;;; =====================================================================
+;;; Fix #5: Passive `:resumed t' display does not send FOCUS=1
+;;; =====================================================================
+
+(ert-deftest herdrel-fix-5-passive-resumed-focus-no-early-claim ()
+  "Opening a buffer with `:resumed t' records initial focus without sending FOCUS=1."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-5"))
+         (conn (plist-get fake :conn))
+         (focus-frames nil)
+         (buf (ghostel-make-terminal "*rf-passive-focus*" 24 80))
+         (sim-focused t))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
+                  ((symbol-function 'herdrel-transport-send-frame)
+                   (lambda (_tr ch kind payload)
+                     (when (eql kind herdrel-frame-focus)
+                       (push (cons ch (aref payload 0)) focus-frames))))
+                  ((symbol-function 'herdrel-vt-buffer-focused-p)
+                   (lambda (_b) sim-focused)))
+          (herdrel-vt--configure-buffer buf conn "t1" 33 :observe nil :resumed t)
+          (should (buffer-local-value 'herdrel-vt--passive-focus-pending buf))
+
+          ;; Initial display calls `herdrel-vt-sync-focus': MUST NOT send FOCUS=1.
+          (herdrel-vt-sync-focus buf)
+          (should (null focus-frames))
+          (should (eq (buffer-local-value 'herdrel-vt--focus-state buf) t))
+          (should-not (buffer-local-value 'herdrel-vt--passive-focus-pending buf))
+
+          ;; Subsequent real focus loss -> sends FOCUS=0.
+          (setq sim-focused nil)
+          (herdrel-vt-sync-focus buf)
+          (should (equal focus-frames '((33 . 0))))
+
+          ;; Subsequent real focus gain -> sends FOCUS=1.
+          (setq sim-focused t)
+          (herdrel-vt-sync-focus buf)
+          (should (equal focus-frames '((33 . 1) (33 . 0)))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+;;; =====================================================================
+;;; Fix #6 (P2): Authoritative `herdrel' doc for groups & write ordering
+;;; =====================================================================
+
+(ert-deftest herdrel-fix-6-authoritative-group-doc-over-stale-label ()
+  "Authoritative `herdrel' doc governs reads and is written before derived labels."
+  ;; Part A: Read priority prefers loaded `herdrel--doc' over stale `herdrel.group' label.
+  (let ((rec '(:address "t1" :state "live" :labels (:herdrel.group "stale-lbl"))))
+    (let ((herdrel--doc '(:groups [(:name "doc-grp" :terminals ["t1"])])))
+      (should (equal (herdrel-terminal-group rec) "doc-grp")))
+    (let ((herdrel--doc '(:groups [])))
+      (should (null (herdrel-terminal-group rec))))
+    (let ((herdrel--doc nil))
+      (should (equal (herdrel-terminal-group rec) "stale-lbl"))))
+
+  ;; Part B: Failed `doc.set' must NEVER write `terminal.label'; success writes doc first.
+  (let* ((fake (herdrel-rf--make-fake-conn "core-6"))
+         (herdrel--conn (plist-get fake :conn))
+         (herdrel--doc '(:groups []))
+         (herdrel--doc-version 1)
+         (calls nil))
+    ;; Case 1: doc CAS fails -> label is not touched.
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) (lambda () herdrel--conn))
+              ((symbol-function 'herdrel-state-doc-cas-update)
+               (lambda (&rest _) (push 'doc-fail calls) (error "CAS failed")))
+              ((symbol-function 'herdrel-rpc-async-request)
+               (lambda (_c method &rest _) (push method calls))))
+      (should-error (herdrel-terminal-set-group "t1" "new-grp"))
+      (should (equal calls '(doc-fail))))
+
+    ;; Case 2: doc CAS succeeds -> doc update happens strictly before label write.
+    (setq calls nil)
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) (lambda () herdrel--conn))
+              ((symbol-function 'herdrel-state-doc-cas-update)
+               (lambda (_c _name fn &rest _)
+                 (push 'doc-ok calls)
+                 (list :value (funcall fn herdrel--doc) :version 2)))
+              ((symbol-function 'herdrel-rpc-async-request)
+               (lambda (_c method &rest _) (push method calls))))
+      (herdrel-terminal-set-group "t1" "new-grp")
+      (should (equal (nreverse calls) '(doc-ok terminal.label)))
+      (should (equal (herdrel-terminal-group '(:address "t1" :labels nil)) "new-grp")))))
+
+;;; =====================================================================
+;;; Follow-up Fixes: Per-event snapshots, channel CLOSE recovery,
+;;; doc cache reset across Cores, and current-buffer / timer Core guards
+;;; =====================================================================
+
+(ert-deftest herdrel-fix-7-deferred-hooks-preserve-per-event-turns-and-status ()
+  "Batched events in one read preserve every turn number and intermediate status transition."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-7"))
+         (conn (plist-get fake :conn))
+         (tr (plist-get fake :transport))
+         (st (herdrel-state-create))
+         (herdrel--conn conn)
+         (herdrel--state st)
+         (herdrel--core-id "core-7")
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (herdrel--last-status (make-hash-table :test 'equal))
+         (herdrel--seen-written (make-hash-table :test 'equal))
+         (seen-turns nil)
+         (seen-statuses nil)
+         (herdrel-turn-finished-hook
+          (list (lambda (_addr turn _rec) (push turn seen-turns))))
+         (herdrel-status-change-hook
+          (list (lambda (_addr _prev cur _rec) (push cur seen-statuses)))))
+    (herdrel--install-hooks)
+    (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
+              ((symbol-function 'herdrel-transport-send-frame) #'ignore)
+              ((symbol-function 'herdrel-rpc-request)
+               (lambda (_c method _p)
+                 (if (eq method 'events.subscribe)
+                     '(:channel 9 :seq 1 :terminals [(:address "t1" :state "live" :turn 0)])
+                   (error "unexpected rpc %S" method)))))
+      (herdrel-state-subscribe st conn)
+      ;; Deliver 5 rapid events in a single transport read:
+      ;; working -> blocked -> working, and turn=1 -> turn=2.
+      (let* ((batch
+              (concat
+               (herdrel-rf--make-ndjson-event 2 "status" "t1" '(:status (:state "working")))
+               (herdrel-rf--make-ndjson-event 3 "status" "t1" '(:status (:state "blocked")))
+               (herdrel-rf--make-ndjson-event 4 "status" "t1" '(:status (:state "working")))
+               (herdrel-rf--make-ndjson-event 5 "turn" "t1" '(:turn 1))
+               (herdrel-rf--make-ndjson-event 6 "turn" "t1" '(:turn 2))))
+             (frame (herdrel-transport-encode-frame 9 herdrel-frame-data batch)))
+        (herdrel-transport-feed-bytes tr frame)
+        (herdrel-state-flush-hooks st)
+        (should (equal (nreverse seen-turns) '(1 2)))
+        (should (equal (nreverse seen-statuses) '("working" "blocked" "working")))))))
+
+(ert-deftest herdrel-fix-8-event-channel-close-reconnects-and-ensure-preserves-target ()
+  "Event channel CLOSE schedules reconnect; `herdrel-ensure-connected' preserves saved target."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-8"))
+         (conn (plist-get fake :conn))
+         (st (herdrel-state-create))
+         (herdrel--conn conn)
+         (herdrel--state st)
+         (herdrel--core-id "core-8")
+         (herdrel--connect-command '("/opt/hc" "connect"))
+         (herdrel--connect-env '(("HC_SESSION" . "saved-s8")
+                                 ("HC_SOCKET" . nil)
+                                 ("XDG_RUNTIME_DIR" . nil)
+                                 ("XDG_STATE_HOME" . nil)
+                                 ("XDG_CONFIG_HOME" . nil)))
+         (herdrel--manual-disconnect nil)
+         (herdrel--reconnect-timer nil)
+         (herdrel--reconnect-attempt 0)
+         (herdrel-auto-reconnect t)
+         (shutdown-called nil)
+         (captured-cmd nil)
+         (captured-sess nil))
+    (unwind-protect
+        (progn
+          ;; Event channel closes while pipe is still alive -> tears down conn & schedules reconnect.
+          (cl-letf (((symbol-function 'jsonrpc-shutdown)
+                     (lambda (c) (when (eq c conn) (setq shutdown-called t)))))
+            (herdrel--on-state-change st 'closed nil))
+          (should shutdown-called)
+          (should (null herdrel--conn))
+          (should (timerp herdrel--reconnect-timer))
+
+          ;; Before timer fires, an on-demand `herdrel-ensure-connected' reuses saved command & env.
+          (herdrel--cancel-reconnect)
+          (cl-letf (((symbol-function 'herdrel-connect)
+                     (lambda (&optional cmd)
+                       (setq captured-cmd cmd
+                             captured-sess (getenv "HC_SESSION")))))
+            (herdrel-ensure-connected))
+          (should (equal captured-cmd '("/opt/hc" "connect")))
+          (should (equal captured-sess "saved-s8")))
+      (herdrel--cancel-reconnect))))
+
+(ert-deftest herdrel-fix-9-core-switch-resets-doc-cache-and-version ()
+  "Switching to a different Core resets cached doc/version so stale groups & version filters clear."
+  (let* ((fake-b (herdrel-rf--make-fake-conn "core-b"))
+         (conn-b (plist-get fake-b :conn))
+         (herdrel--conn nil)
+         (herdrel--state nil)
+         (herdrel--core-id "core-a")
+         (herdrel--doc '(:groups [(:name "from-a" :terminals ["t1"])]))
+         (herdrel--doc-version 100)
+         (herdrel--machines '((:name "old-box")))
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (herdrel--seen-written (make-hash-table :test 'equal))
+         (herdrel--last-status (make-hash-table :test 'equal))
+         (herdrel--manual-disconnect nil)
+         (herdrel--reconnect-timer nil)
+         (doc-get-called nil))
+    (cl-letf (((symbol-function 'herdrel-rpc-connect) (lambda (&rest _) conn-b))
+              ((symbol-function 'herdrel-state-subscribe)
+               (lambda (st c &rest _)
+                 (setf (herdrel-state-channel st) 3 (herdrel-state-conn st) c)
+                 (herdrel-state-apply-snapshot
+                  st '(:seq 1 :terminals [(:address "t1" :state "live")]))
+                 3))
+              ((symbol-function 'jsonrpc-running-p) (lambda (_) t))
+              ((symbol-function 'herdrel-refresh-machines) #'ignore)
+              ;; Simulate initial `doc.get' failing on Core B.
+              ((symbol-function 'herdrel-refresh-doc) (lambda () (error "doc.get failed"))))
+      (herdrel-connect)
+      ;; Stale Core A doc & version MUST be cleared.
+      (should (null herdrel--doc))
+      (should (= herdrel--doc-version 0))
+      (should (null herdrel--machines))
+      (should (null (herdrel-terminal-group '(:address "t1" :labels nil))))
+      ;; Core B's version=2 doc event MUST NOT be filtered by Core A's old version=100.
+      (cl-letf (((symbol-function 'herdrel-rpc-async-request)
+                 (lambda (_c method _p &rest _)
+                   (when (eq method 'doc.get) (setq doc-get-called t)))))
+        (herdrel--on-doc-change herdrel--state herdrel-document-name 2 nil)
+        (should doc-get-called)))))
+
+(ert-deftest herdrel-fix-10-current-buffer-command-and-restarted-timer-guard-core ()
+  "Current-buffer commands refuse Core mismatch; stale `restarted' timer does not attach to new Core."
+  (let* ((fake-a (herdrel-rf--make-fake-conn "core-a"))
+         (fake-b (herdrel-rf--make-fake-conn "core-b"))
+         (st-a (herdrel-state-create))
+         (st-b (herdrel-state-create))
+         (herdrel--conn (plist-get fake-a :conn))
+         (herdrel--state st-a)
+         (herdrel--core-id "core-a")
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (buf-a (generate-new-buffer "*rf-guard-a*"))
+         (reattached nil))
+    (unwind-protect
+        (progn
+          (setf (herdrel-state-channel st-a) 4 (herdrel-state-conn st-a) (plist-get fake-a :conn))
+          (setf (herdrel-state-channel st-b) 5 (herdrel-state-conn st-b) (plist-get fake-b :conn))
+          (with-current-buffer buf-a
+            (setq-local herdrel-vt--core-id "core-a")
+            (setq-local herdrel-vt--address "t1")
+            (setq-local herdrel-vt--observe-p nil))
+          (puthash "t1" buf-a herdrel--buffers)
+
+          ;; Queue a `restarted' timer while on Core A, then immediately switch to Core B.
+          (cl-letf (((symbol-function 'jsonrpc-running-p) (lambda (_) t))
+                    ((symbol-function 'herdrel-vt-attach)
+                     (lambda (_c addr &rest _) (push addr reattached) buf-a)))
+            (herdrel--on-terminal-restarted st-a "t1" '(:address "t1" :state "live"))
+            (setq herdrel--conn (plist-get fake-b :conn)
+                  herdrel--state st-b
+                  herdrel--core-id "core-b")
+            (sleep-for 0.05)
+            ;; Timer from Core A MUST NOT reattach `buf-a' onto Core B!
+            (should (null reattached)))
+
+          ;; Running a current-buffer command inside `buf-a' while connected to Core B MUST error.
+          (with-current-buffer buf-a
+            (should-error (herdrel-ui--current-or-prompt-address "Send: " t)
+                          :type 'user-error)))
+      (when (buffer-live-p buf-a) (kill-buffer buf-a)))))
+
+(provide 'herdrel-review-fixes-test)
+;;; herdrel-review-fixes-test.el ends here

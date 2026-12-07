@@ -49,6 +49,9 @@ Listeners should refetch watched documents after this fires.")
 (defvar herdrel-state-terminal-finished-hook nil
   "Hook run with (STATE ADDRESS RECORD) when a terminal finishes.")
 
+(defvar herdrel-state--defer-hooks nil
+  "When non-nil, defer hook dispatch to a 0-second timer outside process filter.")
+
 ;;; State container
 
 (cl-defstruct (herdrel-state
@@ -65,7 +68,55 @@ Listeners should refetch watched documents after this fires.")
   (last-heartbeat nil :documentation "Float-time of last `heartbeat' notification.")
   (channel nil :documentation "Subscribed framed channel number, or nil.")
   (conn nil :documentation "Bound `herdrel-rpc-connection', if subscribed.")
-  (uncredited-bytes 0 :documentation "Consumed bytes awaiting batched CREDIT return."))
+  (uncredited-bytes 0 :documentation "Consumed bytes awaiting batched CREDIT return.")
+  (hook-queue nil :documentation "FIFO queue of deferred (HOOK . ARGS) entries.")
+  (hook-tail nil :documentation "Tail cons cell of `hook-queue' for O(1) append.")
+  (hook-timer nil :documentation "0-second timer flushing deferred hooks."))
+
+;;; Deferred hook dispatch (keeps public hooks outside transport filter)
+
+(defun herdrel-state--run-hook-safely (hook args)
+  "Invoke every function in HOOK with ARGS, isolating errors per function."
+  (when (boundp hook)
+    (let ((fns (symbol-value hook)))
+      (cond
+       ((functionp fns)
+        (condition-case err
+            (apply fns args)
+          (error (message "herdrel-state: hook %S error: %S" hook err))))
+       ((listp fns)
+        (dolist (fn fns)
+          (when (functionp fn)
+            (condition-case err
+                (apply fn args)
+              (error (message "herdrel-state: hook %S (%S) error: %S"
+                              hook fn err))))))))))
+
+(defun herdrel-state-flush-hooks (state)
+  "Synchronously dispatch all queued hooks on STATE in FIFO order."
+  (when-let* ((timer (herdrel-state-hook-timer state)))
+    (cancel-timer timer)
+    (setf (herdrel-state-hook-timer state) nil))
+  (while (herdrel-state-hook-queue state)
+    (let ((entry (car (herdrel-state-hook-queue state))))
+      (setf (herdrel-state-hook-queue state)
+            (cdr (herdrel-state-hook-queue state)))
+      (unless (herdrel-state-hook-queue state)
+        (setf (herdrel-state-hook-tail state) nil))
+      (herdrel-state--run-hook-safely (car entry) (cdr entry)))))
+
+(defun herdrel-state--emit (state hook &rest args)
+  "Emit HOOK with ARGS for STATE, deferring when inside a transport filter."
+  (if herdrel-state--defer-hooks
+      (let ((cell (list (cons hook args))))
+        (if (herdrel-state-hook-tail state)
+            (setcdr (herdrel-state-hook-tail state) cell)
+          (setf (herdrel-state-hook-queue state) cell))
+        (setf (herdrel-state-hook-tail state) cell)
+        (unless (herdrel-state-hook-timer state)
+          (setf (herdrel-state-hook-timer state)
+                (run-at-time 0 nil #'herdrel-state-flush-hooks state))))
+    (herdrel-state--run-hook-safely hook args)))
 
 ;;; Helpers for plist records & labels
 
@@ -147,9 +198,9 @@ When MISSED-P is non-nil, treat as a `missed' resync notification."
       (herdrel-state--put-terminal state rec))
     (if missed-p
         (progn
-          (run-hook-with-args 'herdrel-state-missed-hook state seq)
-          (run-hook-with-args 'herdrel-state-change-hook state 'missed seq))
-      (run-hook-with-args 'herdrel-state-change-hook state 'snapshot seq))))
+          (herdrel-state--emit state 'herdrel-state-missed-hook state seq)
+          (herdrel-state--emit state 'herdrel-state-change-hook state 'missed seq))
+      (herdrel-state--emit state 'herdrel-state-change-hook state 'snapshot seq))))
 
 (defun herdrel-state--apply-event (state params)
   "Apply a single Core `event' PARAMS plist to STATE.
@@ -159,37 +210,40 @@ Returns a plist (:terminals BOOL :docs BOOL)."
          (data (plist-get params :data))
          (machine (plist-get params :machine))
          (terms-changed nil)
-         (docs-changed nil))
+         (docs-changed nil)
+         (event-rec nil))
     (cond
      ;; Document change notification (no :terminal field).
      ((equal type "doc")
       (setq docs-changed t)
-      (run-hook-with-args 'herdrel-state-doc-change-hook
-                          state
-                          (plist-get data :name)
-                          (plist-get data :version)
-                          machine))
+      (herdrel-state--emit state 'herdrel-state-doc-change-hook
+                           state
+                           (plist-get data :name)
+                           (plist-get data :version)
+                           machine))
      ;; Whole-record replacements (`created' / `restarted').
      ((or (equal type "created") (equal type "restarted"))
       (herdrel-state--note-seen state addr (plist-get data :labels))
       (let ((rec (herdrel-state--put-terminal state data)))
-        (setq terms-changed t)
+        (setq terms-changed t
+              event-rec rec)
         (when (equal type "restarted")
-          (run-hook-with-args 'herdrel-state-terminal-restarted-hook state addr rec))))
+          (herdrel-state--emit state 'herdrel-state-terminal-restarted-hook state addr rec))))
      ;; Labels change (may carry whole `record' when newly matching filter).
      ((equal type "labels")
       (let ((whole (plist-get data :record)))
         (if whole
             (progn
               (herdrel-state--note-seen state addr (plist-get whole :labels))
-              (herdrel-state--put-terminal state whole)
-              (setq terms-changed t))
+              (setq event-rec (herdrel-state--put-terminal state whole)
+                    terms-changed t))
           (when-let* ((rec (gethash addr (herdrel-state-terminals state))))
             (let ((labels (plist-get data :labels)))
               (herdrel-state--note-seen state addr labels)
               (setq rec (plist-put (herdrel-state--plist-copy rec) :labels labels))
               (puthash addr rec (herdrel-state-terminals state))
-              (setq terms-changed t))))))
+              (setq event-rec rec
+                    terms-changed t))))))
      ;; Removal.
      ((equal type "removed")
       (when (herdrel-state--remove-terminal state addr)
@@ -207,8 +261,9 @@ Returns a plist (:terminals BOOL :docs BOOL)."
            (setq rec (plist-put rec :pid nil))
            (setq rec (plist-put rec :foreground nil))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t)
-           (run-hook-with-args 'herdrel-state-terminal-lost-hook state addr rec))
+           (setq event-rec rec
+                 terms-changed t)
+           (herdrel-state--emit state 'herdrel-state-terminal-lost-hook state addr rec))
           ("finished"
            (setq rec (plist-put rec :state "finished"))
            (setq rec (plist-put rec :reason (plist-get data :reason)))
@@ -217,12 +272,14 @@ Returns a plist (:terminals BOOL :docs BOOL)."
            (setq rec (plist-put rec :finished_ms (plist-get data :finished_ms)))
            (setq rec (plist-put rec :foreground nil))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t)
-           (run-hook-with-args 'herdrel-state-terminal-finished-hook state addr rec))
+           (setq event-rec rec
+                 terms-changed t)
+           (herdrel-state--emit state 'herdrel-state-terminal-finished-hook state addr rec))
           ("keep"
            (setq rec (plist-put rec :keep (plist-get data :keep)))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t))
+           (setq event-rec rec
+                 terms-changed t))
           ("status"
            (when (plist-member data :status)
              (setq rec (plist-put rec :status (plist-get data :status))))
@@ -234,26 +291,36 @@ Returns a plist (:terminals BOOL :docs BOOL)."
            (when (plist-member data :status_ms)
              (setq rec (plist-put rec :status_ms (plist-get data :status_ms))))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t))
+           (setq event-rec rec
+                 terms-changed t))
           ("turn"
            (setq rec (plist-put rec :turn (plist-get data :turn)))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t))
+           (setq event-rec rec
+                 terms-changed t))
           ("title"
            (setq rec (plist-put rec :title (plist-get data :title)))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t))
+           (setq event-rec rec
+                 terms-changed t))
           ("size"
            (setq rec (plist-put rec :cols (plist-get data :cols)))
            (setq rec (plist-put rec :rows (plist-get data :rows)))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t))
+           (setq event-rec rec
+                 terms-changed t))
           ("foreground"
            (setq rec (plist-put rec :foreground data))
            (puthash addr rec (herdrel-state-terminals state))
-           (setq terms-changed t))))))
+           (setq event-rec rec
+                 terms-changed t))))))
     (when terms-changed
-      (run-hook-with-args 'herdrel-state-change-hook state 'event params))
+      ;; Attach the immutable record snapshot as of this event so deferred
+      ;; hooks observe every intermediate state transition and turn number.
+      (let ((detail (if event-rec
+                        (plist-put (copy-sequence params) :_record event-rec)
+                      params)))
+        (herdrel-state--emit state 'herdrel-state-change-hook state 'event detail)))
     (list :terminals terms-changed :docs docs-changed)))
 
 (defun herdrel-state-feed-bytes (state bytes)
@@ -347,14 +414,19 @@ any early frames), and grants initial CREDIT.  Returns the channel number."
      (lambda (kind payload)
        (pcase kind
          ((pred (eql herdrel-frame-data))
-          (herdrel-state-feed-bytes state payload)
-          (herdrel-state--maybe-return-credit state (string-bytes payload)))
+          (let ((nbytes (string-bytes payload))
+                (herdrel-state--defer-hooks t))
+            (unwind-protect
+                (herdrel-state-feed-bytes state payload)
+              (herdrel-state--maybe-return-credit state nbytes))))
          ((pred (eql herdrel-frame-close))
           (setf (herdrel-state-channel state) nil)
-          (run-hook-with-args 'herdrel-state-change-hook state 'closed payload))
+          (let ((herdrel-state--defer-hooks t))
+            (herdrel-state--emit state 'herdrel-state-change-hook state 'closed payload)))
          (:lost
           (setf (herdrel-state-channel state) nil)
-          (run-hook-with-args 'herdrel-state-change-hook state 'disconnected payload)))))
+          (let ((herdrel-state--defer-hooks t))
+            (herdrel-state--emit state 'herdrel-state-change-hook state 'disconnected payload))))))
     (when (herdrel-transport-live-p transport)
       (herdrel-transport-send-credit transport channel herdrel-state-initial-credit))
     channel))
