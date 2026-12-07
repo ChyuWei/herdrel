@@ -1,0 +1,406 @@
+;;; herdrel-state.el --- Pure in-memory Herdr Core state & event stream -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026
+
+;;; Commentary:
+
+;; Maintains the authoritative in-memory snapshot of Herdr Core terminals
+;; driven by `events.subscribe' over its independent framed non-zero channel.
+;;
+;; Per herdr-core/schema/README.md:
+;; - In framed mode, `events.subscribe' returns an initial snapshot (`seq',
+;;   `terminals') and a dedicated non-zero `channel'.
+;; - DATA frames on that channel carry newline-delimited JSON-RPC notification
+;;   lines (`event', `heartbeat', `missed'); frame boundaries may split lines.
+;; - The subscriber must return CREDIT for consumed bytes.
+;; - Status is strictly OSC 7501 as reported by Core; never inferred.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'herdrel-transport)
+(require 'herdrel-rpc)
+
+(defconst herdrel-state-initial-credit (* 1024 1024)
+  "Initial CREDIT bytes granted to the `events.subscribe' stream.")
+
+(defconst herdrel-state-credit-threshold (* 64 1024)
+  "Accumulated consumed bytes before returning a batched CREDIT frame.")
+
+;;; Hooks for UI / VT subscribers
+
+(defvar herdrel-state-change-hook nil
+  "Hook run with (STATE REASON DETAIL) when terminal state changes.
+REASON is a symbol such as `snapshot', `missed', `event', or `disconnected'.")
+
+(defvar herdrel-state-doc-change-hook nil
+  "Hook run with (STATE NAME VERSION MACHINE) when a `doc' event arrives.")
+
+(defvar herdrel-state-missed-hook nil
+  "Hook run with (STATE SEQ) when a `missed' resync snapshot is applied.
+Listeners should refetch watched documents after this fires.")
+
+(defvar herdrel-state-terminal-lost-hook nil
+  "Hook run with (STATE ADDRESS RECORD) when a kept terminal becomes `lost'.")
+
+(defvar herdrel-state-terminal-restarted-hook nil
+  "Hook run with (STATE ADDRESS RECORD) when a kept terminal is `restarted'.")
+
+(defvar herdrel-state-terminal-finished-hook nil
+  "Hook run with (STATE ADDRESS RECORD) when a terminal finishes.")
+
+;;; State container
+
+(cl-defstruct (herdrel-state
+               (:constructor herdrel-state-create)
+               (:copier nil))
+  (seq 0 :documentation "Last applied Core event sequence number.")
+  (terminals (make-hash-table :test 'equal)
+             :documentation "Map terminal address (string) -> Terminal plist.")
+  (order nil :documentation "List of terminal addresses in Core snapshot/arrival order.")
+  (pending (unibyte-string) :documentation "Unparsed partial NDJSON line bytes.")
+  (seen-high (make-hash-table :test 'equal)
+             :documentation "Highest `herdr.seen' integer observed per address since last drain.")
+  (resynced nil :documentation "Non-nil if a snapshot/missed replaced terminals since last take-seen.")
+  (last-heartbeat nil :documentation "Float-time of last `heartbeat' notification.")
+  (channel nil :documentation "Subscribed framed channel number, or nil.")
+  (conn nil :documentation "Bound `herdrel-rpc-connection', if subscribed.")
+  (uncredited-bytes 0 :documentation "Consumed bytes awaiting batched CREDIT return."))
+
+;;; Helpers for plist records & labels
+
+(defun herdrel-state-label (record key)
+  "Read label KEY (string, e.g. \"herdr.seen\") from terminal RECORD plist."
+  (when-let* ((labels (plist-get record :labels)))
+    (let ((sym (intern (concat ":" key))))
+      (plist-get labels sym))))
+
+(defun herdrel-state-terminal (state address)
+  "Return the terminal plist for ADDRESS in STATE, or nil."
+  (gethash address (herdrel-state-terminals state)))
+
+(defun herdrel-state-terminals-list (state &optional live-only)
+  "Return list of terminal plists in STATE in snapshot order.
+When LIVE-ONLY is non-nil, include only terminals with state \"live\"."
+  (let (out)
+    (dolist (addr (herdrel-state-order state))
+      (when-let* ((rec (gethash addr (herdrel-state-terminals state))))
+        (when (or (not live-only)
+                  (equal (plist-get rec :state) "live"))
+          (push rec out))))
+    (nreverse out)))
+
+(defun herdrel-state-take-seen (state)
+  "Return (SEEN-HASH . RESYNCED) since last call and reset tracking on STATE."
+  (let ((seen (herdrel-state-seen-high state))
+        (resynced (herdrel-state-resynced state)))
+    (setf (herdrel-state-seen-high state) (make-hash-table :test 'equal)
+          (herdrel-state-resynced state) nil)
+    (cons seen resynced)))
+
+(defun herdrel-state--note-seen (state address labels)
+  "Record highest numeric `herdr.seen' label seen for ADDRESS."
+  (when (and (stringp address) labels)
+    (let ((val (plist-get labels :herdr.seen)))
+      (when (and (stringp val) (string-match-p "\\`[0-9]+\\'" val))
+        (let* ((n (string-to-number val))
+               (prev (gethash address (herdrel-state-seen-high state))))
+          (when (or (null prev) (> n prev))
+            (puthash address n (herdrel-state-seen-high state))))))))
+
+(defun herdrel-state--plist-copy (plist)
+  "Shallow copy of PLIST so mutations never alias caller data."
+  (copy-sequence plist))
+
+(defun herdrel-state--put-terminal (state record)
+  "Insert or replace terminal RECORD in STATE, preserving arrival order."
+  (when-let* ((addr (plist-get record :address)))
+    (let ((copy (herdrel-state--plist-copy record))
+          (table (herdrel-state-terminals state)))
+      (unless (gethash addr table)
+        (setf (herdrel-state-order state)
+              (nconc (herdrel-state-order state) (list addr))))
+      (puthash addr copy table)
+      copy)))
+
+(defun herdrel-state--remove-terminal (state address)
+  "Remove terminal ADDRESS from STATE."
+  (when (gethash address (herdrel-state-terminals state))
+    (remhash address (herdrel-state-terminals state))
+    (setf (herdrel-state-order state)
+          (delete address (herdrel-state-order state)))
+    t))
+
+;;; Snapshot & Event Application (pure, unit-testable)
+
+(defun herdrel-state-apply-snapshot (state snapshot &optional missed-p)
+  "Replace STATE's terminals with SNAPSHOT (`:seq' and `:terminals').
+When MISSED-P is non-nil, treat as a `missed' resync notification."
+  (let ((table (herdrel-state-terminals state))
+        (terms (plist-get snapshot :terminals))
+        (seq (or (plist-get snapshot :seq) (herdrel-state-seq state))))
+    (clrhash table)
+    (setf (herdrel-state-order state) nil
+          (herdrel-state-seq state) seq
+          (herdrel-state-resynced state) t)
+    (seq-doseq (rec terms)
+      (herdrel-state--put-terminal state rec))
+    (if missed-p
+        (progn
+          (run-hook-with-args 'herdrel-state-missed-hook state seq)
+          (run-hook-with-args 'herdrel-state-change-hook state 'missed seq))
+      (run-hook-with-args 'herdrel-state-change-hook state 'snapshot seq))))
+
+(defun herdrel-state--apply-event (state params)
+  "Apply a single Core `event' PARAMS plist to STATE.
+Returns a plist (:terminals BOOL :docs BOOL)."
+  (let* ((type (plist-get params :type))
+         (addr (plist-get params :terminal))
+         (data (plist-get params :data))
+         (machine (plist-get params :machine))
+         (terms-changed nil)
+         (docs-changed nil))
+    (cond
+     ;; Document change notification (no :terminal field).
+     ((equal type "doc")
+      (setq docs-changed t)
+      (run-hook-with-args 'herdrel-state-doc-change-hook
+                          state
+                          (plist-get data :name)
+                          (plist-get data :version)
+                          machine))
+     ;; Whole-record replacements (`created' / `restarted').
+     ((or (equal type "created") (equal type "restarted"))
+      (herdrel-state--note-seen state addr (plist-get data :labels))
+      (let ((rec (herdrel-state--put-terminal state data)))
+        (setq terms-changed t)
+        (when (equal type "restarted")
+          (run-hook-with-args 'herdrel-state-terminal-restarted-hook state addr rec))))
+     ;; Labels change (may carry whole `record' when newly matching filter).
+     ((equal type "labels")
+      (let ((whole (plist-get data :record)))
+        (if whole
+            (progn
+              (herdrel-state--note-seen state addr (plist-get whole :labels))
+              (herdrel-state--put-terminal state whole)
+              (setq terms-changed t))
+          (when-let* ((rec (gethash addr (herdrel-state-terminals state))))
+            (let ((labels (plist-get data :labels)))
+              (herdrel-state--note-seen state addr labels)
+              (setq rec (plist-put (herdrel-state--plist-copy rec) :labels labels))
+              (puthash addr rec (herdrel-state-terminals state))
+              (setq terms-changed t))))))
+     ;; Removal.
+     ((equal type "removed")
+      (when (herdrel-state--remove-terminal state addr)
+        (setq terms-changed t)))
+     ;; Field updates on an existing terminal.
+     (t
+      (when-let* ((rec (gethash addr (herdrel-state-terminals state))))
+        (setq rec (herdrel-state--plist-copy rec))
+        (pcase type
+          ("lost"
+           (setq rec (plist-put rec :reason (plist-get data :reason)))
+           (setq rec (plist-put rec :exit_code (plist-get data :exit_code)))
+           (setq rec (plist-put rec :signal (plist-get data :signal)))
+           (setq rec (plist-put rec :finished_ms nil))
+           (setq rec (plist-put rec :pid nil))
+           (setq rec (plist-put rec :foreground nil))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t)
+           (run-hook-with-args 'herdrel-state-terminal-lost-hook state addr rec))
+          ("finished"
+           (setq rec (plist-put rec :state "finished"))
+           (setq rec (plist-put rec :reason (plist-get data :reason)))
+           (setq rec (plist-put rec :exit_code (plist-get data :exit_code)))
+           (setq rec (plist-put rec :signal (plist-get data :signal)))
+           (setq rec (plist-put rec :finished_ms (plist-get data :finished_ms)))
+           (setq rec (plist-put rec :foreground nil))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t)
+           (run-hook-with-args 'herdrel-state-terminal-finished-hook state addr rec))
+          ("keep"
+           (setq rec (plist-put rec :keep (plist-get data :keep)))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t))
+          ("status"
+           (when (plist-member data :status)
+             (setq rec (plist-put rec :status (plist-get data :status))))
+           (when (plist-member data :records)
+             (setq rec (plist-put rec :records (plist-get data :records))))
+           (when (plist-member data :reported)
+             (setq rec (plist-put rec :reported (plist-get data :reported))))
+           ;; Keep last known timestamp if an older peer omits `status_ms'.
+           (when (plist-member data :status_ms)
+             (setq rec (plist-put rec :status_ms (plist-get data :status_ms))))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t))
+          ("turn"
+           (setq rec (plist-put rec :turn (plist-get data :turn)))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t))
+          ("title"
+           (setq rec (plist-put rec :title (plist-get data :title)))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t))
+          ("size"
+           (setq rec (plist-put rec :cols (plist-get data :cols)))
+           (setq rec (plist-put rec :rows (plist-get data :rows)))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t))
+          ("foreground"
+           (setq rec (plist-put rec :foreground data))
+           (puthash addr rec (herdrel-state-terminals state))
+           (setq terms-changed t))))))
+    (when terms-changed
+      (run-hook-with-args 'herdrel-state-change-hook state 'event params))
+    (list :terminals terms-changed :docs docs-changed)))
+
+(defun herdrel-state-feed-bytes (state bytes)
+  "Feed raw unibyte BYTES from the `events.subscribe' channel into STATE.
+Splits NDJSON lines across arbitrary frame boundaries and applies events.
+Returns a plist (:terminals BOOL :docs BOOL :missed BOOL :lines COUNT)."
+  (let* ((raw (if (multibyte-string-p bytes)
+                  (encode-coding-string bytes 'utf-8)
+                bytes))
+         (buf (concat (herdrel-state-pending state) raw))
+         (pos 0)
+         (terms-changed nil)
+         (docs-changed nil)
+         (missed-seen nil)
+         (line-count 0)
+         nl)
+    (while (setq nl (cl-position ?\n buf :start pos))
+      (let* ((end (if (and (> nl pos) (= (aref buf (1- nl)) ?\r))
+                      (1- nl)
+                    nl))
+             (raw-line (substring buf pos end)))
+        (setq pos (1+ nl))
+        (when (> (string-bytes raw-line) 0)
+          (setq line-count (1+ line-count))
+          (let ((msg (condition-case err
+                         (json-parse-string
+                          (decode-coding-string raw-line 'utf-8)
+                          :object-type 'plist
+                          :null-object nil
+                          :false-object :json-false)
+                       (error
+                        (message "herdrel-state: malformed event JSON: %S" err)
+                        nil))))
+            (when msg
+              (let ((method (plist-get msg :method))
+                    (params (plist-get msg :params)))
+                (pcase method
+                  ("missed"
+                   (herdrel-state-apply-snapshot state params t)
+                   (setq terms-changed t
+                         docs-changed t
+                         missed-seen t))
+                  ("heartbeat"
+                   (setf (herdrel-state-last-heartbeat state) (float-time))
+                   (when-let* ((seq (plist-get params :seq)))
+                     (when (> seq (herdrel-state-seq state))
+                       (setf (herdrel-state-seq state) seq))))
+                  ("event"
+                   (let ((seq (plist-get params :seq)))
+                     (when (or (null seq) (> seq (herdrel-state-seq state)))
+                       (when seq
+                         (setf (herdrel-state-seq state) seq))
+                       (let ((res (herdrel-state--apply-event state params)))
+                         (when (plist-get res :terminals) (setq terms-changed t))
+                         (when (plist-get res :docs) (setq docs-changed t)))))))))))))
+    (setf (herdrel-state-pending state) (substring buf pos))
+    (list :terminals terms-changed
+          :docs docs-changed
+          :missed missed-seen
+          :lines line-count)))
+
+;;; Live subscription & CREDIT management
+
+(defun herdrel-state--maybe-return-credit (state nbytes)
+  "Accumulate consumed NBYTES and send batched CREDIT on STATE's channel."
+  (when (and (> nbytes 0) (herdrel-state-channel state) (herdrel-state-conn state))
+    (let ((total (+ (herdrel-state-uncredited-bytes state) nbytes)))
+      (if (>= total herdrel-state-credit-threshold)
+          (let ((tr (herdrel-rpc--transport (herdrel-state-conn state))))
+            (setf (herdrel-state-uncredited-bytes state) 0)
+            (when (herdrel-transport-live-p tr)
+              (herdrel-transport-send-credit tr (herdrel-state-channel state) total)))
+        (setf (herdrel-state-uncredited-bytes state) total)))))
+
+(defun herdrel-state-subscribe (state conn &optional params)
+  "Subscribe STATE to `events.subscribe' over CONN (framed mode).
+Applies initial snapshot, claims the returned non-zero channel (replaying
+any early frames), and grants initial CREDIT.  Returns the channel number."
+  (let* ((result (herdrel-rpc-request conn 'events.subscribe params))
+         (channel (plist-get result :channel))
+         (transport (herdrel-rpc--transport conn)))
+    (unless (integerp channel)
+      (error "herdrel-state: events.subscribe returned no channel: %S" result))
+    (setf (herdrel-state-pending state) (unibyte-string)
+          (herdrel-state-uncredited-bytes state) 0
+          (herdrel-state-channel state) channel
+          (herdrel-state-conn state) conn)
+    (herdrel-state-apply-snapshot state result nil)
+    (herdrel-transport-register-channel
+     transport channel
+     (lambda (kind payload)
+       (pcase kind
+         ((pred (eql herdrel-frame-data))
+          (herdrel-state-feed-bytes state payload)
+          (herdrel-state--maybe-return-credit state (string-bytes payload)))
+         ((pred (eql herdrel-frame-close))
+          (setf (herdrel-state-channel state) nil)
+          (run-hook-with-args 'herdrel-state-change-hook state 'closed payload))
+         (:lost
+          (setf (herdrel-state-channel state) nil)
+          (run-hook-with-args 'herdrel-state-change-hook state 'disconnected payload)))))
+    (when (herdrel-transport-live-p transport)
+      (herdrel-transport-send-credit transport channel herdrel-state-initial-credit))
+    channel))
+
+(defun herdrel-state-unsubscribe (state)
+  "Close STATE's active `events.subscribe' channel if open."
+  (when-let* ((ch (herdrel-state-channel state))
+              (conn (herdrel-state-conn state)))
+    (setf (herdrel-state-channel state) nil)
+    (herdrel-transport-send-close (herdrel-rpc--transport conn) ch)))
+
+;;; Document CAS helpers (`doc.get` / `doc.set`)
+
+(defun herdrel-state-doc-get (conn name &optional on)
+  "Read Core document NAME (optionally ON a remote machine).
+Returns plist (:value VALUE :version VERSION)."
+  (let ((params (list :name name)))
+    (when on (setq params (plist-put params :on on)))
+    (herdrel-rpc-request conn 'doc.get params)))
+
+(defun herdrel-state-doc-cas-update (conn name transform-fn &optional on max-retries)
+  "Atomically update Core document NAME via optimistic CAS retry loop.
+TRANSFORM-FN is called with the current `:value' (nil if unwritten) and
+returns the new value to store.  Retries up to MAX-RETRIES (default 5)
+on Core `conflict' errors.  Returns plist (:value NEW-VALUE :version VERSION)."
+  (let ((retries (or max-retries 5))
+        (attempt 0)
+        done-result)
+    (while (not done-result)
+      (let* ((cur (herdrel-state-doc-get conn name on))
+             (ver (plist-get cur :version))
+             (new-val (funcall transform-fn (plist-get cur :value)))
+             (params (list :name name :value new-val :version ver)))
+        (when on (setq params (plist-put params :on on)))
+        (condition-case err
+            (let ((res (herdrel-rpc-request conn 'doc.set params)))
+              (setq done-result (list :value new-val
+                                      :version (plist-get res :version))))
+          (jsonrpc-error
+           (let* ((data (alist-get 'jsonrpc-error-data (cdr err)))
+                  (kind (and (listp data) (plist-get data :kind))))
+             (setq attempt (1+ attempt))
+             (if (and (equal kind "conflict") (<= attempt retries))
+                 nil
+               (signal (car err) (cdr err))))))))
+    done-result))
+
+(provide 'herdrel-state)
+;;; herdrel-state.el ends here
