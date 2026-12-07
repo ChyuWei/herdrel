@@ -742,11 +742,17 @@ Returns cons (ADDRESS . BUFFER)."
          (cols (or (car sz) 80))
          (rows (or (cdr sz) 24))
          (facts (herdrel-vt-collect-facts (selected-frame)))
+         (env (copy-sequence herdrel-default-env))
+         (bg (and (listp facts) (plist-get facts :bg)))
          (labels (list :herdrel.client "emacs" :herdr.seen "0"))
-         (params (list :env herdrel-default-env
+         (params nil))
+    (when (and bg (not (plist-member env :COLORFGBG)))
+      (setq env (plist-put env :COLORFGBG
+                           (if (herdrel-color-light-p bg) "0;15" "15;0"))))
+    (setq params (list :env env
                        :keep (if keep t :json-false)
                        :size (list :cols cols :rows rows)
-                       :display facts)))
+                       :display facts))
     (when (and (stringp name) (not (string-empty-p (string-trim name))))
       (setq labels (plist-put labels :herdrel.name (string-trim name)))
       (setq params (plist-put params :name (string-trim name))))

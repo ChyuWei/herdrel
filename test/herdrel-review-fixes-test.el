@@ -564,5 +564,55 @@
                   'plain-ghostel-buf))
       (should (equal delegated '(nil "*ghostel*" (:dir "/tmp")))))))
 
+(ert-deftest herdrel-fix-12-minimum-contrast-adapts-light-theme-colors ()
+  "WCAG `herdrel-vt-minimum-contrast' darkens unreadable colors on light bg and preserves high-contrast ones."
+  ;; 1. Pure WCAG math checks on white #ffffff background:
+  (let ((white-adj (herdrel-color-ensure-contrast "#ffffff" "#ffffff" 4.5))
+        (pale-adj (herdrel-color-ensure-contrast "#f0f0f0" "#ffffff" 4.5))
+        (yellow-adj (herdrel-color-ensure-contrast "#ffff00" "#ffffff" 4.5))
+        (black-adj (herdrel-color-ensure-contrast "#000000" "#ffffff" 4.5))
+        (darkbox-adj (herdrel-color-ensure-contrast "#000000" "#1e2028" 4.5)))
+    ;; Already high-contrast black-on-white stays untouched.
+    (should (equal black-adj "#000000"))
+    ;; Unreadable light colors on white are darkened to >= 4.5 contrast.
+    (dolist (hex (list white-adj pale-adj yellow-adj))
+      (should-not (equal hex "#ffffff"))
+      (should (>= (herdrel-color-contrast-ratio
+                   (herdrel-color-relative-luminance (herdrel-color-hex-to-rgb hex))
+                   1.0)
+                  4.5)))
+    ;; Dark text on dark box is lightened to >= 4.5 contrast.
+    (should (>= (herdrel-color-contrast-ratio
+                 (herdrel-color-relative-luminance (herdrel-color-hex-to-rgb darkbox-adj))
+                 (herdrel-color-relative-luminance (herdrel-color-hex-to-rgb "#1e2028")))
+                4.5)))
+
+  ;; 2. Real ghostel buffer pass with white/pale ANSI & 24-bit RGB on #ffffff background:
+  (let ((buf (ghostel-make-terminal "*rf-contrast*" 5 40))
+        (herdrel-vt-minimum-contrast 4.5))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-vt--default-colors)
+                   (lambda (&optional _fr) (cons "#000000" "#ffffff"))))
+          (with-current-buffer buf
+            (ghostel-write-output
+             (concat (unibyte-string 27 ?\[ ?9 ?7 ?m ?W 27 ?\[ ?0 ?m)
+                     (unibyte-string 27 ?\[ ?3 ?8 ?\; ?2 ?\; ?2 ?4 ?0 ?\; ?2 ?4 ?0 ?\; ?2 ?4 ?0 ?m ?P 27 ?\[ ?0 ?m)
+                     (unibyte-string 27 ?\[ ?4 ?8 ?\; ?2 ?\; ?3 ?0 ?\; ?3 ?2 ?\; ?4 ?0 ?m ?D 27 ?\[ ?0 ?m)))
+            (ghostel--commit-frame buf)
+            (herdrel-vt--apply-contrast buf (point-min) (+ (point-min) 3))
+            (let* ((f-w (get-text-property (point-min) 'face))
+                   (f-p (get-text-property (1+ (point-min)) 'face))
+                   (f-d (get-text-property (+ 2 (point-min)) 'face))
+                   (fg-w (car (herdrel-color-extract-face-colors f-w nil)))
+                   (fg-p (car (herdrel-color-extract-face-colors f-p nil)))
+                   (fg-d (car (herdrel-color-extract-face-colors f-d nil))))
+              (should fg-w)
+              (should-not (equal fg-w "#ffffff"))
+              (should fg-p)
+              (should-not (equal fg-p "#f0f0f0"))
+              (should fg-d)
+              (should-not (equal fg-d "#000000")))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

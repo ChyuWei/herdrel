@@ -22,9 +22,9 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'color)
 (require 'subr-x)
 (require 'ghostel)
+(require 'herdrel-color)
 (require 'herdrel-transport)
 (require 'herdrel-rpc)
 
@@ -60,10 +60,26 @@
   :type 'string
   :group 'herdrel)
 
+(defcustom herdrel-vt-minimum-contrast 4.5
+  "Minimum WCAG contrast ratio enforced for terminal text, or nil to disable.
+When set to a number greater than 1.0 (default 4.5, WCAG AA), foreground
+colors with insufficient contrast against their cell or buffer background
+are automatically darkened on light themes or lightened on dark themes while
+preserving hue.  This keeps CLI output legible on light Emacs backgrounds
+without turning the terminal background dark."
+  :type '(choice (const :tag "Disabled" nil)
+                 (number :tag "WCAG ratio (e.g. 4.5)"))
+  :group 'herdrel)
+
 ;;; Buffer-local state
 
 (defvar herdrel-vt--next-attach-id 0
   "Monotonic counter identifying each attach stream instance.")
+
+(defvar-local herdrel-vt--contrast-tick nil
+  "Last `buffer-modified-tick' processed by `herdrel-vt--apply-contrast'.")
+(defvar-local herdrel-vt--contrast-range nil
+  "Last (START . END) range processed by `herdrel-vt--apply-contrast'.")
 
 (defvar-local herdrel-vt--conn nil "Active `herdrel-rpc-connection'.")
 (defvar-local herdrel-vt--core-id nil "Core instance ID (`hello.core.id') owning this buffer.")
@@ -106,24 +122,77 @@
 
 ;;; Color & FACTS helpers
 
-(defun herdrel-vt--color-to-hex (color &optional frame)
-  "Convert Emacs COLOR name on optional FRAME to \"#rrggbb\", or nil."
-  (when (and (stringp color)
-             (not (member color '("unspecified-fg" "unspecified-bg" "unspecified"))))
-    (when-let* ((rgb (color-values color frame)))
-      (format "#%02x%02x%02x"
-              (ash (nth 0 rgb) -8)
-              (ash (nth 1 rgb) -8)
-              (ash (nth 2 rgb) -8)))))
+(defun herdrel-vt--default-colors (&optional frame)
+  "Return (FG-HEX . BG-HEX) for `ghostel-default' on FRAME."
+  (let* ((fr (or frame (selected-frame)))
+         (bg-mode (and (frame-live-p fr) (frame-parameter fr 'background-mode)))
+         (fg (or (herdrel-color-to-hex
+                  (face-attribute 'ghostel-default :foreground fr 'default) fr)
+                 (pcase bg-mode
+                   ('light "#000000")
+                   ('dark "#ffffff"))))
+         (bg (or (herdrel-color-to-hex
+                  (face-attribute 'ghostel-default :background fr 'default) fr)
+                 (pcase bg-mode
+                   ('light "#ffffff")
+                   ('dark "#000000")))))
+    (cons fg bg)))
+
+(defun herdrel-vt--apply-contrast (buffer &optional start end)
+  "Enforce `herdrel-vt-minimum-contrast' across face runs in BUFFER.
+Optional START and END restrict the region; when omitted, processes the
+visible window range (or the whole buffer if undisplayed)."
+  (when (and (numberp herdrel-vt-minimum-contrast)
+             (> herdrel-vt-minimum-contrast 1.0)
+             (buffer-live-p buffer))
+    (with-current-buffer buffer
+      (let* ((win (get-buffer-window buffer t))
+             (fr (if (window-live-p win) (window-frame win) (selected-frame)))
+             (beg (max (point-min) (or start (if (window-live-p win)
+                                                 (window-start win)
+                                               (point-min)))))
+             (lim (min (point-max) (or end (if (window-live-p win)
+                                               (window-end win t)
+                                             (point-max)))))
+             (range (cons beg lim))
+             (tick (buffer-modified-tick)))
+        (unless (and (eql tick herdrel-vt--contrast-tick)
+                     (equal range herdrel-vt--contrast-range))
+          (let ((defs (herdrel-vt--default-colors fr)))
+            (herdrel-color-apply-region-contrast
+             beg lim (car defs) (cdr defs) herdrel-vt-minimum-contrast fr))
+          (setq herdrel-vt--contrast-tick (buffer-modified-tick)
+                herdrel-vt--contrast-range range))))))
+
+(defun herdrel-vt--post-redraw-contrast (window _force)
+  "Buffer-local `ghostel-inhibit-anchor-functions' hook enforcing contrast.
+Adjusts low-contrast foregrounds in WINDOW's buffer before redisplay and
+always returns nil so `ghostel' window anchoring proceeds normally."
+  (when (window-live-p window)
+    (let ((buf (window-buffer window)))
+      (when (buffer-live-p buf)
+        (herdrel-vt--apply-contrast buf (window-start window) (window-end window t)))))
+  nil)
+
+(defun herdrel-vt--on-window-scroll (window display-start)
+  "Enforce minimum contrast when scrolling WINDOW from DISPLAY-START."
+  (when (window-live-p window)
+    (let ((buf (window-buffer window)))
+      (when (buffer-live-p buf)
+        (herdrel-vt--apply-contrast buf display-start (window-end window t))))))
 
 (defun herdrel-vt-collect-facts (&optional frame cols rows)
   "Collect Core `Display' FACTS plist from FRAME (defaults to selected frame).
-Omits `:cell' on non-graphical (TTY) frames.  When COLS and ROWS are positive
-integers, includes `:size' for passive grid preference reporting."
+Resolves foreground and background from `ghostel-default' (inheriting
+`default'), falling back to FRAME's `background-mode' on TTY frames so
+light themes never fall back to Core's dark default.  Omits `:cell' on
+non-graphical (TTY) frames.  When COLS and ROWS are positive integers,
+includes `:size' for passive grid preference reporting."
   (let* ((fr (or frame (selected-frame)))
-         (fg (herdrel-vt--color-to-hex (face-attribute 'default :foreground fr t) fr))
-         (bg (herdrel-vt--color-to-hex (face-attribute 'default :background fr t) fr))
-         (cur (herdrel-vt--color-to-hex (face-attribute 'cursor :background fr t) fr))
+         (defs (herdrel-vt--default-colors fr))
+         (fg (car defs))
+         (bg (cdr defs))
+         (cur (herdrel-color-to-hex (face-attribute 'cursor :background fr t) fr))
          (plist nil))
     (when fg (setq plist (plist-put plist :fg fg)))
     (when bg (setq plist (plist-put plist :bg bg)))
@@ -471,12 +540,16 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
       (herdrel-vt-sync-focus buf))))
 
 (defun herdrel-vt--on-theme-change (&rest _)
-  "Push updated display FACTS to all live non-observer `herdrel-vt' buffers."
+  "Sync display FACTS and re-apply contrast across live `herdrel-vt' buffers."
   (dolist (buf (buffer-list))
     (when (and (buffer-live-p buf)
-               (buffer-local-value 'herdrel-vt--channel buf)
-               (not (buffer-local-value 'herdrel-vt--observe-p buf)))
-      (herdrel-vt-send-facts buf))))
+               (buffer-local-value 'herdrel-vt--channel buf))
+      (with-current-buffer buf
+        (setq herdrel-vt--contrast-tick nil
+              herdrel-vt--contrast-range nil))
+      (run-at-time 0 nil #'herdrel-vt--apply-contrast buf)
+      (unless (buffer-local-value 'herdrel-vt--observe-p buf)
+        (herdrel-vt-send-facts buf)))))
 
 (defun herdrel-vt-sync-cwd (buffer cwd &optional remote-machine)
   "Update BUFFER's `default-directory' from Core CWD.
@@ -624,12 +697,20 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
         (setq-local ghostel--readonly-fast-exit nil)
         (setq-local buffer-read-only t))
 
+      ;; Enforce readable contrast on every redraw and scroll without advice.
+      (setq-local herdrel-vt--contrast-tick nil)
+      (setq-local herdrel-vt--contrast-range nil)
+      (add-hook 'ghostel-inhibit-anchor-functions #'herdrel-vt--post-redraw-contrast nil t)
+      (add-hook 'window-scroll-functions #'herdrel-vt--on-window-scroll nil t)
+
       ;; Install lightweight global hooks once for focus & theme FACTS updates.
       (add-function :after after-focus-change-function #'herdrel-vt--sync-all-focus)
       (add-hook 'window-selection-change-functions #'herdrel-vt--sync-all-focus)
       (add-hook 'window-buffer-change-functions #'herdrel-vt--sync-all-focus)
       (when (boundp 'enable-theme-functions)
         (add-hook 'enable-theme-functions #'herdrel-vt--on-theme-change))
+      (when (boundp 'disable-theme-functions)
+        (add-hook 'disable-theme-functions #'herdrel-vt--on-theme-change))
 
       ;; Claim channel on transport (replaying any early frames in order).
       (herdrel-transport-register-channel
