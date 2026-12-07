@@ -20,52 +20,9 @@
 (require 'tabulated-list)
 (require 'diff-mode)
 (require 'transient)
-(require 'herdrel-state)
-(require 'herdrel-vt)
+(require 'herdrel-session)
 
-;; Forward declarations for session functions/vars defined in `herdrel.el'.
-(defvar herdrel--conn)
-(defvar herdrel--state)
-(defvar herdrel--machines)
-(defvar herdrel--buffers)
-(defvar herdrel-ui-refresh-hook)
-
-(declare-function herdrel-connect "herdrel" (&optional command))
-(declare-function herdrel-disconnect "herdrel" ())
-(declare-function herdrel-connected-p "herdrel" ())
-(declare-function herdrel-ensure-connected "herdrel" ())
-(declare-function herdrel--current-buffer-address "herdrel" ())
-(declare-function herdrel-address-machine "herdrel" (address))
-(declare-function herdrel-terminal-pinned-p "herdrel" (record))
-(declare-function herdrel-terminal-status-word "herdrel" (record))
-(declare-function herdrel-terminal-unread-p "herdrel" (record))
-(declare-function herdrel-terminal-attention-rank "herdrel" (record))
-(declare-function herdrel-terminal-display-name "herdrel" (record))
-(declare-function herdrel-terminal-cwd "herdrel" (record))
-(declare-function herdrel-terminal-group "herdrel" (record))
-(declare-function herdrel-normalize-parent "herdrel" (parent))
-(declare-function herdrel-group-names "herdrel" ())
-(declare-function herdrel-group-create "herdrel" (name))
-(declare-function herdrel-group-rename "herdrel" (old-name new-name))
-(declare-function herdrel-group-delete "herdrel" (name))
-(declare-function herdrel-terminal-set-group "herdrel" (address group))
-(declare-function herdrel-open-terminal "herdrel" (address &rest args))
-(declare-function herdrel-create-terminal "herdrel" (&rest args))
-(declare-function herdrel-list-templates "herdrel" ())
-(declare-function herdrel-send-text "herdrel" (address text &optional force))
-(declare-function herdrel-interrupt-terminal "herdrel" (address))
-(declare-function herdrel-kill-terminal "herdrel" (address))
-(declare-function herdrel-remove-terminal "herdrel" (address))
-(declare-function herdrel-rename-terminal "herdrel" (address new-name))
-(declare-function herdrel-mark-unread "herdrel" (address))
-(declare-function herdrel-set-pinned "herdrel" (address pinned))
-(declare-function herdrel-refresh-machines "herdrel" ())
-(declare-function herdrel-add-machine "herdrel" (target &rest args))
-(declare-function herdrel-connect-machine "herdrel" (machine))
-(declare-function herdrel-rename-machine "herdrel" (machine new-name))
-(declare-function herdrel-remove-machine "herdrel" (machine))
-(declare-function herdrel-read-file-via-core "herdrel" (path &optional machine cwd offset limit))
-(declare-function herdrel-exec-via-core "herdrel" (argv &optional machine cwd timeout))
+;; Optional P2 commands defined in `herdrel-extras.el' (autoloaded).
 (declare-function herdrel-tramp-path "herdrel-extras" (machine path))
 (declare-function herdrel-send-region "herdrel-extras" (beg end address &optional instruction))
 (declare-function herdrel-compose "herdrel-extras" (&optional address))
@@ -76,27 +33,27 @@
 
 ;;; Faces (using standard built-in inheritances)
 
-(defface herdrel-status-blocked-face
+(defface herdrel-status-blocked
   '((t :inherit error :weight bold))
   "Face for `blocked' or `error' OSC 7501 status."
   :group 'herdrel)
 
-(defface herdrel-status-working-face
+(defface herdrel-status-working
   '((t :inherit warning :weight bold))
   "Face for `working' OSC 7501 status."
   :group 'herdrel)
 
-(defface herdrel-status-done-face
+(defface herdrel-status-done
   '((t :inherit success :weight bold))
   "Face for unread `done' status (`turn > herdr.seen')."
   :group 'herdrel)
 
-(defface herdrel-status-idle-face
+(defface herdrel-status-idle
   '((t :inherit shadow))
   "Face for `idle' or finished terminal status."
   :group 'herdrel)
 
-(defface herdrel-pinned-face
+(defface herdrel-pinned
   '((t :inherit font-lock-keyword-face :weight bold))
   "Face for pinned terminal marker."
   :group 'herdrel)
@@ -111,21 +68,21 @@
          (turn (or (plist-get record :turn) 0)))
     (cond
      ((equal state "finished")
-      (propertize (format "fin:%s" (or reason "exit")) 'face 'herdrel-status-idle-face))
+      (propertize (format "fin:%s" (or reason "exit")) 'face 'herdrel-status-idle))
      ((equal reason "signaled")
-      (propertize "lost" 'face 'herdrel-status-blocked-face))
+      (propertize "lost" 'face 'herdrel-status-blocked))
      ((equal reason "spawn_pending")
-      (propertize "spawning" 'face 'herdrel-status-working-face))
+      (propertize "spawning" 'face 'herdrel-status-working))
      ((member word '("blocked" "error"))
-      (propertize word 'face 'herdrel-status-blocked-face))
+      (propertize word 'face 'herdrel-status-blocked))
      ((equal word "working")
-      (propertize "working" 'face 'herdrel-status-working-face))
+      (propertize "working" 'face 'herdrel-status-working))
      ((equal word "done")
-      (propertize (format "done#%d" turn) 'face 'herdrel-status-done-face))
-     ((and word (> (length word) 0))
-      (propertize word 'face 'herdrel-status-idle-face))
+      (propertize (format "done#%d" turn) 'face 'herdrel-status-done))
+     ((and word (not (string-empty-p word)))
+      (propertize word 'face 'herdrel-status-idle))
      (t
-      (propertize "live" 'face 'herdrel-status-idle-face)))))
+      (propertize "live" 'face 'herdrel-status-idle)))))
 
 (defun herdrel-ui--sort-key (record)
   "Return numeric priority key for sorting RECORD (pinned & urgent first)."
@@ -140,7 +97,9 @@
     (+ (* pinned 100) (* live 10) rank)))
 
 (defun herdrel-ui-ordered-terminals (&optional live-only group-filter status-filter)
-  "Return sorted list of terminal records, placing sub-agents under parents."
+  "Return sorted terminal records, placing sub-agents under parents.
+When LIVE-ONLY is non-nil, include only live terminals.  Optional
+GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
   (let* ((all (if herdrel--state
                   (herdrel-state-terminals-list herdrel--state live-only)
                 nil))
@@ -182,7 +141,7 @@
 ;;; Rich `completion-metadata' for `completing-read'
 
 (defun herdrel-ui--completion-table (records)
-  "Build a `completing-read' table with `herdrel-terminal' category metadata."
+  "Build a `completing-read' table from RECORDS with `herdrel-terminal' metadata."
   (let ((by-addr (make-hash-table :test 'equal))
         (cands nil))
     (dolist (pair records)
@@ -212,7 +171,7 @@
                    (lambda (cand)
                      (let* ((rec (gethash cand by-addr))
                             (pin (if (and rec (herdrel-terminal-pinned-p rec))
-                                     (propertize "★ " 'face 'herdrel-pinned-face)
+                                     (propertize "★ " 'face 'herdrel-pinned)
                                    "  "))
                             (st (if rec (herdrel-ui--format-status rec) ""))
                             (name (if rec (herdrel-terminal-display-name rec) ""))
@@ -226,13 +185,16 @@
         (complete-with-action action cands string pred)))))
 
 (defun herdrel-ui--current-or-prompt-address (&optional prompt live-only)
-  "Return terminal address for current buffer/row, or prompt via `completing-read'."
+  "Return terminal address for current buffer/row, or prompt via `completing-read'.
+Optional PROMPT and LIVE-ONLY are forwarded to `herdrel-read-terminal'."
   (or (and (derived-mode-p 'herdrel-list-mode) (tabulated-list-get-id))
       (herdrel--current-buffer-address)
       (herdrel-read-terminal (or prompt "Terminal: ") live-only)))
 
 (defun herdrel-read-terminal (&optional prompt live-only)
-  "Prompt user for a Core terminal address with rich completion metadata."
+  "Prompt user for a Core terminal address with rich completion metadata.
+Optional PROMPT customizes the minibuffer prompt; LIVE-ONLY restricts
+candidates to live terminals."
   (herdrel-ensure-connected)
   (let ((ordered (herdrel-ui-ordered-terminals live-only)))
     (unless ordered
@@ -276,6 +238,7 @@
     map)
   "Keymap for `herdrel-list-mode'.")
 
+;;;###autoload
 (define-derived-mode herdrel-list-mode tabulated-list-mode "Herdr-List"
   "Major mode listing Herdr Core terminals and OSC 7501 agent statuses.
 Press `?' for an interactive keybinding menu.
@@ -302,7 +265,7 @@ Press `?' for an interactive keybinding menu.
             (depth (cdr pair))
             (addr (plist-get rec :address))
             (pin (if (herdrel-terminal-pinned-p rec)
-                     (propertize "★" 'face 'herdrel-pinned-face)
+                     (propertize "★" 'face 'herdrel-pinned)
                    ""))
             (status (herdrel-ui--format-status rec))
             (addr-str (if (> depth 0)
@@ -316,7 +279,7 @@ Press `?' for an interactive keybinding menu.
             (fg (plist-get rec :foreground))
             (fg-name (and fg (plist-get fg :name)))
             (cwd (abbreviate-file-name (or (herdrel-terminal-cwd rec) "")))
-            (fg-col (if (and fg-name (> (length fg-name) 0))
+            (fg-col (if (and fg-name (not (string-empty-p fg-name)))
                         (format "%s  %s" fg-name (propertize cwd 'face 'shadow))
                       (propertize cwd 'face 'shadow))))
        (list addr (vector pin status addr-str grp name mach fg-col))))
@@ -406,6 +369,7 @@ Press `?' for an interactive keybinding menu.
     map)
   "Keymap for `herdrel-machines-mode'.")
 
+;;;###autoload
 (define-derived-mode herdrel-machines-mode tabulated-list-mode "Herdr-Machines"
   "Major mode listing remote Herdr Core machines.
 Press `?' for an interactive keybinding menu.
@@ -633,7 +597,7 @@ Press `?' for an interactive keybinding menu.
 
 ;;;###autoload
 (defun herdrel-rename (address new-name)
-  "Rename terminal ADDRESS using `herdrel.name' label."
+  "Rename terminal ADDRESS to NEW-NAME using the `herdrel.name' label."
   (interactive
    (let* ((addr (herdrel-ui--current-or-prompt-address "Rename terminal: " nil))
           (rec (and herdrel--state (herdrel-state-terminal herdrel--state addr)))
@@ -725,7 +689,8 @@ Press `?' for an interactive keybinding menu.
 
 ;;;###autoload
 (defun herdrel-machine-add (target &optional name via)
-  "Add a remote Herdr Core machine TARGET (e.g. `ssh-host')."
+  "Add a remote Herdr Core machine TARGET (e.g. `ssh-host').
+Optional NAME sets the display alias and VIA specifies a jump host."
   (interactive
    (list (read-string "Machine target (SSH host): ")
          (let ((n (read-string "Display name (optional): ")))
@@ -796,12 +761,13 @@ and displays the result in built-in `diff-mode' via `pop-to-buffer'."
   (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
          (cwd (and rec (herdrel-terminal-cwd rec)))
          (machine (herdrel-address-machine address))
-         (res (herdrel-exec-via-core '("git" "diff") machine cwd 15))
+         (res (herdrel-exec-via-core '("git" "diff")
+                                     :machine machine :cwd cwd :timeout 15))
          (out (plist-get res :stdout))
          (err (plist-get res :stderr))
          (code (plist-get res :code)))
     (unless (eql code 0)
-      (user-error "git diff failed in %s: %s" (or cwd address) (string-trim err)))
+      (user-error "Git diff failed in %s: %s" (or cwd address) (string-trim err)))
     (if (string-empty-p out)
         (message "herdrel: no unstaged git changes in %s" (or cwd address))
       (let ((buf (get-buffer-create (format "*herdrel-diff: %s*" address))))
@@ -840,7 +806,7 @@ through Core `file.read' and display via `pop-to-buffer'."
        (t
         (let* ((path (read-string (format "Remote file on %s (cwd %s): "
                                           machine (or cwd "~"))))
-               (res (herdrel-read-file-via-core path machine cwd))
+               (res (herdrel-read-file-via-core path :machine machine :cwd cwd))
                (text (or (plist-get res :text) ""))
                (buf (get-buffer-create (format "*herdrel-file: %s:%s*" machine path))))
           (with-current-buffer buf

@@ -169,7 +169,7 @@
               ;; Deliver real data on new channel 20.
               (herdrel-transport-feed-bytes
                tr (herdrel-transport-encode-frame 20 herdrel-frame-data (unibyte-string ?N ?E ?W)))
-              (herdrel-vt-flush-queue buf)
+              (herdrel-vt--flush-queue buf)
 
               (should (eql (buffer-local-value 'herdrel-vt--channel buf) 20))
               (should (null close-events))
@@ -298,8 +298,8 @@
                          sent-credits))
 
         ;; Flush deferred hooks (outside process filter): second hook runs even though first threw.
-        (herdrel-state-flush-hooks st)
-        (should (eq hook-in-filter nil))
+        (herdrel-state--flush-hooks st)
+        (should-not hook-in-filter)
         (should hook-second-ran)))))
 
 ;;; =====================================================================
@@ -427,7 +427,7 @@
                (herdrel-rf--make-ndjson-event 6 "turn" "t1" '(:turn 2))))
              (frame (herdrel-transport-encode-frame 9 herdrel-frame-data batch)))
         (herdrel-transport-feed-bytes tr frame)
-        (herdrel-state-flush-hooks st)
+        (herdrel-state--flush-hooks st)
         (should (equal (nreverse seen-turns) '(1 2)))
         (should (equal (nreverse seen-statuses) '("working" "blocked" "working")))))))
 
@@ -552,6 +552,17 @@
             (should-error (herdrel-ui--current-or-prompt-address "Send: " t)
                           :type 'user-error)))
       (when (buffer-live-p buf-a) (kill-buffer buf-a)))))
+
+(ert-deftest herdrel-fix-11-desktop-fallback-delegates-non-herdrel-ghostel ()
+  "Non-herdrel `ghostel-mode' desktop records delegate to `ghostel-desktop-restore-buffer'."
+  (let ((delegated nil))
+    (cl-letf (((symbol-function 'ghostel-desktop-restore-buffer)
+               (lambda (fn bn data)
+                 (setq delegated (list fn bn data))
+                 'plain-ghostel-buf)))
+      (should (eq (herdrel-desktop-restore-buffer nil "*ghostel*" '(:dir "/tmp"))
+                  'plain-ghostel-buf))
+      (should (equal delegated '(nil "*ghostel*" (:dir "/tmp")))))))
 
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

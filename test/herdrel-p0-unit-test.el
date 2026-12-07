@@ -254,7 +254,7 @@
               (should (null sc-events))
               (should (> herdrel-vt--rx-bytes 0))
               ;; Drain remaining slices synchronously
-              (herdrel-vt-flush-queue buf)
+              (herdrel-vt--flush-queue buf)
               (should (equal sc-events '((100 30 t))))
               (should (equal (ghostel-terminal-size) '(100 . 30)))
               (should (= herdrel-vt--rx-bytes 0))
@@ -311,7 +311,7 @@
                        (concat (herdrel-transport-encode-u16-le 95)
                                (herdrel-transport-encode-u16-le 28)))
                       (herdrel-transport-encode-frame 9 herdrel-frame-data "\e[cOBS-OK")))
-          (herdrel-vt-flush-queue buf)
+          (herdrel-vt--flush-queue buf)
           (with-current-buffer buf
             (should (equal (ghostel-terminal-size) '(95 . 28)))
             ;; Attempt typing, resize, focus, facts -> all must be silently blocked!
@@ -480,7 +480,7 @@
             (progn
               ;; 1. App attaches actively at 100x30 -> leads.
               (setq buf-app (herdrel-vt-attach conn-app "t1" :cols 100 :rows 30))
-              (herdrel-vt-flush-queue buf-app)
+              (herdrel-vt--flush-queue buf-app)
               (with-current-buffer buf-app
                 (should herdrel-vt--size-control-p)
                 (should herdrel-vt--leads-p)
@@ -488,8 +488,8 @@
 
               ;; 2. Emacs attaches passively (`:resumed t`) at 80x24 -> follows 100x30, does NOT steal!
               (setq buf-emacs (herdrel-vt-attach conn-emacs "t1" :cols 80 :rows 24 :resumed t))
-              (herdrel-vt-flush-queue buf-emacs)
-              (herdrel-vt-flush-queue buf-app)
+              (herdrel-vt--flush-queue buf-emacs)
+              (herdrel-vt--flush-queue buf-app)
               (with-current-buffer buf-emacs
                 (should herdrel-vt--size-control-p)
                 (should-not herdrel-vt--leads-p)
@@ -510,15 +510,15 @@
               (let ((tr-e (herdrel-rpc--transport conn-emacs)))
                 (herdrel-transport-feed-bytes
                  tr-e (herdrel-transport-encode-frame 20 herdrel-frame-data "\e[?2048h\e[c"))
-                (herdrel-vt-flush-queue buf-emacs)
+                (herdrel-vt--flush-queue buf-emacs)
                 (should (= (length v2-auto-replies) 1))
                 (should (string-prefix-p "\e[?" (car v2-auto-replies)))
                 (should-not (cl-some (lambda (r) (string-prefix-p "\e[48;" r)) v2-auto-replies)))
 
               ;; 5. Emacs explicitly claims control -> RESIZE sent, Core hands leadership to Emacs!
               (herdrel-transport-send-resize (herdrel-rpc--transport conn-emacs) 20 90 28)
-              (herdrel-vt-flush-queue buf-emacs)
-              (herdrel-vt-flush-queue buf-app)
+              (herdrel-vt--flush-queue buf-emacs)
+              (herdrel-vt--flush-queue buf-app)
               (with-current-buffer buf-emacs
                 (should herdrel-vt--leads-p)
                 (should (equal (ghostel-terminal-size) '(90 . 28))))
@@ -530,7 +530,7 @@
               (herdrel-transport-feed-bytes
                (herdrel-rpc--transport conn-emacs)
                (herdrel-transport-encode-frame 20 herdrel-frame-close "{\"reason\":\"size_control_lost\"}"))
-              (herdrel-vt-flush-queue buf-emacs)
+              (herdrel-vt--flush-queue buf-emacs)
               (should (equal (plist-get (car v2-close-reasons) :reason) "size_control_lost")))
           (when (buffer-live-p buf-emacs) (kill-buffer buf-emacs))
           (when (buffer-live-p buf-app) (kill-buffer buf-app))

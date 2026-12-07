@@ -64,9 +64,9 @@
   "Verify `completing-read' table exposes category, group-function, and affixation."
   (let* ((herdrel--doc '(:groups [(:name "backend" :terminals ["t1"])]))
          (r1 '(:address "t1" :state "live" :name "api" :cwd "/tmp"
-               :status (:state "working") :labels (:herdr.pinned "1")))
+                        :status (:state "working") :labels (:herdr.pinned "1")))
          (r2 '(:address "box/t2" :state "live" :title "remote" :cwd "/srv"
-               :status (:state "blocked") :labels nil))
+                        :status (:state "blocked") :labels nil))
          (tbl (herdrel-ui--completion-table (list (cons r1 0) (cons r2 0))))
          (meta (funcall tbl "" nil 'metadata))
          (group-fn (cdr (assq 'group-function (cdr meta))))
@@ -190,7 +190,7 @@
                    4.0))
 
           ;; 6. Verify Core `file.read` & `herdrel-diff` (`machine.exec` + `diff-mode`).
-          (let ((fres (herdrel-read-file-via-core "hello.txt" nil repo-dir)))
+          (let ((fres (herdrel-read-file-via-core "hello.txt" :cwd repo-dir)))
             (should (string-match-p "line2-modified" (plist-get fres :text))))
           (herdrel-diff addr)
           (let ((diff-buf (get-buffer (format "*herdrel-diff: %s*" addr))))

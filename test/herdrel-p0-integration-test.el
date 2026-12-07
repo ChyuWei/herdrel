@@ -18,7 +18,7 @@
 (defmacro herdrel-test-with-isolated-core (conn-var &rest body)
   "Start an isolated `hc connect' Core session, bind CONN-VAR, run BODY, clean up.
 Honors `HERDREL_TEST_HC' env var when testing against a specific Core binary."
-  (declare (indent 1))
+  (declare (indent 1) (debug (symbolp body)))
   (let ((tmp (gensym "tmp-"))
         (hc (gensym "hc-")))
     `(let* ((,tmp (format "/tmp/hp0i-%d-%d" (emacs-pid) (random 10000)))

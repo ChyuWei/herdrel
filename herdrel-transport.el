@@ -27,16 +27,16 @@
                  (file :tag "Executable path"))
   :group 'herdrel)
 
-;;; Frame kinds (herdr-core/schema/README.md)
+;;; Frame kinds (Herdr Core framed protocol)
 
 (defconst herdrel-frame-data 0 "Channel 0 JSON-RPC message, or stream bytes.")
-(defconst herdrel-frame-credit 1 "u32 LE bytes consumed by receiver.")
+(defconst herdrel-frame-credit 1 "Little-endian u32 bytes consumed by receiver.")
 (defconst herdrel-frame-close 2 "Channel ended; from Core, JSON reason.")
-(defconst herdrel-frame-resize 3 "u16 LE cols, u16 LE rows.")
-(defconst herdrel-frame-focus 4 "1 byte: 1 gained focus, 0 lost focus.")
+(defconst herdrel-frame-resize 3 "Little-endian u16 cols and u16 rows.")
+(defconst herdrel-frame-focus 4 "Single byte: 1 gained focus, 0 lost focus.")
 (defconst herdrel-frame-facts 5 "JSON Display facts (optionally with size).")
 (defconst herdrel-frame-automatic-input 6 "Terminal-generated reply bytes.")
-(defconst herdrel-frame-size-control 7 "u16 LE cols, u16 LE rows, u8 flags.")
+(defconst herdrel-frame-size-control 7 "Little-endian u16 cols, u16 rows, u8 flags.")
 
 (defconst herdrel-frame-header-size 9
   "Byte length of a framed header: channel(4) + kind(1) + len(4).")
@@ -61,14 +61,14 @@
 (defun herdrel-transport-decode-u32-le (bytes offset)
   "Decode a 4-byte little-endian unsigned integer from BYTES at OFFSET."
   (logior (aref bytes offset)
-          (ash (aref bytes (+ offset 1)) 8)
+          (ash (aref bytes (1+ offset)) 8)
           (ash (aref bytes (+ offset 2)) 16)
           (ash (aref bytes (+ offset 3)) 24)))
 
 (defun herdrel-transport-decode-u16-le (bytes offset)
   "Decode a 2-byte little-endian unsigned integer from BYTES at OFFSET."
   (logior (aref bytes offset)
-          (ash (aref bytes (+ offset 1)) 8)))
+          (ash (aref bytes (1+ offset)) 8)))
 
 (defun herdrel-transport-encode-frame (channel kind payload)
   "Encode CHANNEL, KIND, and unibyte PAYLOAD into a single Core frame."
@@ -77,7 +77,7 @@
                 payload))
          (len (string-bytes raw)))
     (when (> len herdrel-frame-max-payload)
-      (error "herdrel: frame payload %d exceeds 16 MiB limit" len))
+      (error "Herdrel: frame payload %d exceeds 16 MiB limit" len))
     (concat (herdrel-transport-encode-u32-le channel)
             (unibyte-string kind)
             (herdrel-transport-encode-u32-le len)
@@ -106,7 +106,7 @@
       (executable-find "hc")
       (let ((local-bin (expand-file-name "~/.local/bin/hc")))
         (and (file-executable-p local-bin) local-bin))
-      (error "herdrel: cannot locate `hc' binary; customize `herdrel-hc-executable'")))
+      (error "Herdrel: cannot locate `hc' binary; customize `herdrel-hc-executable'")))
 
 ;;; Transport state object
 
@@ -141,7 +141,7 @@
 (defun herdrel-transport-send-raw (transport bytes)
   "Send raw unibyte BYTES over TRANSPORT."
   (unless (herdrel-transport-live-p transport)
-    (error "herdrel: transport is closed"))
+    (error "Herdrel: transport is closed"))
   (let ((raw (if (multibyte-string-p bytes)
                  (encode-coding-string bytes 'utf-8)
                bytes)))
@@ -150,37 +150,37 @@
       (process-send-string (herdrel-transport-process transport) raw))))
 
 (defun herdrel-transport-send-plain-line (transport json-utf8)
-  "Send a single newline-delimited JSON-RPC message in plain mode."
+  "Send JSON-UTF8 as a newline-delimited JSON-RPC message over TRANSPORT."
   (let ((raw (if (multibyte-string-p json-utf8)
                  (encode-coding-string json-utf8 'utf-8)
                json-utf8)))
     (herdrel-transport-send-raw transport (concat raw "\n"))))
 
 (defun herdrel-transport-send-frame (transport channel kind payload)
-  "Send a single framed message on CHANNEL with KIND and PAYLOAD."
+  "Send a single framed message over TRANSPORT on CHANNEL with KIND and PAYLOAD."
   (herdrel-transport-send-raw
    transport
    (herdrel-transport-encode-frame channel kind payload)))
 
 (defun herdrel-transport-send-data (transport channel bytes)
-  "Send DATA (kind 0) BYTES on CHANNEL."
+  "Send DATA (kind 0) BYTES over TRANSPORT on CHANNEL."
   (when (> (string-bytes bytes) 0)
     (herdrel-transport-send-frame transport channel herdrel-frame-data bytes)))
 
 (defun herdrel-transport-send-automatic-input (transport channel bytes)
-  "Send AUTOMATIC_INPUT (kind 6) BYTES on CHANNEL."
+  "Send AUTOMATIC_INPUT (kind 6) BYTES over TRANSPORT on CHANNEL."
   (when (> (string-bytes bytes) 0)
     (herdrel-transport-send-frame transport channel herdrel-frame-automatic-input bytes)))
 
 (defun herdrel-transport-send-credit (transport channel nbytes)
-  "Send CREDIT (kind 1) returning NBYTES consumed on CHANNEL."
+  "Send CREDIT (kind 1) over TRANSPORT returning NBYTES consumed on CHANNEL."
   (when (> nbytes 0)
     (herdrel-transport-send-frame
      transport channel herdrel-frame-credit
      (herdrel-transport-encode-u32-le nbytes))))
 
 (defun herdrel-transport-send-resize (transport channel cols rows)
-  "Send RESIZE (kind 3) with COLS and ROWS on CHANNEL."
+  "Send RESIZE (kind 3) over TRANSPORT with COLS and ROWS on CHANNEL."
   (when (and (> cols 0) (> rows 0))
     (herdrel-transport-send-frame
      transport channel herdrel-frame-resize
@@ -188,20 +188,20 @@
              (herdrel-transport-encode-u16-le rows)))))
 
 (defun herdrel-transport-send-focus (transport channel focused)
-  "Send FOCUS (kind 4) on CHANNEL (FOCUSED non-nil -> 1, nil -> 0)."
+  "Send FOCUS (kind 4) over TRANSPORT on CHANNEL (FOCUSED non-nil -> 1, nil -> 0)."
   (herdrel-transport-send-frame
    transport channel herdrel-frame-focus
    (unibyte-string (if focused 1 0))))
 
 (defun herdrel-transport-send-facts (transport channel display-plist)
-  "Send FACTS (kind 5) with JSON-encoded DISPLAY-PLIST on CHANNEL."
+  "Send FACTS (kind 5) over TRANSPORT with JSON-encoded DISPLAY-PLIST on CHANNEL."
   (let ((json (encode-coding-string
                (json-serialize display-plist :null-object nil :false-object :json-false)
                'utf-8)))
     (herdrel-transport-send-frame transport channel herdrel-frame-facts json)))
 
 (defun herdrel-transport-send-close (transport channel)
-  "Detach from CHANNEL by sending an empty CLOSE (kind 2) frame.
+  "Detach from CHANNEL on TRANSPORT by sending an empty CLOSE (kind 2) frame.
 Installs a discard placeholder until Core acknowledges with CLOSE so
 in-flight frames on the wire never accumulate in the `early' table."
   (remhash channel (herdrel-transport-early transport))
@@ -238,7 +238,7 @@ the corresponding event is delivered cleanly."
       (funcall handler :lost nil)))))
 
 (defun herdrel-transport-unregister-channel (transport channel)
-  "Remove handler and any buffered early frames for CHANNEL without sending CLOSE."
+  "Remove handler and early frames for CHANNEL on TRANSPORT without CLOSE."
   (remhash channel (herdrel-transport-channels transport))
   (remhash channel (herdrel-transport-early transport)))
 
@@ -256,7 +256,7 @@ are parsed immediately as binary frames."
       (herdrel-transport-feed-bytes transport (unibyte-string)))))
 
 (defun herdrel-transport--dispatch-stream (transport channel kind payload)
-  "Deliver stream frame (CHANNEL KIND PAYLOAD) to its handler or `early' buffer."
+  "Deliver stream frame (CHANNEL KIND PAYLOAD) on TRANSPORT to handler or `early'."
   (if-let* ((handler (gethash channel (herdrel-transport-channels transport))))
       (progn
         (when (eql kind herdrel-frame-close)
@@ -299,7 +299,7 @@ are parsed immediately as binary frames."
                      (need (+ herdrel-frame-header-size plen)))
                 (when (> plen herdrel-frame-max-payload)
                   (herdrel-transport-close transport (format "frame too large: %d" plen))
-                  (error "herdrel: received frame payload %d > 16 MiB" plen))
+                  (error "Herdrel: received frame payload %d > 16 MiB" plen))
                 (when (>= avail need)
                   (let ((payload (substring buf herdrel-frame-header-size need)))
                     (setf (herdrel-transport-rx-buffer transport)
@@ -338,7 +338,7 @@ are parsed immediately as binary frames."
 ;;; Lifecycle: start & disconnect
 
 (defun herdrel-transport--handle-disconnect (transport event)
-  "Mark TRANSPORT closed and notify all listeners once."
+  "Mark TRANSPORT closed with EVENT and notify all listeners once."
   (unless (herdrel-transport-closed transport)
     (setf (herdrel-transport-closed transport) t)
     ;; Notify all active stream handlers that the core connection was lost.
@@ -369,6 +369,7 @@ are parsed immediately as binary frames."
 (cl-defun herdrel-transport-start (&key command on-channel0 on-disconnect send-fn name)
   "Start a new `herdrel-transport' connected to `hc connect'.
 COMMAND overrides the default `(list (herdrel-transport-find-hc) \"connect\")'.
+NAME overrides the subprocess name (default \"herdrel-core\").
 ON-CHANNEL0 receives unibyte JSON payloads from plain mode or channel 0.
 ON-DISCONNECT is called with (TRANSPORT EVENT) on process exit.
 When SEND-FN is non-nil, no subprocess is spawned (used for unit tests)."
@@ -399,7 +400,7 @@ When SEND-FN is non-nil, no subprocess is spawned (used for unit tests)."
     transport))
 
 (defun herdrel-transport-close (transport &optional reason)
-  "Shut down TRANSPORT and delete its underlying `hc connect' process."
+  "Shut down TRANSPORT with optional REASON and delete its subprocess."
   (when (herdrel-transport-p transport)
     (let ((proc (herdrel-transport-process transport))
           (stderr-buf (herdrel-transport-stderr-buffer transport)))

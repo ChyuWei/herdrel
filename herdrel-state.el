@@ -7,7 +7,7 @@
 ;; Maintains the authoritative in-memory snapshot of Herdr Core terminals
 ;; driven by `events.subscribe' over its independent framed non-zero channel.
 ;;
-;; Per herdr-core/schema/README.md:
+;; Per the Herdr Core framed protocol:
 ;; - In framed mode, `events.subscribe' returns an initial snapshot (`seq',
 ;;   `terminals') and a dedicated non-zero `channel'.
 ;; - DATA frames on that channel carry newline-delimited JSON-RPC notification
@@ -92,7 +92,7 @@ Listeners should refetch watched documents after this fires.")
               (error (message "herdrel-state: hook %S (%S) error: %S"
                               hook fn err))))))))))
 
-(defun herdrel-state-flush-hooks (state)
+(defun herdrel-state--flush-hooks (state)
   "Synchronously dispatch all queued hooks on STATE in FIFO order."
   (when-let* ((timer (herdrel-state-hook-timer state)))
     (cancel-timer timer)
@@ -115,7 +115,7 @@ Listeners should refetch watched documents after this fires.")
         (setf (herdrel-state-hook-tail state) cell)
         (unless (herdrel-state-hook-timer state)
           (setf (herdrel-state-hook-timer state)
-                (run-at-time 0 nil #'herdrel-state-flush-hooks state))))
+                (run-at-time 0 nil #'herdrel-state--flush-hooks state))))
     (herdrel-state--run-hook-safely hook args)))
 
 ;;; Helpers for plist records & labels
@@ -150,7 +150,7 @@ When LIVE-ONLY is non-nil, include only terminals with state \"live\"."
     (cons seen resynced)))
 
 (defun herdrel-state--note-seen (state address labels)
-  "Record highest numeric `herdr.seen' label seen for ADDRESS."
+  "Record highest numeric `herdr.seen' label from LABELS for ADDRESS in STATE."
   (when (and (stringp address) labels)
     (let ((val (plist-get labels :herdr.seen)))
       (when (and (stringp val) (string-match-p "\\`[0-9]+\\'" val))
@@ -397,13 +397,14 @@ Returns a plist (:terminals BOOL :docs BOOL :missed BOOL :lines COUNT)."
 
 (defun herdrel-state-subscribe (state conn &optional params)
   "Subscribe STATE to `events.subscribe' over CONN (framed mode).
+Optional PARAMS is a plist of filter options passed to `events.subscribe'.
 Applies initial snapshot, claims the returned non-zero channel (replaying
 any early frames), and grants initial CREDIT.  Returns the channel number."
   (let* ((result (herdrel-rpc-request conn 'events.subscribe params))
          (channel (plist-get result :channel))
          (transport (herdrel-rpc--transport conn)))
     (unless (integerp channel)
-      (error "herdrel-state: events.subscribe returned no channel: %S" result))
+      (error "Herdrel-state: events.subscribe returned no channel: %S" result))
     (setf (herdrel-state-pending state) (unibyte-string)
           (herdrel-state-uncredited-bytes state) 0
           (herdrel-state-channel state) channel
@@ -441,17 +442,19 @@ any early frames), and grants initial CREDIT.  Returns the channel number."
 ;;; Document CAS helpers (`doc.get` / `doc.set`)
 
 (defun herdrel-state-doc-get (conn name &optional on)
-  "Read Core document NAME (optionally ON a remote machine).
+  "Read Core document NAME over CONN (optionally ON a remote machine).
 Returns plist (:value VALUE :version VERSION)."
   (let ((params (list :name name)))
     (when on (setq params (plist-put params :on on)))
     (herdrel-rpc-request conn 'doc.get params)))
 
-(defun herdrel-state-doc-cas-update (conn name transform-fn &optional on max-retries)
-  "Atomically update Core document NAME via optimistic CAS retry loop.
+(cl-defun herdrel-state-doc-cas-update (conn name transform-fn
+                                             &key on (max-retries 5))
+  "Atomically update Core document NAME over CONN via optimistic CAS retry loop.
 TRANSFORM-FN is called with the current `:value' (nil if unwritten) and
-returns the new value to store.  Retries up to MAX-RETRIES (default 5)
-on Core `conflict' errors.  Returns plist (:value NEW-VALUE :version VERSION)."
+returns the new value to store.  Keyword ON optionally targets a remote
+machine; MAX-RETRIES (default 5) limits retries on Core `conflict' errors.
+Returns plist (:value NEW-VALUE :version VERSION)."
   (let ((retries (or max-retries 5))
         (attempt 0)
         done-result)

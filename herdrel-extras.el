@@ -24,65 +24,10 @@
 (require 'goto-addr)
 (require 'ffap)
 (require 'notifications)
-(require 'herdrel-rpc)
-(require 'herdrel-state)
-(require 'herdrel-vt)
+(require 'herdrel-session)
+(require 'herdrel-ui)
 
-;; Forward declarations from `herdrel.el' and `herdrel-ui.el'.
-(defvar herdrel--conn)
-(defvar herdrel--state)
-(defvar herdrel--buffers)
-(defvar herdrel-ui-refresh-hook)
-(defvar herdrel-status-change-hook)
-(defvar herdrel-turn-finished-hook)
-(defvar herdrel-list-mode-map)
-(defvar herdrel-machines-mode-map)
-
-(declare-function herdrel-connected-p "herdrel" ())
-(declare-function herdrel-ensure-connected "herdrel" ())
-(declare-function herdrel--current-buffer-address "herdrel" ())
-(declare-function herdrel-address-machine "herdrel" (address))
-(declare-function herdrel-terminal-status-word "herdrel" (record))
-(declare-function herdrel-terminal-attention-rank "herdrel" (record))
-(declare-function herdrel-terminal-cwd "herdrel" (record))
-(declare-function herdrel-terminal-group "herdrel" (record))
-(declare-function herdrel-open-terminal "herdrel" (address &rest args))
-(declare-function herdrel-create-terminal "herdrel" (&rest args))
-(declare-function herdrel-send-text "herdrel" (address text &optional force))
-(declare-function herdrel-read-file-via-core "herdrel" (path &optional machine cwd offset limit))
-(declare-function herdrel--buffer-visible-in-focused-frame-p "herdrel" (buffer))
-(declare-function herdrel-read-terminal "herdrel-ui" (&optional prompt live-only))
-(declare-function herdrel-ui--current-or-prompt-address "herdrel-ui" (&optional prompt live-only))
-(declare-function herdrel-ui--completion-table "herdrel-ui" (records))
-(declare-function herdrel-ui-ordered-terminals "herdrel-ui" (&optional live-only group-filter status-filter))
-(declare-function herdrel-list "herdrel-ui" ())
-(declare-function herdrel-list-open "herdrel-ui" ())
-(declare-function herdrel-list-observe "herdrel-ui" ())
-(declare-function herdrel-list-menu "herdrel-ui" ())
-(declare-function herdrel-list-refresh "herdrel-ui" ())
-(declare-function herdrel-list-toggle-finished "herdrel-ui" ())
-(declare-function herdrel-list-filter-group "herdrel-ui" (group))
-(declare-function herdrel-list-filter-status "herdrel-ui" (status))
-(declare-function herdrel-machines-menu "herdrel-ui" ())
-(declare-function herdrel-machines-refresh "herdrel-ui" ())
-(declare-function herdrel-machines-run-on "herdrel-ui" ())
-(declare-function herdrel-machine-add "herdrel-ui" (target &optional name via))
-(declare-function herdrel-machine-connect "herdrel-ui" (machine))
-(declare-function herdrel-machine-rename "herdrel-ui" (machine new-name))
-(declare-function herdrel-machine-rm "herdrel-ui" (machine))
-(declare-function herdrel-next-attention "herdrel-ui" ())
-(declare-function herdrel-run "herdrel-ui" (&optional machine))
-(declare-function herdrel-run-template "herdrel-ui" ())
-(declare-function herdrel-toggle-pin "herdrel-ui" (address))
-(declare-function herdrel-mark-unread-command "herdrel-ui" (address))
-(declare-function herdrel-rename "herdrel-ui" (address new-name))
-(declare-function herdrel-set-group "herdrel-ui" (address group))
-(declare-function herdrel-send "herdrel-ui" (address text))
-(declare-function herdrel-diff "herdrel-ui" (address))
-(declare-function herdrel-find-file "herdrel-ui" (address))
-(declare-function herdrel-interrupt "herdrel-ui" (address))
-(declare-function herdrel-kill "herdrel-ui" (address))
-(declare-function herdrel-rm "herdrel-ui" (address))
+(declare-function ghostel-desktop-restore-buffer "ghostel" (file-name buffer-name misc-data))
 
 ;;; Customization
 
@@ -158,7 +103,7 @@ When INSTRUCTION is non-empty, prepend it above the code block."
                      (format "`%s:L%d`" label start-line)
                    (format "`%s:L%d-L%d`" label start-line end-line)))
          (block (format "%s\n```%s\n%s\n```" header lang code)))
-    (if (and (stringp instruction) (> (length (string-trim instruction)) 0))
+    (if (and (stringp instruction) (not (string-empty-p (string-trim instruction))))
         (concat (string-trim instruction) "\n\n" block)
       block)))
 
@@ -191,6 +136,7 @@ With prefix arg, also prompt for an accompanying INSTRUCTION."
     map)
   "Keymap for `herdrel-compose-mode'.")
 
+;;;###autoload
 (define-derived-mode herdrel-compose-mode text-mode "Herdr-Compose"
   "Major mode for drafting multi-line prompts to send to a Herdr Agent.
 \\{herdrel-compose-mode-map}"
@@ -255,7 +201,7 @@ If a region is active, pre-populates the buffer with the formatted region."
 ;;; =====================================================================
 
 (defun herdrel-project-root (&optional dir)
-  "Return expanded root directory of the current `project.el' project, or nil."
+  "Return expanded root directory of the `project.el' project at DIR, or nil."
   (when-let* ((proj (ignore-errors (project-current nil dir))))
     (file-name-as-directory (expand-file-name (project-root proj)))))
 
@@ -274,7 +220,8 @@ If a region is active, pre-populates the buffer with the formatted region."
         (string-prefix-p dt pt))))
 
 (defun herdrel-project-terminals (&optional root live-only)
-  "Return ordered terminal `(RECORD . DEPTH)' pairs inside project ROOT."
+  "Return ordered terminal `(RECORD . DEPTH)' pairs inside project ROOT.
+When LIVE-ONLY is non-nil, include only live terminals."
   (let ((target (and root (file-name-as-directory (expand-file-name root)))))
     (if (null target)
         nil
@@ -334,6 +281,7 @@ If a region is active, pre-populates the buffer with the formatted region."
 ;;; P2.3: `bookmark.el' & `desktop.el' Session Persistence
 ;;; =====================================================================
 
+;;;###autoload
 (defun herdrel-bookmark-make-record ()
   "Create a `bookmark.el' record for the current `herdrel' terminal buffer."
   (let* ((addr (or herdrel-vt--address
@@ -356,26 +304,31 @@ If a region is active, pre-populates the buffer with the formatted region."
     (herdrel-ensure-connected)
     (herdrel-open-terminal addr :observe obs :resumed (not obs))))
 
+;;;###autoload
 (defun herdrel-desktop-save-buffer (_desktop-dirname)
-  "Return auxiliary desktop-save data for the current `herdrel' VT buffer."
+  "Return auxiliary `desktop.el' save data for the current `herdrel' VT buffer."
   (when herdrel-vt--address
     (list :address herdrel-vt--address
           :observe (and herdrel-vt--observe-p t))))
 
 ;;;###autoload
-(defun herdrel-desktop-restore-buffer (_file-name _buffer-name misc-data)
-  "Restore a saved `herdrel' terminal buffer from `desktop.el' MISC-DATA."
-  (when-let* ((addr (and (listp misc-data) (plist-get misc-data :address))))
-    (condition-case err
-        (progn
-          (herdrel-ensure-connected)
-          (herdrel-open-terminal addr
-                                 :observe (plist-get misc-data :observe)
-                                 :resumed (not (plist-get misc-data :observe))))
-      (error
-       (message "herdrel: could not restore terminal %s (%s)"
-                addr (error-message-string err))
-       nil))))
+(defun herdrel-desktop-restore-buffer (file-name buffer-name misc-data)
+  "Restore a saved `herdrel' terminal buffer from `desktop.el' MISC-DATA.
+Delegates FILE-NAME, BUFFER-NAME, and MISC-DATA to
+`ghostel-desktop-restore-buffer' when MISC-DATA is not a `herdrel' record."
+  (if-let* ((addr (and (listp misc-data) (plist-get misc-data :address))))
+      (condition-case err
+          (progn
+            (herdrel-ensure-connected)
+            (herdrel-open-terminal addr
+                                   :observe (plist-get misc-data :observe)
+                                   :resumed (not (plist-get misc-data :observe))))
+        (error
+         (message "herdrel: could not restore terminal %s (%s)"
+                  addr (error-message-string err))
+         nil))
+    (when (fboundp 'ghostel-desktop-restore-buffer)
+      (ghostel-desktop-restore-buffer file-name buffer-name misc-data))))
 
 (add-to-list 'desktop-buffer-mode-handlers
              '(ghostel-mode . herdrel-desktop-restore-buffer))
@@ -419,11 +372,11 @@ If a region is active, pre-populates the buffer with the formatted region."
            (w (plist-get counts :working))
            (parts nil))
       (when (> u 0)
-        (push (propertize (format "%d!" u) 'face 'herdrel-status-blocked-face) parts))
+        (push (propertize (format "%d!" u) 'face 'herdrel-status-blocked) parts))
       (when (> d 0)
-        (push (propertize (format "%d✓" d) 'face 'herdrel-status-done-face) parts))
+        (push (propertize (format "%d✓" d) 'face 'herdrel-status-done) parts))
       (when (> w 0)
-        (push (propertize (format "%d…" w) 'face 'herdrel-status-working-face) parts))
+        (push (propertize (format "%d…" w) 'face 'herdrel-status-working) parts))
       (setq parts (nreverse parts))
       (cond
        (parts
@@ -461,7 +414,8 @@ If a region is active, pre-populates the buffer with the formatted region."
     (force-mode-line-update t)))
 
 (defun herdrel--notify-if-background (address title body &optional urgency)
-  "Send a desktop notification when ADDRESS is not actively viewed."
+  "Send a desktop notification with TITLE, BODY, and URGENCY for ADDRESS.
+Does nothing when ADDRESS is already visible in a focused frame."
   (let ((buf (gethash address herdrel--buffers)))
     (unless (and buf (herdrel--buffer-visible-in-focused-frame-p buf))
       (ignore-errors
@@ -471,7 +425,8 @@ If a region is active, pre-populates the buffer with the formatted region."
          :urgency (or urgency 'normal))))))
 
 (defun herdrel--notify-on-status (address _old new record)
-  "Notify user when background terminal ADDRESS becomes `blocked' or `error'."
+  "Notify user when background terminal ADDRESS transitions to status NEW.
+RECORD provides display metadata for the notification title."
   (when (member new '("blocked" "error"))
     (herdrel--notify-if-background
      address
@@ -480,7 +435,8 @@ If a region is active, pre-populates the buffer with the formatted region."
      'critical)))
 
 (defun herdrel--notify-on-turn (address turn record)
-  "Notify user when background terminal ADDRESS completes a turn."
+  "Notify user when background terminal ADDRESS completes TURN.
+RECORD provides display metadata for the notification title."
   (when (and (integerp turn) (> turn 0))
     (herdrel--notify-if-background
      address
@@ -532,7 +488,7 @@ Uses chunked `terminal.put_begin/chunk/finish' for local terminals when
                   (encode-coding-string raw-bytes 'utf-8)
                 raw-bytes))
          (total (string-bytes raw))
-         (remote-p (not (null (herdrel-address-machine address))))
+         (remote-p (and (herdrel-address-machine address) t))
          (use-chunks (and (not remote-p)
                           (herdrel-rpc-feature-p herdrel--conn "put_chunks")
                           (> total 0))))
@@ -608,6 +564,7 @@ remote path into the terminal."
              (or (plist-get res :bytes) 0))
     res))
 
+;;;###autoload
 (defun herdrel--handle-dropped-files (files)
   "Handler for `ghostel-send-files-function' uploading dropped/pasted FILES."
   (when (and (boundp 'herdrel-vt--address) herdrel-vt--address)
@@ -658,12 +615,12 @@ terminals reads via Core `file.read'."
           (when (string-match "\\`\\([^:\n]+\\):\\([0-9]+\\)\\(?::[0-9]+\\)?\\'" raw)
             (setq file (match-string 1 raw)
                   line-num (string-to-number (match-string 2 raw))))
-          (when (and (not file) (> (length raw) 0))
+          (when (and (not file) (not (string-empty-p raw)))
             (setq file raw)
             (when (and (< col (length line-str))
                        (string-match (concat (regexp-quote raw) ":\\([0-9]+\\)") line-str))
               (setq line-num (string-to-number (match-string 1 line-str))))))
-        (unless (and file (> (length file) 0))
+        (unless (and file (not (string-empty-p file)))
           (user-error "No URL or file reference at point"))
         (let* ((addr (and (boundp 'herdrel-vt--address) herdrel-vt--address))
                (mach (and addr (herdrel-address-machine addr)))
@@ -681,7 +638,7 @@ terminals reads via Core `file.read'."
                 (goto-char (point-min))
                 (forward-line (1- line-num)))))
            (t
-            (let* ((res (herdrel-read-file-via-core file mach cwd))
+            (let* ((res (herdrel-read-file-via-core file :machine mach :cwd cwd))
                    (text (or (plist-get res :text) ""))
                    (buf (get-buffer-create (format "*herdrel-file: %s:%s*" mach file))))
               (with-current-buffer buf
@@ -708,37 +665,37 @@ terminals reads via Core `file.read'."
   (when herdrel-evil-setup
     (evil-set-initial-state 'herdrel-compose-mode 'insert)
     (evil-define-key* '(normal motion) herdrel-list-mode-map
-      (kbd "RET") #'herdrel-list-open
-      (kbd "o")   #'herdrel-list-observe
-      (kbd "a")   #'herdrel-run
-      (kbd "t")   #'herdrel-run-template
-      (kbd "p")   #'herdrel-toggle-pin
-      (kbd "u")   #'herdrel-mark-unread-command
-      (kbd "r")   #'herdrel-rename
-      (kbd "m")   #'herdrel-set-group
-      (kbd "S")   #'herdrel-send
-      (kbd "d")   #'herdrel-diff
-      (kbd "F")   #'herdrel-find-file
-      (kbd "I")   #'herdrel-interrupt
-      (kbd "D")   #'herdrel-kill
-      (kbd "x")   #'herdrel-rm
-      (kbd "f")   #'herdrel-list-toggle-finished
-      (kbd "G")   #'herdrel-list-filter-group
-      (kbd "s")   #'herdrel-list-filter-status
-      (kbd "gr")  #'herdrel-list-refresh
-      (kbd "g?")  #'herdrel-list-menu
-      (kbd "H")   #'herdrel-list-menu
-      (kbd "q")   #'quit-window)
+                      (kbd "RET") #'herdrel-list-open
+                      (kbd "o")   #'herdrel-list-observe
+                      (kbd "a")   #'herdrel-run
+                      (kbd "t")   #'herdrel-run-template
+                      (kbd "p")   #'herdrel-toggle-pin
+                      (kbd "u")   #'herdrel-mark-unread-command
+                      (kbd "r")   #'herdrel-rename
+                      (kbd "m")   #'herdrel-set-group
+                      (kbd "S")   #'herdrel-send
+                      (kbd "d")   #'herdrel-diff
+                      (kbd "F")   #'herdrel-find-file
+                      (kbd "I")   #'herdrel-interrupt
+                      (kbd "D")   #'herdrel-kill
+                      (kbd "x")   #'herdrel-rm
+                      (kbd "f")   #'herdrel-list-toggle-finished
+                      (kbd "G")   #'herdrel-list-filter-group
+                      (kbd "s")   #'herdrel-list-filter-status
+                      (kbd "gr")  #'herdrel-list-refresh
+                      (kbd "g?")  #'herdrel-list-menu
+                      (kbd "H")   #'herdrel-list-menu
+                      (kbd "q")   #'quit-window)
     (evil-define-key* '(normal motion) herdrel-machines-mode-map
-      (kbd "a")   #'herdrel-machine-add
-      (kbd "c")   #'herdrel-machine-connect
-      (kbd "r")   #'herdrel-machine-rename
-      (kbd "D")   #'herdrel-machine-rm
-      (kbd "N")   #'herdrel-machines-run-on
-      (kbd "gr")  #'herdrel-machines-refresh
-      (kbd "g?")  #'herdrel-machines-menu
-      (kbd "H")   #'herdrel-machines-menu
-      (kbd "q")   #'quit-window)))
+                      (kbd "a")   #'herdrel-machine-add
+                      (kbd "c")   #'herdrel-machine-connect
+                      (kbd "r")   #'herdrel-machine-rename
+                      (kbd "D")   #'herdrel-machine-rm
+                      (kbd "N")   #'herdrel-machines-run-on
+                      (kbd "gr")  #'herdrel-machines-refresh
+                      (kbd "g?")  #'herdrel-machines-menu
+                      (kbd "H")   #'herdrel-machines-menu
+                      (kbd "q")   #'quit-window)))
 
 (with-eval-after-load 'evil
   (herdrel--setup-evil))

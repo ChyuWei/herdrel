@@ -23,6 +23,7 @@
 
 (require 'cl-lib)
 (require 'color)
+(require 'subr-x)
 (require 'ghostel)
 (require 'herdrel-transport)
 (require 'herdrel-rpc)
@@ -106,7 +107,7 @@
 ;;; Color & FACTS helpers
 
 (defun herdrel-vt--color-to-hex (color &optional frame)
-  "Convert Emacs COLOR name to \"#rrggbb\", or nil if unresolvable."
+  "Convert Emacs COLOR name on optional FRAME to \"#rrggbb\", or nil."
   (when (and (stringp color)
              (not (member color '("unspecified-fg" "unspecified-bg" "unspecified"))))
     (when-let* ((rgb (color-values color frame)))
@@ -138,7 +139,8 @@ integers, includes `:size' for passive grid preference reporting."
 
 (defun herdrel-vt-send-facts (&optional buffer cols rows force)
   "Send updated FACTS for BUFFER if changed (or FORCE is non-nil).
-Observers never send FACTS."
+Optional COLS and ROWS report passive size preference.  Observers never
+send FACTS."
   (with-current-buffer (or buffer (current-buffer))
     (when (and herdrel-vt--conn herdrel-vt--channel (not herdrel-vt--observe-p))
       (let* ((win (herdrel-vt-pick-leader-window (current-buffer)))
@@ -220,7 +222,7 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
                   (herdrel-vt--apply-local-size rows cols))))))))))
 
 (defun herdrel-vt-request-resize (buffer window cols rows &optional immediate)
-  "Schedule (or immediately send) a resize request for BUFFER from WINDOW."
+  "Schedule (or send if IMMEDIATE) a COLS x ROWS resize for BUFFER from WINDOW."
   (when (herdrel-vt-should-request-resize-p buffer window cols rows)
     (with-current-buffer buffer
       (setq herdrel-vt--pending-resize (cons cols rows))
@@ -233,6 +235,7 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
               (run-with-timer herdrel-vt-resize-debounce nil
                               #'herdrel-vt--flush-debounced-resize buffer))))))
 
+;;;###autoload
 (defun herdrel-vt-claim-size (&optional buffer)
   "Explicitly claim size control for BUFFER's current leader window."
   (interactive)
@@ -329,7 +332,7 @@ drop all replies."
     (setq herdrel-vt--rx-tail herdrel-vt--rx-queue)))
 
 (defun herdrel-vt--return-credit (nbytes &optional flush)
-  "Account NBYTES consumed by VT and send batched CREDIT when due."
+  "Account NBYTES consumed by VT and send batched CREDIT when due or on FLUSH."
   (when (> nbytes 0)
     (setq herdrel-vt--uncredited-bytes (+ herdrel-vt--uncredited-bytes nbytes)))
   (when (and herdrel-vt--conn herdrel-vt--channel
@@ -414,7 +417,7 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
           (setq herdrel-vt--drain-timer
                 (run-at-time 0 nil #'herdrel-vt--drain-step buffer)))))))
 
-(defun herdrel-vt-flush-queue (buffer)
+(defun herdrel-vt--flush-queue (buffer)
   "Synchronously drain all currently queued items in BUFFER (for tests/shutdown)."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
@@ -481,7 +484,7 @@ When REMOTE-MACHINE is nil, updates directly if CWD exists locally.
 When REMOTE-MACHINE is a machine name string mapped in
 `herdrel-machine-tramp-alist', updates to its TRAMP directory; otherwise
 leaves `default-directory' unchanged."
-  (when (and (buffer-live-p buffer) (stringp cwd) (> (length cwd) 0))
+  (when (and (buffer-live-p buffer) (stringp cwd) (not (string-empty-p cwd)))
     (cond
      ((null remote-machine)
       (let ((dir (file-name-as-directory cwd)))
@@ -499,7 +502,7 @@ leaves `default-directory' unchanged."
 ;;; Stream binding, Attach & Detach
 
 (defun herdrel-vt--stream-handler (buffer attach-id kind payload)
-  "Receive a raw framed message for BUFFER / ATTACH-ID from `herdrel-transport'."
+  "Receive a framed message (KIND PAYLOAD) for BUFFER / ATTACH-ID."
   (when (and (buffer-live-p buffer)
              (eql attach-id (buffer-local-value 'herdrel-vt--attach-id buffer)))
     (pcase kind
@@ -524,6 +527,7 @@ leaves `default-directory' unchanged."
       (:lost
        (herdrel-vt--enqueue buffer (list attach-id :lost payload))))))
 
+;;;###autoload
 (defun herdrel-vt-detach (&optional buffer)
   "Detach BUFFER from its Core attach stream without ending the Core program."
   (interactive)
@@ -555,7 +559,9 @@ leaves `default-directory' unchanged."
                                                &key observe resumed automatic-input
                                                size-control resize-notifications
                                                on-close on-lost)
-  "Bind BUFFER (already initialized with `ghostel-make-terminal') to CHANNEL."
+  "Bind BUFFER (initialized with `ghostel-make-terminal') to CONN ADDRESS CHANNEL.
+Keywords OBSERVE, RESUMED, AUTOMATIC-INPUT, SIZE-CONTROL, RESIZE-NOTIFICATIONS,
+ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
   (with-current-buffer buffer
     ;; Detach any previously bound stream before installing the new attach.
     (when herdrel-vt--channel
@@ -638,6 +644,9 @@ leaves `default-directory' unchanged."
                                   (history herdrel-vt-attach-history)
                                   on-close on-lost)
   "Attach to Core terminal ADDRESS over CONN and return its `ghostel' buffer.
+Optional BUFFER reuses an existing buffer; COLS and ROWS specify initial
+dimensions; HISTORY sets scrollback lines requested from Core.  ON-CLOSE
+and ON-LOST register callbacks for stream close and transport drop events.
 When OBSERVE is non-nil, attaches read-only and requires `resize_notifications'
 when advertised by Core (refusing silent fallback to a sizing viewer).
 When RESUMED is non-nil and Core supports `size_control', joins passively
@@ -673,12 +682,12 @@ without stealing size ownership."
            (got-rn (and want-rn (eq (plist-get result :resize_notifications) t)))
            (term-rec (plist-get result :terminal)))
       (unless (integerp ch)
-        (error "herdrel-vt: terminal.attach returned no channel: %S" result))
+        (error "Herdrel-vt: terminal.attach returned no channel: %S" result))
       ;; Per protocol: if observer requested resize_notifications and path
       ;; refused it, detach and signal clearly instead of seizing size.
       (when (and observe want-rn (not got-rn))
         (herdrel-transport-send-close (herdrel-rpc--transport conn) ch)
-        (error "herdrel-vt: observer path for %s does not support resize_notifications" address))
+        (error "Herdrel-vt: observer path for %s does not support resize_notifications" address))
       ;; Detach any existing stream on BUFFER before `ghostel-make-terminal'
       ;; resets buffer-local variables.
       (when (buffer-live-p buffer)

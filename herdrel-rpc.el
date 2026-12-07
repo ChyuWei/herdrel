@@ -64,7 +64,8 @@
                                        &key id method _params
                                        (_result nil result-supplied-p)
                                        error _partial)
-  "Serialize JSON-RPC message and send on channel 0 (or plain line before hello)."
+  "Serialize JSON-RPC ARGS and send on CONN channel 0 (or plain before hello).
+Uses ID, METHOD, RESULT-SUPPLIED-P, and ERROR to encode the JSON-RPC frame."
   (when method
     (setq args
           (plist-put args :method
@@ -116,7 +117,7 @@
         (jsonrpc-connection-receive conn msg)))))
 
 (defun herdrel-rpc--on-channel0-bytes (conn raw-utf8)
-  "Handle one raw UTF-8 JSON message received on plain mode or channel 0."
+  "Handle one RAW-UTF8 JSON message received on CONN channel 0 or plain mode."
   (let* ((json-str (decode-coding-string raw-utf8 'utf-8))
          (msg (condition-case err
                   (json-parse-string json-str
@@ -145,7 +146,7 @@
               (run-at-time 0 nil #'herdrel-rpc--drain-receive-queue conn))))))
 
 (defun herdrel-rpc--fail-pending (conn reason)
-  "Cancel all pending continuations and deferred timers on CONN and fail them."
+  "Cancel pending continuations and timers on CONN and fail them with REASON."
   (when-let* ((tm (herdrel-rpc--receive-timer conn)))
     (cancel-timer tm)
     (setf (herdrel-rpc--receive-timer conn) nil))
@@ -171,7 +172,7 @@
              (message "herdrel-rpc: error-fn failed on disconnect: %S" err))))))))
 
 (defun herdrel-rpc--handle-disconnect (conn _transport event)
-  "Clean up pending RPCs and notify CONN's disconnect listener."
+  "Clean up pending RPCs and notify CONN's disconnect listener with EVENT."
   (herdrel-rpc--fail-pending conn event)
   (when-let* ((cb (herdrel-rpc--on-disconnect conn)))
     (funcall cb conn event)))
@@ -181,6 +182,8 @@
 (cl-defun herdrel-rpc-make-connection (&key name command on-disconnect send-fn
                                             (events-buffer-config '(:size 200000 :format full)))
   "Create a `herdrel-rpc-connection' bound to a fresh `herdrel-transport'.
+NAME, COMMAND, ON-DISCONNECT, and SEND-FN are passed to
+`herdrel-transport-start'; EVENTS-BUFFER-CONFIG configures `jsonrpc' logging.
 Does not send `hello' yet; call `herdrel-rpc-hello' or `herdrel-rpc-connect'."
   (let* ((conn-name (or name "herdrel"))
          (conn nil)
@@ -204,6 +207,7 @@ Does not send `hello' yet; call `herdrel-rpc-hello' or `herdrel-rpc-connect'."
 
 (defun herdrel-rpc-hello (conn &optional timeout)
   "Perform the synchronous `hello {\"framed\": true}' handshake on CONN.
+Optional TIMEOUT overrides the 10-second handshake timeout.
 Returns the `hello' result plist and switches CONN's transport to framed mode."
   (let ((next-id (1+ (jsonrpc--next-request-id conn))))
     (setf (herdrel-rpc--hello-id conn) next-id)
@@ -211,7 +215,7 @@ Returns the `hello' result plist and switches CONN's transport to framed mode."
         (let ((result (jsonrpc-request conn 'hello '(:framed t)
                                        :timeout (or timeout 10))))
           (unless (eq (plist-get result :framed) t)
-            (error "herdrel-rpc: Core refused framed mode: %S" result))
+            (error "Herdrel-rpc: Core refused framed mode: %S" result))
           (setf (herdrel-rpc-hello-result conn) result)
           ;; Ensure framed flag is set even if tests injected a reply directly.
           (herdrel-transport-set-framed (herdrel-rpc--transport conn))
@@ -219,7 +223,9 @@ Returns the `hello' result plist and switches CONN's transport to framed mode."
       (setf (herdrel-rpc--hello-id conn) nil))))
 
 (cl-defun herdrel-rpc-connect (&key name command on-disconnect send-fn timeout)
-  "Create a connection to `hc connect' and complete `hello {\"framed\": true}'."
+  "Create a connection to `hc connect' and complete `hello {\"framed\": true}'.
+NAME, COMMAND, ON-DISCONNECT, and SEND-FN configure the underlying transport;
+TIMEOUT overrides the `hello' handshake timeout."
   (let ((conn (herdrel-rpc-make-connection :name name
                                            :command command
                                            :on-disconnect on-disconnect
@@ -231,35 +237,40 @@ Returns the `hello' result plist and switches CONN's transport to framed mode."
       ((error quit)
        (let ((stderr (herdrel-transport-stderr-string (herdrel-rpc--transport conn))))
          (ignore-errors (jsonrpc-shutdown conn))
-         (if (and (eq (car err) 'error) (> (length stderr) 0))
+         (if (and (eq (car err) 'error) (not (string-empty-p stderr)))
              (error "%s (hc stderr: %s)" (cadr err) stderr)
            (signal (car err) (cdr err))))))))
 
 ;;; Feature & method gating
 
 (defun herdrel-rpc-feature-p (conn feature)
-  "Return non-nil if Core advertised FEATURE (string) in `hello.features'."
+  "Return non-nil if CONN advertised FEATURE (string) in `hello.features'."
   (let ((features (plist-get (herdrel-rpc-hello-result conn) :features)))
     (and (vectorp features)
-         (not (null (seq-position features feature #'equal))))))
+         (seq-position features feature #'equal)
+         t)))
 
 (defun herdrel-rpc-method-p (conn method)
-  "Return non-nil if Core advertised METHOD (string) in `hello.methods'."
+  "Return non-nil if CONN advertised METHOD (string) in `hello.methods'."
   (let ((methods (plist-get (herdrel-rpc-hello-result conn) :methods)))
     (and (vectorp methods)
-         (not (null (seq-position methods method #'equal))))))
+         (seq-position methods method #'equal)
+         t)))
 
 ;;; Convenience RPC wrappers
 
 (defun herdrel-rpc-request (conn method &optional params timeout)
-  "Synchronous RPC call on CONN; defaults PARAMS to an empty JSON object `{}`."
+  "Synchronous RPC call for METHOD on CONN with optional PARAMS and TIMEOUT.
+Defaults PARAMS to an empty JSON object `{}`."
   (jsonrpc-request conn method
                    (or params (herdrel-rpc-empty-object))
                    :timeout (or timeout jsonrpc-default-request-timeout)))
 
 (cl-defun herdrel-rpc-async-request (conn method &optional params
                                           &key success-fn error-fn timeout-fn timeout)
-  "Asynchronous RPC call on CONN; defaults PARAMS to an empty JSON object `{}`."
+  "Asynchronous RPC call for METHOD on CONN with optional PARAMS.
+Defaults PARAMS to an empty JSON object `{}`.  Keyword callbacks SUCCESS-FN,
+ERROR-FN, TIMEOUT-FN, and TIMEOUT are forwarded to `jsonrpc-async-request'."
   (jsonrpc-async-request conn method
                          (or params (herdrel-rpc-empty-object))
                          :success-fn success-fn

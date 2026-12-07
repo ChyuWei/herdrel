@@ -1,6 +1,6 @@
 # herdrel Architecture
 
-Status: P0, P1 (MVP), and P2 (`herdrel-transport`, `herdrel-rpc`, `herdrel-state`, `herdrel-vt`, `herdrel-ui`, `herdrel-extras`, `herdrel`) are implemented and verified with strict byte-compilation, ERT unit tests, dual-viewer `size_control` protocol simulation, and isolated `hc 0.1.23` end-to-end integration tests. Remaining verification items are live `size_control: true` testing against `hc 0.1.24+` and interactive GUI Emacs polish.
+Status: P0, P1 (MVP), and P2 (`herdrel-transport`, `herdrel-rpc`, `herdrel-state`, `herdrel-vt`, `herdrel-session`, `herdrel-ui`, `herdrel-extras`, `herdrel`) are implemented and verified with strict byte-compilation, ERT unit tests, dual-viewer `size_control` protocol simulation, and isolated `hc 0.1.23` end-to-end integration tests. Remaining verification items are live `size_control: true` testing against `hc 0.1.24+` and interactive GUI Emacs polish.
 
 ## Goals and Dependencies
 
@@ -29,9 +29,10 @@ Boundary rules:
 ## Module Layering and Communication Architecture
 
 ```text
+herdrel           (top-level umbrella entry point requiring session, ui, and extras)
 herdrel-extras    (compose, send-region, project.el, bookmark/desktop, mode-line, TRAMP, put_*, Evil)
 herdrel-ui        (tabulated-list, completing-read metadata, transient menus, diff/file views)
-herdrel           (session singleton, auto-reconnect, recovery, groups, herdr.seen/pinned)
+herdrel-session   (session singleton, auto-reconnect, recovery, groups, herdr.seen/pinned, RPC APIs)
       ↕
 herdrel-vt        (1 terminal = 1 ghostel-bridged buffer; FIFO backpressure queue, sizing, input modes)
 herdrel-state     (in-memory source of truth: events channel NDJSON parser, seq/missed, doc CAS)
