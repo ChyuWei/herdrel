@@ -370,6 +370,10 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                     (member type '("foreground" "created" "restarted")))
            (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
                                 (herdrel-address-machine addr)))
+         ;; Keep buffer name synced with agent / custom terminal name.
+         (when (and buf rec
+                    (member type '("foreground" "status" "labels" "created" "restarted")))
+           (herdrel-vt-sync-buffer-name buf rec))
          ;; Status transition hook.
          (when (and addr rec (member type '("status" "turn" "labels" "created" "restarted")))
            (let ((prev (gethash addr herdrel--last-status))
@@ -391,7 +395,8 @@ Signals `user-error' if the buffer belongs to a different Core instance."
          (when-let* ((addr (plist-get rec :address))
                      (buf (herdrel--live-buffer addr)))
            (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
-                                (herdrel-address-machine addr)))))
+                                (herdrel-address-machine addr))
+           (herdrel-vt-sync-buffer-name buf rec))))
       ('closed
        ;; Event subscription closed while the pipe may still be alive:
        ;; tear down the half-open connection and schedule automatic reconnect.

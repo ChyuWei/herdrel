@@ -614,5 +614,41 @@
               (should-not (equal fg-d "#000000")))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-13-buffer-name-includes-agent-and-respects-manual-rename ()
+  "Buffer names include agent/custom names, update dynamically, and respect manual renames."
+  ;; Format cases:
+  (should (equal (herdrel-vt-format-buffer-name "t1" nil)
+                 "*herdrel: t1*"))
+  (should (equal (herdrel-vt-format-buffer-name
+                  "t1" '(:address "t1" :foreground (:name "zsh")))
+                 "*herdrel: zsh (t1)*"))
+  (should (equal (herdrel-vt-format-buffer-name
+                  "t1" '(:address "t1" :status (:state "working" :app "claude")
+                                  :foreground (:name "node")))
+                 "*herdrel: claude (t1)*"))
+  (should (equal (herdrel-vt-format-buffer-name
+                  "t1" '(:address "t1" :template "codex" :labels (:herdrel.name "backend")))
+                 "*herdrel: backend · codex (t1)*"))
+  (should (equal (herdrel-vt-format-buffer-name
+                  "t1" '(:address "t1" :status (:state "idle" :app "claude")
+                                  :labels (:herdrel.name "Claude")))
+                 "*herdrel: Claude (t1)*"))
+
+  ;; Dynamic rename + manual rename preservation:
+  (let ((buf (generate-new-buffer "*herdrel: t9*")))
+    (unwind-protect
+        (with-current-buffer buf
+          (setq-local herdrel-vt--address "t9")
+          (setq-local herdrel-vt--managed-buffer-name (buffer-name buf))
+          (herdrel-vt-sync-buffer-name
+           buf '(:address "t9" :status (:state "working" :app "agy")))
+          (should (equal (buffer-name buf) "*herdrel: agy (t9)*"))
+          ;; User renames manually -> subsequent Core events must not clobber it.
+          (rename-buffer "*my-custom-agent*" t)
+          (herdrel-vt-sync-buffer-name
+           buf '(:address "t9" :status (:state "working" :app "claude")))
+          (should (equal (buffer-name buf) "*my-custom-agent*")))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

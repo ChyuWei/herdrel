@@ -97,6 +97,8 @@ without turning the terminal background dark."
 (defvar-local herdrel-vt--focus-state nil "Last FOCUS boolean sent to Core.")
 (defvar-local herdrel-vt--passive-focus-pending nil
   "Non-nil after a `:resumed t' attach until initial focus is recorded passively.")
+(defvar-local herdrel-vt--managed-buffer-name nil
+  "Last auto-generated buffer name so manual `rename-buffer' is preserved.")
 
 ;; Backpressure FIFO queue & timers
 (defvar-local herdrel-vt--rx-queue nil "FIFO queue of stream items awaiting VT consumption.")
@@ -551,6 +553,58 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
       (unless (buffer-local-value 'herdrel-vt--observe-p buf)
         (herdrel-vt-send-facts buf)))))
 
+(defun herdrel-vt--sanitize-name-part (str &optional max-len)
+  "Clean STR for safe inclusion in an Emacs buffer name (max MAX-LEN chars)."
+  (when (stringp str)
+    (let* ((limit (or max-len 24))
+           (clean (string-trim
+                   (replace-regexp-in-string "[[:cntrl:] \t\n\r]+" " " str))))
+      (unless (string-empty-p clean)
+        (if (> (length clean) limit)
+            (concat (substring clean 0 (1- limit)) "…")
+          clean)))))
+
+(defun herdrel-vt-format-buffer-name (address &optional record)
+  "Format buffer name for Core terminal ADDRESS using metadata from RECORD.
+Includes the terminal's custom or Core name and agent name (from OSC 7501
+`status.app', `template', or `foreground.name') alongside ADDRESS."
+  (let* ((labels (plist-get record :labels))
+         (custom (and labels (plist-get labels :herdrel.name)))
+         (tname (plist-get record :name))
+         (status (plist-get record :status))
+         (app (and (listp status) (plist-get status :app)))
+         (tpl (plist-get record :template))
+         (fg (plist-get (plist-get record :foreground) :name))
+         (title (or (herdrel-vt--sanitize-name-part custom)
+                    (herdrel-vt--sanitize-name-part tname)))
+         (agent (or (herdrel-vt--sanitize-name-part app)
+                    (herdrel-vt--sanitize-name-part tpl)
+                    (herdrel-vt--sanitize-name-part fg)))
+         (title (and title (not (equal title address)) title))
+         (agent (and agent (not (equal agent address)) agent))
+         (same (and title agent (equal (downcase title) (downcase agent))))
+         (label (cond
+                 ((and title agent (not same))
+                  (format "%s · %s (%s)" title agent address))
+                 (title
+                  (format "%s (%s)" title address))
+                 (agent
+                  (format "%s (%s)" agent address))
+                 (t address))))
+    (format herdrel-vt-buffer-name-format label)))
+
+(defun herdrel-vt-sync-buffer-name (buffer record)
+  "Update BUFFER's name from Core terminal RECORD unless manually renamed."
+  (when (and (buffer-live-p buffer) record)
+    (with-current-buffer buffer
+      (when (and herdrel-vt--address
+                 (or (null herdrel-vt--managed-buffer-name)
+                     (equal (buffer-name buffer) herdrel-vt--managed-buffer-name)))
+        (let ((desired (herdrel-vt-format-buffer-name herdrel-vt--address record)))
+          (unless (equal (buffer-name buffer) desired)
+            (rename-buffer desired t))
+          (setq herdrel-vt--managed-buffer-name (buffer-name buffer)))))))
+
 (defun herdrel-vt-sync-cwd (buffer cwd &optional remote-machine)
   "Update BUFFER's `default-directory' from Core CWD.
 When REMOTE-MACHINE is nil, updates directly if CWD exists locally.
@@ -771,27 +825,36 @@ without stealing size ownership."
         (error "Herdrel-vt: observer path for %s does not support resize_notifications" address))
       ;; Detach any existing stream on BUFFER before `ghostel-make-terminal'
       ;; resets buffer-local variables.
-      (when (buffer-live-p buffer)
-        (herdrel-vt-detach buffer))
-      (let* ((term-cols (or (plist-get term-rec :cols) init-cols))
+      (let* ((prev-managed
+              (when (buffer-live-p buffer)
+                (let ((m (buffer-local-value 'herdrel-vt--managed-buffer-name buffer)))
+                  (or (null m) (equal (buffer-name buffer) m)))))
+             (term-cols (or (plist-get term-rec :cols) init-cols))
              (term-rows (or (plist-get term-rec :rows) init-rows))
-             (buf-name (format herdrel-vt-buffer-name-format address))
-             (buf (ghostel-make-terminal (or buffer buf-name) term-rows term-cols)))
-        (herdrel-vt--configure-buffer
-         buf conn address ch
-         :observe observe
-         :resumed resumed
-         :automatic-input got-auto
-         :size-control got-sc
-         :resize-notifications got-rn
-         :on-close on-close
-         :on-lost on-lost)
-        (when-let* ((cwd (or (plist-get (plist-get term-rec :foreground) :cwd)
-                             (plist-get term-rec :cwd))))
-          (let ((mach (when (string-match "\\`\\([^/]+\\)/" address)
-                        (match-string 1 address))))
-            (herdrel-vt-sync-cwd buf cwd mach)))
-        buf))))
+             (buf-name (herdrel-vt-format-buffer-name address term-rec)))
+        (when (buffer-live-p buffer)
+          (herdrel-vt-detach buffer))
+        (let ((buf (ghostel-make-terminal (or buffer buf-name) term-rows term-cols)))
+          (herdrel-vt--configure-buffer
+           buf conn address ch
+           :observe observe
+           :resumed resumed
+           :automatic-input got-auto
+           :size-control got-sc
+           :resize-notifications got-rn
+           :on-close on-close
+           :on-lost on-lost)
+          (with-current-buffer buf
+            (if (or (null buffer) prev-managed)
+                (herdrel-vt-sync-buffer-name buf term-rec)
+              ;; Preserve user's manual `rename-buffer' across reattach.
+              (setq-local herdrel-vt--managed-buffer-name buf-name)))
+          (when-let* ((cwd (or (plist-get (plist-get term-rec :foreground) :cwd)
+                               (plist-get term-rec :cwd))))
+            (let ((mach (when (string-match "\\`\\([^/]+\\)/" address)
+                          (match-string 1 address))))
+              (herdrel-vt-sync-cwd buf cwd mach)))
+          buf)))))
 
 (provide 'herdrel-vt)
 ;;; herdrel-vt.el ends here
