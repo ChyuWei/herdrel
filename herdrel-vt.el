@@ -98,8 +98,8 @@ without turning the terminal background dark."
 
 (defvar-local herdrel-vt--contrast-tick nil
   "Last `buffer-modified-tick' processed by `herdrel-vt--apply-contrast'.")
-(defvar-local herdrel-vt--contrast-range nil
-  "Last (START . END) range processed by `herdrel-vt--apply-contrast'.")
+(defvar-local herdrel-vt--contrast-scroll-timer nil
+  "Debounced timer enforcing contrast when scrolling into deep scrollback.")
 (defvar-local herdrel-vt--last-alt-screen-p nil
   "Last observed `ghostel--alt-screen-p' state for alt-screen entry sync.")
 
@@ -162,48 +162,78 @@ without turning the terminal background dark."
                    ('dark "#000000")))))
     (cons fg bg)))
 
+(defconst herdrel-vt--contrast-tail-chars 16384
+  "Trailing character span scanned pre-redisplay when no dirty region exists.")
+
 (defun herdrel-vt--apply-contrast (buffer &optional start end)
   "Enforce `herdrel-vt-minimum-contrast' across face runs in BUFFER.
-Optional START and END restrict the region; when omitted, processes the
-visible window range (or the whole buffer if undisplayed)."
+Optional START and END restrict the region; when omitted, prefers
+`ghostel--repainted-region' on incremental redraws and falls back to the
+trailing viewport span up to `point-max' without forcing a nested redisplay."
   (when (and (numberp herdrel-vt-minimum-contrast)
              (> herdrel-vt-minimum-contrast 1.0)
              (buffer-live-p buffer))
     (with-current-buffer buffer
-      (let* ((win (get-buffer-window buffer t))
-             (fr (if (window-live-p win) (window-frame win) (selected-frame)))
-             (beg (max (point-min) (or start (if (window-live-p win)
-                                                 (window-start win)
-                                               (point-min)))))
-             (lim (min (point-max) (or end (if (window-live-p win)
-                                               (window-end win t)
-                                             (point-max)))))
-             (range (cons beg lim))
-             (tick (buffer-modified-tick)))
-        (unless (and (eql tick herdrel-vt--contrast-tick)
-                     (equal range herdrel-vt--contrast-range))
-          (let ((defs (herdrel-vt--default-colors fr)))
+      (let ((tick (buffer-modified-tick)))
+        ;; Skip redundant scans when buffer is unchanged; explicit scrollback
+        ;; passes (with START supplied) always process their requested span.
+        (unless (and (null start) (eql tick herdrel-vt--contrast-tick))
+          (let* ((win (get-buffer-window buffer t))
+                 (fr (if (window-live-p win) (window-frame win) (selected-frame)))
+                 (dirty (and (null start)
+                             herdrel-vt--contrast-tick
+                             (bound-and-true-p ghostel--repainted-region)))
+                 (beg (max (point-min)
+                           (cond
+                            (start start)
+                            ((consp dirty) (car dirty))
+                            (t (- (point-max) herdrel-vt--contrast-tail-chars)))))
+                 (lim (min (point-max)
+                           (cond
+                            (end end)
+                            ((consp dirty) (cdr dirty))
+                            (t (point-max)))))
+                 (defs (herdrel-vt--default-colors fr)))
             (herdrel-color-apply-region-contrast
              beg lim (car defs) (cdr defs) herdrel-vt-minimum-contrast fr))
-          (setq herdrel-vt--contrast-tick (buffer-modified-tick)
-                herdrel-vt--contrast-range range))))))
+          (when (null start)
+            (setq herdrel-vt--contrast-tick (buffer-modified-tick))))))))
 
 (defun herdrel-vt--post-redraw-contrast (window _force)
   "Buffer-local `ghostel-inhibit-anchor-functions' hook enforcing contrast.
-Adjusts low-contrast foregrounds in WINDOW's buffer before redisplay and
-always returns nil so `ghostel' window anchoring proceeds normally."
+Adjusts low-contrast foregrounds in WINDOW's buffer up to `point-max'
+inside `ghostel''s `inhibit-redisplay' pass (zero double-paint flicker),
+and always returns nil so `ghostel' window anchoring proceeds normally."
   (when (window-live-p window)
     (let ((buf (window-buffer window)))
       (when (buffer-live-p buf)
-        (herdrel-vt--apply-contrast buf (window-start window) (window-end window t)))))
+        (herdrel-vt--apply-contrast buf))))
   nil)
 
 (defun herdrel-vt--on-window-scroll (window display-start)
-  "Enforce minimum contrast when scrolling WINDOW from DISPLAY-START."
-  (when (window-live-p window)
+  "Schedule deferred contrast pass when WINDOW scrolls into deep scrollback.
+Never calls `(window-end WINDOW t)' or mutates buffer properties during
+redisplay, avoiding double-paint flicker.  DISPLAY-START is the new top pos."
+  (when (and (numberp herdrel-vt-minimum-contrast)
+             (> herdrel-vt-minimum-contrast 1.0)
+             (window-live-p window))
     (let ((buf (window-buffer window)))
       (when (buffer-live-p buf)
-        (herdrel-vt--apply-contrast buf display-start (window-end window t))))))
+        (with-current-buffer buf
+          (when (< display-start (- (point-max) herdrel-vt--contrast-tail-chars))
+            (when herdrel-vt--contrast-scroll-timer
+              (cancel-timer herdrel-vt--contrast-scroll-timer))
+            (setq herdrel-vt--contrast-scroll-timer
+                  (run-with-timer
+                   0.05 nil
+                   (lambda (b s)
+                     (when (buffer-live-p b)
+                       (with-current-buffer b
+                         (setq herdrel-vt--contrast-scroll-timer nil))
+                       (herdrel-vt--apply-contrast
+                        b s (min (with-current-buffer b (point-max))
+                                 (+ s herdrel-vt--contrast-tail-chars)))))
+                   buf display-start))))))))
 
 (defun herdrel-vt-collect-facts (&optional frame cols rows)
   "Collect Core `Display' FACTS plist from FRAME (defaults to selected frame).
@@ -599,9 +629,12 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
     (when (and (buffer-live-p buf)
                (buffer-local-value 'herdrel-vt--channel buf))
       (with-current-buffer buf
-        (setq herdrel-vt--contrast-tick nil
-              herdrel-vt--contrast-range nil))
-      (run-at-time 0 nil #'herdrel-vt--apply-contrast buf)
+        (setq herdrel-vt--contrast-tick nil))
+      (run-at-time 0 nil
+                   (lambda (b)
+                     (when (buffer-live-p b)
+                       (herdrel-vt--apply-contrast b)))
+                   buf)
       (unless (buffer-local-value 'herdrel-vt--observe-p buf)
         (herdrel-vt-send-facts buf)))))
 
@@ -719,6 +752,9 @@ leaves `default-directory' unchanged."
         (when herdrel-vt--resize-timer
           (cancel-timer herdrel-vt--resize-timer)
           (setq herdrel-vt--resize-timer nil))
+        (when herdrel-vt--contrast-scroll-timer
+          (cancel-timer herdrel-vt--contrast-scroll-timer)
+          (setq herdrel-vt--contrast-scroll-timer nil))
         (setq herdrel-vt--attach-id nil
               herdrel-vt--passive-focus-pending nil
               herdrel-vt--rx-queue nil
@@ -805,7 +841,7 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
 
       ;; Enforce readable contrast on every redraw and scroll without advice.
       (setq-local herdrel-vt--contrast-tick nil)
-      (setq-local herdrel-vt--contrast-range nil)
+      (setq-local herdrel-vt--contrast-scroll-timer nil)
       (setq-local herdrel-vt--last-alt-screen-p nil)
       (add-hook 'ghostel-inhibit-anchor-functions #'herdrel-vt--post-redraw-contrast nil t)
       (add-hook 'window-scroll-functions #'herdrel-vt--on-window-scroll nil t)
