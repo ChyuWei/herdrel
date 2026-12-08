@@ -66,6 +66,64 @@ Core `file.read'."
   :type 'boolean
   :group 'herdrel)
 
+(defcustom herdrel-notify-sound nil
+  "Optional sound alerts played by `herdrel-notify-mode'.
+- nil (default): silent (no sound played).
+- t: play sounds on both turn completion (`done') and `blocked'/`error'.
+- `done': play only when an agent completes a turn.
+- `blocked': play only when an agent becomes `blocked' or `error'."
+  :type '(choice (const :tag "Disabled (silent)" nil)
+                 (const :tag "Done and Blocked (Herdr App sounds)" t)
+                 (const :tag "Done only" done)
+                 (const :tag "Blocked/error only" blocked))
+  :group 'herdrel)
+
+(defcustom herdrel-notify-sound-when-visible nil
+  "When non-nil, play `herdrel-notify-sound' even if the terminal is focused."
+  :type 'boolean
+  :group 'herdrel)
+
+(defcustom herdrel-notify-sound-done 'bundled
+  "Sound played when an agent completes a turn.
+`bundled' uses Herdr App's bundled `assets/sounds/done.mp3'; `bell' calls
+`ding'; a file path plays that custom audio file (falling back to bundled
+if missing); nil disables the done sound."
+  :type '(choice (const :tag "Bundled Herdr App done.mp3" bundled)
+                 (const :tag "Emacs bell (ding)" bell)
+                 (file :tag "Custom audio file")
+                 (const :tag "Disabled" nil))
+  :group 'herdrel)
+
+(defcustom herdrel-notify-sound-blocked 'bundled
+  "Sound played when an agent becomes `blocked' or `error'.
+`bundled' uses Herdr App's bundled `assets/sounds/request.mp3'; `bell'
+calls `ding'; a file path plays that custom audio file (falling back to
+bundled if missing); nil disables the blocked sound."
+  :type '(choice (const :tag "Bundled Herdr App request.mp3" bundled)
+                 (const :tag "Emacs bell (ding)" bell)
+                 (file :tag "Custom audio file")
+                 (const :tag "Disabled" nil))
+  :group 'herdrel)
+
+(defcustom herdrel-notify-sound-players
+  (append (when (eq system-type 'darwin) '(("afplay")))
+          '(("paplay")
+            ("pw-play")
+            ("ffplay" "-nodisp" "-autoexit" "-loglevel" "quiet")
+            ("mpg123" "-q")
+            ("mpv" "--no-video" "--really-quiet")))
+  "Ordered list of `(PROGRAM . ARGS)' MP3-capable audio players to try.
+Matches Herdr App's player preference order and runs asynchronously."
+  :type '(repeat (cons (string :tag "Executable")
+                       (repeat (string :tag "Argument"))))
+  :group 'herdrel)
+
+(defconst herdrel--sounds-dir
+  (expand-file-name
+   "assets/sounds"
+   (file-name-directory (or load-file-name buffer-file-name default-directory)))
+  "Directory containing bundled Herdr App attention sounds.")
+
 ;;; =====================================================================
 ;;; P2.1: Editor <-> Agent Collaboration (`send-region` & Compose buffer)
 ;;; =====================================================================
@@ -413,6 +471,79 @@ Delegates FILE-NAME, BUFFER-NAME, and MISC-DATA to
     (setq herdrel-mode-line-string "")
     (force-mode-line-update t)))
 
+(defun herdrel--bundled-sound-file (kind)
+  "Return absolute path to the bundled Herdr App sound for KIND, or nil.
+KIND is `done' (`done.mp3') or `blocked' (`request.mp3')."
+  (let* ((name (if (eq kind 'blocked) "request.mp3" "done.mp3"))
+         (path (expand-file-name name herdrel--sounds-dir)))
+    (when (file-readable-p path)
+      path)))
+
+(defun herdrel--resolve-sound (kind)
+  "Resolve configured sound for KIND (`done' or `blocked').
+Returns `bell', a readable audio file path, or nil."
+  (let ((spec (if (eq kind 'blocked)
+                  herdrel-notify-sound-blocked
+                herdrel-notify-sound-done)))
+    (cond
+     ((null spec) nil)
+     ((eq spec 'bell) 'bell)
+     ((eq spec 'bundled) (herdrel--bundled-sound-file kind))
+     ((stringp spec)
+      (let ((expanded (expand-file-name spec)))
+        (if (file-readable-p expanded)
+            expanded
+          (herdrel--bundled-sound-file kind))))
+     (t nil))))
+
+(defun herdrel--play-sound-file (file)
+  "Play audio FILE asynchronously without blocking Emacs."
+  (when (and (stringp file) (file-readable-p file))
+    (let ((player (cl-find-if (lambda (entry) (executable-find (car entry)))
+                              herdrel-notify-sound-players)))
+      (cond
+       (player
+        (ignore-errors
+          (make-process
+           :name "herdrel-sound"
+           :command (append (list (executable-find (car player)))
+                            (cdr player)
+                            (list file))
+           :buffer nil
+           :stderr nil
+           :noquery t
+           :connection-type 'pipe)))
+       ((and (fboundp 'play-sound-file)
+             (not (string-suffix-p ".mp3" (downcase file))))
+        (ignore-errors (play-sound-file file)))))))
+
+;;;###autoload
+(defun herdrel-play-sound (kind)
+  "Play the configured attention sound for KIND (`done' or `blocked')."
+  (interactive
+   (list (intern (completing-read "Play sound: " '("done" "blocked") nil t))))
+  (unless (getenv "HERDR_APP_NO_SOUND")
+    (let ((target (herdrel--resolve-sound kind)))
+      (cond
+       ((eq target 'bell) (ding t))
+       ((stringp target) (herdrel--play-sound-file target))))))
+
+(defun herdrel--sound-enabled-for-p (kind)
+  "Return non-nil if `herdrel-notify-sound' enables playback for KIND."
+  (pcase herdrel-notify-sound
+    ('t t)
+    ('done (eq kind 'done))
+    ('blocked (eq kind 'blocked))
+    (_ nil)))
+
+(defun herdrel--maybe-play-sound (address kind)
+  "Play KIND attention sound for ADDRESS when enabled and appropriate."
+  (when (herdrel--sound-enabled-for-p kind)
+    (let ((buf (gethash address herdrel--buffers)))
+      (when (or herdrel-notify-sound-when-visible
+                (not (and buf (herdrel--buffer-visible-in-focused-frame-p buf))))
+        (herdrel-play-sound kind)))))
+
 (defun herdrel--notify-if-background (address title body &optional urgency)
   "Send a desktop notification with TITLE, BODY, and URGENCY for ADDRESS.
 Does nothing when ADDRESS is already visible in a focused frame."
@@ -428,6 +559,7 @@ Does nothing when ADDRESS is already visible in a focused frame."
   "Notify user when background terminal ADDRESS transitions to status NEW.
 RECORD provides display metadata for the notification title."
   (when (member new '("blocked" "error"))
+    (herdrel--maybe-play-sound address 'blocked)
     (herdrel--notify-if-background
      address
      (format "Herdr: %s (%s)" (or (plist-get record :name) address) new)
@@ -438,6 +570,7 @@ RECORD provides display metadata for the notification title."
   "Notify user when background terminal ADDRESS completes TURN.
 RECORD provides display metadata for the notification title."
   (when (and (integerp turn) (> turn 0))
+    (herdrel--maybe-play-sound address 'done)
     (herdrel--notify-if-background
      address
      (format "Herdr: %s done" (or (plist-get record :name) address))

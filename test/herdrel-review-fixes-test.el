@@ -884,5 +884,60 @@
             (should (equal (herdrel-ui--current-or-prompt-address) "t2"))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-18-notify-sound-options-and-fallback ()
+  "Optional `herdrel-notify-sound' plays bundled/custom sounds cleanly per mode and visibility."
+  (let ((played nil)
+        (herdrel--buffers (make-hash-table :test 'equal))
+        (herdrel-notify-sound-done 'bundled)
+        (herdrel-notify-sound-blocked 'bundled)
+        (herdrel-notify-sound-when-visible nil))
+    ;; Bundled Herdr App assets exist and resolve cleanly.
+    (should (string-suffix-p "done.mp3" (herdrel--resolve-sound 'done)))
+    (should (string-suffix-p "request.mp3" (herdrel--resolve-sound 'blocked)))
+    ;; Missing custom file falls back to bundled Herdr App sound.
+    (let ((herdrel-notify-sound-done "/nonexistent/herdrel-missing-sound.mp3"))
+      (should (string-suffix-p "done.mp3" (herdrel--resolve-sound 'done))))
+    ;; Bell option resolves to `bell'.
+    (let ((herdrel-notify-sound-done 'bell))
+      (should (eq (herdrel--resolve-sound 'done) 'bell)))
+
+    (cl-letf (((symbol-function 'notifications-notify) (lambda (&rest _) nil))
+              ((symbol-function 'herdrel--play-sound-file)
+               (lambda (file) (push (file-name-nondirectory file) played)))
+              ((symbol-function 'herdrel--buffer-visible-in-focused-frame-p)
+               (lambda (_b) nil)))
+      ;; 1. Default nil: silent on both done and blocked.
+      (let ((herdrel-notify-sound nil))
+        (herdrel--notify-on-turn "t1" 1 '(:address "t1" :name "agy"))
+        (herdrel--notify-on-status "t1" "working" "blocked" '(:address "t1" :name "agy"))
+        (should (null played)))
+
+      ;; 2. `done': plays only done.mp3, not request.mp3.
+      (let ((herdrel-notify-sound 'done))
+        (herdrel--notify-on-turn "t1" 2 '(:address "t1" :name "agy"))
+        (herdrel--notify-on-status "t1" "working" "blocked" '(:address "t1" :name "agy"))
+        (should (equal played '("done.mp3"))))
+
+      ;; 3. t: plays both done.mp3 and request.mp3.
+      (setq played nil)
+      (let ((herdrel-notify-sound t))
+        (herdrel--notify-on-turn "t1" 3 '(:address "t1" :name "agy"))
+        (herdrel--notify-on-status "t1" "working" "blocked" '(:address "t1" :name "agy"))
+        (should (equal played '("request.mp3" "done.mp3"))))
+
+      ;; 4. Focused terminal suppressed unless `herdrel-notify-sound-when-visible' is t.
+      (setq played nil)
+      (puthash "t1" (current-buffer) herdrel--buffers)
+      (cl-letf (((symbol-function 'herdrel--buffer-visible-in-focused-frame-p)
+                 (lambda (_b) t)))
+        (let ((herdrel-notify-sound t)
+              (herdrel-notify-sound-when-visible nil))
+          (herdrel--notify-on-turn "t1" 4 '(:address "t1" :name "agy"))
+          (should (null played)))
+        (let ((herdrel-notify-sound t)
+              (herdrel-notify-sound-when-visible t))
+          (herdrel--notify-on-turn "t1" 5 '(:address "t1" :name "agy"))
+          (should (equal played '("done.mp3"))))))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here
