@@ -818,7 +818,7 @@ terminals reads via Core `file.read'."
                       (kbd "gr")  #'herdrel-list-refresh
                       (kbd "g?")  #'herdrel-list-menu
                       (kbd "H")   #'herdrel-list-menu
-                      (kbd "q")   #'quit-window)
+                      (kbd "q")   #'herdrel-ui-quit-window)
     (evil-define-key* '(normal motion) herdrel-agents-mode-map
                       (kbd "RET") #'herdrel-agents-open
                       (kbd "TAB") #'herdrel-agents-toggle-fold
@@ -841,7 +841,7 @@ terminals reads via Core `file.read'."
                       (kbd "gr")  #'herdrel-agents-refresh
                       (kbd "g?")  #'herdrel-agents-menu
                       (kbd "H")   #'herdrel-agents-menu
-                      (kbd "q")   #'quit-window)
+                      (kbd "q")   #'herdrel-ui-quit-window)
     (evil-define-key* '(normal motion) herdrel-machines-mode-map
                       (kbd "a")   #'herdrel-machine-add
                       (kbd "c")   #'herdrel-machine-connect

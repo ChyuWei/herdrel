@@ -55,6 +55,20 @@ Uses `xterm-256color' (matching Herdr App) so system utilities like macOS
   :type 'hook
   :group 'herdrel)
 
+(defcustom herdrel-open-terminal-display 'same-window
+  "How `herdrel-open-terminal' displays a terminal when no explicit action is set.
+User rules in `display-buffer-alist' always take precedence.
+- `same-window' (default): reuse an existing visible window if shown;
+  otherwise display in the current window (full-frame when unsplit,
+  preserving existing splits without forcing a 50/50 split).
+- `fullscreen': reuse an existing visible window if shown; otherwise display
+  and call `delete-other-windows' to occupy the full frame.
+- `default': delegate directly to Emacs's standard `pop-to-buffer'."
+  :type '(choice (const :tag "Reuse visible or current window" same-window)
+                 (const :tag "Reuse visible or full frame" fullscreen)
+                 (const :tag "Standard pop-to-buffer" default))
+  :group 'herdrel)
+
 (defvar herdrel-ui-refresh-hook nil
   "Internal hook run whenever UI views (such as `herdrel-list') should refresh.")
 
@@ -726,15 +740,31 @@ the derived `herdrel.group' label after the document write succeeds."
              (eq (gethash herdrel-vt--address herdrel--buffers) (current-buffer)))
     (remhash herdrel-vt--address herdrel--buffers)))
 
+(defun herdrel--dismiss-popup-frame ()
+  "Delete the selected frame if it is a `herdrel' popup child-frame.
+Returns non-nil when a popup child-frame was dismissed and its parent
+frame was refocused."
+  (let* ((fr (selected-frame))
+         (parent (and (frame-live-p fr)
+                      (frame-parameter fr 'herdrel-popup)
+                      (frame-parent fr))))
+    (when (and parent (frame-live-p parent))
+      (delete-frame fr)
+      (select-frame-set-input-focus parent)
+      t)))
+
 (cl-defun herdrel-open-terminal (address &key observe resumed display-action)
   "Open or attach to Core terminal ADDRESS and display via `pop-to-buffer'.
 When OBSERVE is non-nil, attach in read-only observer mode without owning
 terminal size.  When RESUMED is non-nil, join passively without claiming
 Core size control on initial display.  DISPLAY-ACTION is passed as the
 ACTION argument to `pop-to-buffer', respecting `display-buffer-alist'.
-Returns the terminal buffer."
+Defaults to reusing an existing window or switching in the current window
+instead of forcing a 50/50 split.  Returns the terminal buffer."
   (herdrel-ensure-connected)
+  (herdrel--dismiss-popup-frame)
   (let* ((existing (herdrel--live-buffer address))
+         (already-visible (and existing (get-buffer-window existing t)))
          (reuse (and existing
                      (buffer-local-value 'herdrel-vt--channel existing)
                      (eq (buffer-local-value 'herdrel-vt--conn existing) herdrel--conn)
@@ -755,8 +785,25 @@ Returns the terminal buffer."
                   (puthash address new-buf herdrel--buffers)
                   (with-current-buffer new-buf
                     (add-hook 'kill-buffer-hook #'herdrel--on-terminal-buffer-kill nil t))
-                  new-buf))))
-    (pop-to-buffer buf display-action)
+                  new-buf)))
+         (action
+          (or display-action
+              (pcase herdrel-open-terminal-display
+                ('default nil)
+                (_ '((display-buffer-reuse-window
+                      display-buffer-same-window
+                      display-buffer-use-some-window)
+                     (reusable-frames . visible))))))
+         (win (progn
+                (pop-to-buffer buf action)
+                (selected-window))))
+    (when (and (eq herdrel-open-terminal-display 'fullscreen)
+               (not already-visible)
+               (null display-action)
+               (window-live-p win)
+               (eq (window-buffer win) buf)
+               (not (window-parameter win 'window-side)))
+      (delete-other-windows win))
     (unless observe
       (herdrel-vt-sync-focus buf)
       (herdrel-maybe-mark-seen address))

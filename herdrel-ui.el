@@ -222,6 +222,88 @@ candidates to live terminals."
   :type 'string
   :group 'herdrel)
 
+(defcustom herdrel-ui-popup-child-frame nil
+  "When non-nil, display `herdrel-agents' and `herdrel-list' in a child-frame.
+Uses Emacs's built-in `display-buffer-in-child-frame' on GUI frames (zero
+external packages) so opening the overview never splits or resizes terminal
+windows.  Automatically falls back to `pop-to-buffer' on TTY frames.
+User rules in `display-buffer-alist' always take precedence."
+  :type 'boolean
+  :group 'herdrel)
+
+(defcustom herdrel-ui-child-frame-parameters
+  '((width . 0.72)
+    (height . 0.60)
+    (left . 0.5)
+    (top . 0.45)
+    (minibuffer . nil)
+    (no-accept-focus . nil)
+    (undecorated . t)
+    (internal-border-width . 10)
+    (child-frame-border-width . 1)
+    (left-fringe . 0)
+    (right-fringe . 0)
+    (vertical-scroll-bars . nil)
+    (horizontal-scroll-bars . nil)
+    (menu-bar-lines . 0)
+    (tool-bar-lines . 0)
+    (tab-bar-lines . 0))
+  "Frame parameters passed to `display-buffer-in-child-frame' for popups.
+Used when `herdrel-ui-popup-child-frame' is non-nil."
+  :type '(alist :key-type symbol :value-type sexp)
+  :group 'herdrel)
+
+(defun herdrel-ui--popup-frame-p (&optional frame)
+  "Return non-nil if FRAME (default selected) is a `herdrel' popup child-frame."
+  (let ((fr (or frame (selected-frame))))
+    (and (frame-live-p fr)
+         (frame-parameter fr 'herdrel-popup)
+         (frame-parent fr)
+         t)))
+
+(defun herdrel-ui--find-popup-frame ()
+  "Return an existing live `herdrel' popup child-frame, or nil."
+  (cl-find-if #'herdrel-ui--popup-frame-p (frame-list)))
+
+(defun herdrel-ui--display-buffer (buf)
+  "Display overview BUF via `pop-to-buffer' or an optional child-frame.
+When `herdrel-ui-popup-child-frame' is non-nil on a graphical frame, uses
+`display-buffer-in-child-frame' (still respecting `display-buffer-alist').
+Returns the window showing BUF, or nil if an already-open popup was toggled."
+  (cond
+   ((not (and herdrel-ui-popup-child-frame
+              (display-graphic-p)
+              (not noninteractive)))
+    (pop-to-buffer buf))
+   ;; Already inside the popup showing this exact buffer: dismiss cleanly.
+   ((and (herdrel-ui--popup-frame-p) (eq (current-buffer) buf))
+    (herdrel--dismiss-popup-frame)
+    nil)
+   ;; Reuse an existing herdrel popup child-frame instead of stacking frames.
+   ((when-let* ((existing (herdrel-ui--find-popup-frame))
+                (win (frame-selected-window existing)))
+      (set-window-buffer win buf)
+      (select-frame-set-input-focus existing)
+      win))
+   (t
+    (let* ((params (cons '(herdrel-popup . t)
+                         (assq-delete-all 'herdrel-popup
+                                          (copy-alist herdrel-ui-child-frame-parameters))))
+           (win (display-buffer
+                 buf
+                 (list #'display-buffer-in-child-frame
+                       (cons 'child-frame-parameters params)))))
+      (when (window-live-p win)
+        (select-frame-set-input-focus (window-frame win))
+        (select-window win))
+      win))))
+
+(defun herdrel-ui-quit-window ()
+  "Close the popup child-frame if inside one, otherwise call `quit-window'."
+  (interactive)
+  (unless (herdrel--dismiss-popup-frame)
+    (quit-window)))
+
 (defun herdrel-list--col-pin (rec _depth)
   "Format pinned indicator column for terminal REC."
   (if (herdrel-terminal-pinned-p rec)
@@ -392,6 +474,7 @@ Each element may be:
     (define-key map (kbd "G") #'herdrel-list-filter-group)
     (define-key map (kbd "s") #'herdrel-list-filter-status)
     (define-key map (kbd "g") #'herdrel-list-refresh)
+    (define-key map (kbd "q") #'herdrel-ui-quit-window)
     (define-key map (kbd "?") #'herdrel-list-menu)
     map)
   "Keymap for `herdrel-list-mode'.")
@@ -481,7 +564,9 @@ Press `?' for an interactive keybinding menu.
 
 ;;;###autoload
 (defun herdrel-list ()
-  "Display the Herdr Core terminal & agent overview buffer via `pop-to-buffer'."
+  "Display the Herdr Core terminal & agent overview buffer.
+Uses `pop-to-buffer', or a centered child-frame when
+`herdrel-ui-popup-child-frame' is non-nil."
   (interactive)
   (herdrel-ensure-connected)
   (let ((buf (get-buffer-create "*herdrel-list*")))
@@ -489,8 +574,8 @@ Press `?' for an interactive keybinding menu.
       (unless (derived-mode-p 'herdrel-list-mode)
         (herdrel-list-mode))
       (herdrel-list-refresh))
-    (pop-to-buffer buf)
-    (message "herdrel-list: ? menu | RET open | o observe | n new | p pin | u unread | m group | d diff")))
+    (when (herdrel-ui--display-buffer buf)
+      (message "herdrel-list: ? menu | RET open | o observe | n new | p pin | u unread | m group | d diff"))))
 
 ;;; `herdrel-agents-mode' (Herdr App style Agents & Workspace view)
 
@@ -1111,6 +1196,7 @@ Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
     (define-key map (kbd "k") #'herdrel-kill)
     (define-key map (kbd "x") #'herdrel-rm)
     (define-key map (kbd "g") #'herdrel-agents-refresh)
+    (define-key map (kbd "q") #'herdrel-ui-quit-window)
     (define-key map (kbd "?") #'herdrel-agents-menu)
     map)
   "Keymap for `herdrel-agents-mode'.")
@@ -1138,7 +1224,9 @@ and right-aligned status marks and durations.  Press `?' for a menu.
 
 ;;;###autoload
 (defun herdrel-agents ()
-  "Display the Herdr App style Agents & Workspace overview via `pop-to-buffer'."
+  "Display the Herdr App style Agents & Workspace overview.
+Uses `pop-to-buffer', or a centered child-frame when
+`herdrel-ui-popup-child-frame' is non-nil."
   (interactive)
   (herdrel-ensure-connected)
   (let ((buf (get-buffer-create "*herdrel-agents*")))
@@ -1146,8 +1234,11 @@ and right-aligned status marks and durations.  Press `?' for a menu.
       (unless (derived-mode-p 'herdrel-agents-mode)
         (herdrel-agents-mode))
       (herdrel-agents--render))
-    (pop-to-buffer buf)
-    (message "herdrel-agents: ? menu | RET open | TAB fold | s priority/space | a all | p pin | l table")))
+    (when (herdrel-ui--display-buffer buf)
+      ;; Re-render once shown so right-aligned marks match the window/child-frame width.
+      (with-current-buffer buf
+        (herdrel-agents--render))
+      (message "herdrel-agents: ? menu | RET open | TAB fold | s priority/space | a all | p pin | l table"))))
 
 ;;; `herdrel-machines-mode' (`tabulated-list-mode')
 
@@ -1574,6 +1665,7 @@ and displays the result in built-in `diff-mode' via `pop-to-buffer'."
             (setq-local default-directory (file-name-as-directory cwd)))
           (setq buffer-read-only t)
           (goto-char (point-min)))
+        (herdrel--dismiss-popup-frame)
         (pop-to-buffer buf)))))
 
 ;;;###autoload
@@ -1588,6 +1680,7 @@ through Core `file.read' and display via `pop-to-buffer'."
          (machine (herdrel-address-machine address)))
     (let ((tramp-dir (and machine (fboundp 'herdrel-tramp-path)
                           (herdrel-tramp-path machine (or cwd "/")))))
+      (herdrel--dismiss-popup-frame)
       (cond
        ((not machine)
         (let ((default-directory (if (and cwd (file-directory-p cwd))
@@ -1678,7 +1771,7 @@ Bind it to your preferred prefix, e.g.:
     ("k" "Kill terminal" herdrel-kill)
     ("x" "Remove finished" herdrel-rm)
     ("g" "Refresh" herdrel-agents-refresh)
-    ("q" "Quit window" quit-window)]])
+    ("q" "Quit window" herdrel-ui-quit-window)]])
 
 ;;;###autoload (autoload 'herdrel-list-menu "herdrel-ui" nil t)
 (transient-define-prefix herdrel-list-menu ()
@@ -1705,7 +1798,7 @@ Bind it to your preferred prefix, e.g.:
     ("G" "Filter by group" herdrel-list-filter-group)
     ("s" "Filter by status" herdrel-list-filter-status)
     ("g" "Refresh" herdrel-list-refresh)
-    ("q" "Quit window" quit-window)]])
+    ("q" "Quit window" herdrel-ui-quit-window)]])
 
 ;;;###autoload (autoload 'herdrel-machines-menu "herdrel-ui" nil t)
 (transient-define-prefix herdrel-machines-menu ()

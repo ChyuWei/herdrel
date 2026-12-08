@@ -939,5 +939,96 @@
           (herdrel--notify-on-turn "t1" 5 '(:address "t1" :name "agy"))
           (should (equal played '("done.mp3"))))))))
 
+(ert-deftest herdrel-fix-19-child-frame-popup-option-and-same-window-open ()
+  "Optional `herdrel-ui-popup-child-frame' uses built-in child-frame and dismisses on open."
+  (let ((buf (generate-new-buffer "*rf-cf-test*"))
+        (captured-action nil)
+        (pop-called nil)
+        (deleted-frame nil)
+        (focused-frame nil))
+    (unwind-protect
+        (progn
+          ;; 1. Default nil -> uses standard `pop-to-buffer'.
+          (let ((herdrel-ui-popup-child-frame nil))
+            (cl-letf (((symbol-function 'pop-to-buffer)
+                       (lambda (b &rest _) (setq pop-called b))))
+              (herdrel-ui--display-buffer buf)
+              (should (eq pop-called buf))))
+
+          ;; 2. Non-nil on GUI -> invokes `display-buffer' with `display-buffer-in-child-frame'.
+          (let ((herdrel-ui-popup-child-frame t)
+                (noninteractive nil))
+            (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+                      ((symbol-function 'herdrel-ui--popup-frame-p) (lambda (&optional _) nil))
+                      ((symbol-function 'herdrel-ui--find-popup-frame) (lambda () nil))
+                      ((symbol-function 'display-buffer)
+                       (lambda (_b action)
+                         (setq captured-action action)
+                         nil)))
+              (herdrel-ui--display-buffer buf)
+              (should (eq (car captured-action) #'display-buffer-in-child-frame))
+              (let ((params (alist-get 'child-frame-parameters (cdr captured-action))))
+                (should (eq (alist-get 'herdrel-popup params) t)))))
+
+          ;; 3. `herdrel--dismiss-popup-frame' deletes popup child-frame and refocuses parent.
+          (cl-letf (((symbol-function 'selected-frame) (lambda () 'fake-child))
+                    ((symbol-function 'frame-live-p) (lambda (f) (memq f '(fake-child fake-parent))))
+                    ((symbol-function 'frame-parameter)
+                     (lambda (f p) (and (eq f 'fake-child) (eq p 'herdrel-popup))))
+                    ((symbol-function 'frame-parent)
+                     (lambda (f) (when (eq f 'fake-child) 'fake-parent)))
+                    ((symbol-function 'delete-frame)
+                     (lambda (f &optional _) (setq deleted-frame f)))
+                    ((symbol-function 'select-frame-set-input-focus)
+                     (lambda (f &optional _) (setq focused-frame f))))
+            (should (herdrel--dismiss-popup-frame))
+            (should (eq deleted-frame 'fake-child))
+            (should (eq focused-frame 'fake-parent)))
+
+          ;; 4. `herdrel-open-terminal-display': `same-window', `fullscreen', and reuse.
+          (let* ((fake (herdrel-rf--make-fake-conn "core-19"))
+                 (herdrel--conn (plist-get fake :conn))
+                 (herdrel--state (herdrel-state-create))
+                 (herdrel--buffers (make-hash-table :test 'equal))
+                 (other (generate-new-buffer "*rf-other*")))
+            (unwind-protect
+                (cl-letf (((symbol-function 'herdrel-ensure-connected) (lambda () herdrel--conn))
+                          ((symbol-function 'herdrel-vt-sync-focus) (lambda (&rest _) nil))
+                          ((symbol-function 'herdrel-maybe-mark-seen) (lambda (&rest _) nil)))
+                  (with-current-buffer buf
+                    (setq-local herdrel-vt--channel 99)
+                    (setq-local herdrel-vt--conn herdrel--conn)
+                    (setq-local herdrel-vt--observe-p nil))
+                  (puthash "t1" buf herdrel--buffers)
+                  ;; a) `same-window' (default): switches in current window without breaking splits.
+                  (delete-other-windows)
+                  (switch-to-buffer other)
+                  (split-window-below)
+                  (should (= (length (window-list)) 2))
+                  (let ((herdrel-open-terminal-display 'same-window))
+                    (herdrel-open-terminal "t1")
+                    (should (= (length (window-list)) 2))
+                    (should (eq (window-buffer (selected-window)) buf)))
+                  ;; b) `fullscreen' when hidden -> takes full frame.
+                  (delete-other-windows)
+                  (switch-to-buffer other)
+                  (split-window-below)
+                  (let ((herdrel-open-terminal-display 'fullscreen))
+                    (herdrel-open-terminal "t1")
+                    (should (= (length (window-list)) 1))
+                    (should (eq (window-buffer (selected-window)) buf)))
+                  ;; c) `fullscreen' when already visible -> reuses window & preserves split!
+                  (let ((w2 (split-window-below)))
+                    (set-window-buffer w2 other)
+                    (select-window w2)
+                    (should (= (length (window-list)) 2))
+                    (let ((herdrel-open-terminal-display 'fullscreen))
+                      (herdrel-open-terminal "t1")
+                      (should (= (length (window-list)) 2))
+                      (should (eq (window-buffer (selected-window)) buf)))))
+              (delete-other-windows)
+              (when (buffer-live-p other) (kill-buffer other)))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here
