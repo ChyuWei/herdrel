@@ -6,12 +6,29 @@ Native Emacs frontend for [Herdr Core](https://github.com/herdrdev/herdr-core).
 
 ## Features
 
-- **Decoupled lifecycles** — Deleting a window hides the view; killing a buffer silently detaches; quitting Emacs leaves all Core terminals running; ending a program requires an explicit kill command.
-- **Single long-lived framed connection** — Multiplexes channel-0 JSON-RPC (custom `jsonrpc-connection` subclass), an independent `events.subscribe` stream, and attach channels with chunked backpressure and batched `CREDIT`.
-- **Native `libghostty-vt` rendering via `ghostel`** — Uses `ghostel`'s Bridged Terminal API (zero local subprocesses per terminal), matching Herdr App's VT engine with source-level `AUTOMATIC_INPUT` separation, WCAG 2.1 minimum-contrast adaptation for light/dark themes, `'grow-only` main-screen height resizing (with alt-screen auto-sync), and streaming cursor suppression.
-- **Agent-first navigation** — Herdr App-style grouped Agents view (`herdrel-agents` with Priority & Workspace grouping, foldable sub-agents, and urgency bubbling), customizable `tabulated-list-mode` overview (`herdrel-list`), optional built-in `child-frame` popups, metadata-rich `completing-read` (`herdrel-switch`), one-key jump to urgent/unread agents (`herdrel-next-attention`), and cross-client `herdr.seen` / `herdr.pinned` sync.
-- **Editor ↔ Agent workflows** — Send annotated code regions (`herdrel-send-region`), draft multi-line prompts in a dedicated compose buffer (`herdrel-compose`), inspect local/remote `git diff` (`herdrel-diff`), and upload files via `terminal.put_*` (`herdrel-put-file`).
-- **Emacs ecosystem native** — Respects `display-buffer-alist` (no `tab-bar` lock-in), dynamic agent-aware buffer names (`*herdrel: agy (t1)*`, preserving manual renames), `default-directory` sync from `foreground.cwd`, `project.el`, `bookmark.el`, `desktop.el`, `global-mode-string`, `notifications.el` with optional Herdr App attention sounds, optional TRAMP mapping, and optional Evil bindings.
+- **Decoupled lifecycles**
+  - Deleting a window hides the view; killing a buffer silently detaches (`CLOSE`).
+  - Quitting Emacs leaves all Core terminals running; ending a program requires an explicit kill command.
+- **Single long-lived framed connection**
+  - Multiplexes channel-0 JSON-RPC (custom `jsonrpc-connection` subclass), an independent `events.subscribe` stream, and terminal attach streams over one `hc connect` pipe.
+  - Chunked FIFO backpressure and batched `CREDIT` flow control keep Emacs responsive under heavy output.
+- **Native `libghostty-vt` rendering via `ghostel`**
+  - Bridged Terminal API (zero local subprocesses per terminal) with source-level `AUTOMATIC_INPUT` separation.
+  - WCAG 2.1 minimum-contrast adaptation for light and dark Emacs themes (`herdrel-vt-minimum-contrast`).
+  - Main-screen `'grow-only` height resize policy with automatic alt-screen size sync (`vim`/`less`/`htop`).
+  - Streaming cursor suppression and Evil cursor-refresh guard (`herdrel-vt-hide-cursor-while-streaming`).
+- **Agent-first navigation & views**
+  - Herdr App-style `herdrel-agents` view with Priority / Workspace grouping, foldable sub-agents, urgency bubbling, and relative durations.
+  - Full `tabulated-list-mode` terminal table (`herdrel-list`) with customizable columns (`herdrel-list-columns`, including `agent` and read-only `workspace`).
+  - Optional built-in `child-frame` floating popups (`herdrel-ui-popup-child-frame`) and configurable terminal opening mode (`herdrel-open-terminal-display`).
+  - Metadata-rich `completing-read` (`herdrel-switch`), one-key jump to urgent/unread agents (`herdrel-next-attention`), and cross-client `herdr.seen` / `herdr.pinned` sync.
+- **Editor ↔ Agent workflows**
+  - Send annotated code regions (`herdrel-send-region`) or draft multi-line prompts in a dedicated compose buffer (`herdrel-compose`).
+  - Inspect local/remote `git diff` in `diff-mode` (`herdrel-diff`) and upload files via `terminal.put_*` (`herdrel-put-file`).
+- **Emacs ecosystem native**
+  - Respects `display-buffer-alist` (no `tab-bar` lock-in) with dynamic agent-aware buffer names (`*herdrel: agy (t1)*`, preserving manual renames).
+  - Syncs `default-directory` from `foreground.cwd`, with `project.el`, `bookmark.el`, `desktop.el`, `global-mode-string`, and optional TRAMP / Evil support.
+  - Built-in `notifications.el` alerts plus optional Herdr App completion/blocked attention sounds (`herdrel-notify-sound`).
 
 ## Requirements
 
