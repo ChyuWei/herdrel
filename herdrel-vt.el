@@ -22,6 +22,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 (require 'subr-x)
 (require 'ghostel)
 (require 'herdrel-color)
@@ -103,6 +104,16 @@ The cursor is restored once output pauses for this duration, immediately
 when the user types, or upon entering copy/Emacs read-only mode."
   :type '(choice (const :tag "Disabled" nil)
                  (number :tag "Quiet seconds before restoring cursor"))
+  :group 'herdrel)
+
+(defcustom herdrel-vt-osc52-agents nil
+  "List of agent/program names allowed to write clipboard via OSC 52, or nil.
+When non-nil (e.g. `(\"codex\" \"claude\")'), enables `ghostel-enable-osc52'
+buffer-locally for terminals matching `status.app', `template', or
+`foreground.name' (case-insensitively), and disables it for other terminals.
+When nil, leaves `ghostel-enable-osc52' untouched."
+  :type '(choice (const :tag "Use `ghostel-enable-osc52' as-is" nil)
+                 (repeat :tag "Allowed agent/program names" string))
   :group 'herdrel)
 
 ;;; Buffer-local state
@@ -798,6 +809,26 @@ Includes custom/Core name and agent (`status.app'/`template'/`foreground.name').
             (rename-buffer desired t))
           (setq herdrel-vt--managed-buffer-name (buffer-name buffer)))))))
 
+(defun herdrel-vt-sync-osc52 (buffer record)
+  "Sync buffer-local `ghostel-enable-osc52' in BUFFER from RECORD.
+Does nothing when `herdrel-vt-osc52-agents' is nil."
+  (when (and herdrel-vt-osc52-agents (buffer-live-p buffer) record)
+    (let* ((status (plist-get record :status))
+           (fg (plist-get record :foreground))
+           (cands (delq nil (list (and (listp status) (plist-get status :app))
+                                  (plist-get record :template)
+                                  (and (listp fg) (plist-get fg :name)))))
+           (allowed (seq-some
+                     (lambda (name)
+                       (and (stringp name)
+                            (seq-some (lambda (a)
+                                        (and (stringp a)
+                                             (equal (downcase name) (downcase a))))
+                                      herdrel-vt-osc52-agents)))
+                     cands)))
+      (with-current-buffer buffer
+        (setq-local ghostel-enable-osc52 (and allowed t))))))
+
 (defun herdrel-vt-sync-cwd (buffer cwd &optional remote-machine)
   "Update BUFFER's `default-directory' from Core CWD.
 Uses CWD directly for local terminals, or its TRAMP mapping when
@@ -996,7 +1027,8 @@ RESUMED joins passively without claiming size ownership."
         (with-current-buffer buf
           (if (or (null buffer) prev-managed)
               (herdrel-vt-sync-buffer-name buf term-rec)
-            (setq-local herdrel-vt--managed-buffer-name buf-name)))
+            (setq-local herdrel-vt--managed-buffer-name buf-name))
+          (herdrel-vt-sync-osc52 buf term-rec))
         (when-let* ((cwd (or (plist-get (plist-get term-rec :foreground) :cwd)
                              (plist-get term-rec :cwd))))
           (herdrel-vt-sync-cwd buf cwd

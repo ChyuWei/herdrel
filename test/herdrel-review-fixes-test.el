@@ -1349,5 +1349,36 @@
               (should-not herdrel-agents--dirty)))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
+(ert-deftest herdrel-fix-26-per-agent-osc52-allowlist ()
+  "`herdrel-vt-osc52-agents' enables `ghostel-enable-osc52' only for allowlisted agents."
+  (let* ((orig-global ghostel-enable-osc52)
+         (kill-ring nil)
+         (herdrel-vt-osc52-agents '("codex" "claude"))
+         (b-codex (ghostel-make-terminal "*rf-osc52-codex*" 10 40))
+         (b-shell (ghostel-make-terminal "*rf-osc52-shell*" 10 40))
+         (seq (unibyte-string 27 ?\] ?5 ?2 ?\; ?c ?\; ?a ?G ?V ?s ?b ?G ?8 ?= 7)))
+    (unwind-protect
+        (progn
+          (setq ghostel-enable-osc52 nil)
+          (herdrel-vt-sync-osc52 b-shell '(:foreground (:name "zsh")))
+          (herdrel-vt-sync-osc52 b-codex '(:status (:app "Codex")))
+          (should-not (buffer-local-value 'ghostel-enable-osc52 b-shell))
+          (should (buffer-local-value 'ghostel-enable-osc52 b-codex))
+          ;; Disallowed shell OSC 52 is ignored; allowed Codex OSC 52 writes kill-ring.
+          (with-current-buffer b-shell
+            (ghostel-write-output seq))
+          (accept-process-output nil 0.05)
+          (should (null kill-ring))
+          (with-current-buffer b-codex
+            (ghostel-write-output seq))
+          (accept-process-output nil 0.05)
+          (should (equal (car kill-ring) "hello"))
+          ;; Transitioning away from allowlisted agent revokes OSC 52 on that buffer.
+          (herdrel-vt-sync-osc52 b-codex '(:foreground (:name "bash")))
+          (should-not (buffer-local-value 'ghostel-enable-osc52 b-codex)))
+      (setq ghostel-enable-osc52 orig-global)
+      (when (buffer-live-p b-codex) (kill-buffer b-codex))
+      (when (buffer-live-p b-shell) (kill-buffer b-shell)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

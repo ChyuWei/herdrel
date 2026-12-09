@@ -161,6 +161,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-vt-main-screen-rows-resize` | `'grow-only` | Height-only main-screen resize policy (`'grow-only`, `'ignore`, `'always`, or positive defer seconds); entering alt-screen always syncs exact dimensions |
 | `herdrel-vt-minimum-contrast` | `4.5` | Minimum WCAG 2.1 contrast ratio enforced on low-contrast foregrounds (keeps CLI output legible on light themes without darkening the background), or `nil` to disable |
 | `herdrel-vt-hide-cursor-while-streaming` | `0.15` | Quiet delay (seconds) to hide the Emacs cursor during active output bursts (guards Evil cursor refresh too), or `nil` to disable |
+| `herdrel-vt-osc52-agents` | `nil` | Optional allowlist of agent/program names (e.g. `'("codex" "claude")`) permitted to write clipboard via OSC 52 buffer-locally (`nil` leaves `ghostel-enable-osc52` as-is) |
 | `herdrel-vt-readonly-goto-address` | `t` | Enable `goto-address-mode` in read-only Copy/Emacs terminal modes |
 
 **UI, Notifications, Remote & Ecosystem**
@@ -244,10 +245,14 @@ By default, `herdrel` inherits your environment and shares the `default` Core se
 
 Modern TUIs copy selected text via **OSC 52** escape sequences (for example Codex's `C-c` / `RET` copy actions). `ghostel` disables OSC 52 by default for security (`ghostel-enable-osc52` is `nil`), silently ignoring those clipboard writes.
 
-Enable OSC 52 in your `ghostel` configuration if you trust the terminals you run:
+Enable OSC 52 only for trusted agents (recommended) or globally in `ghostel`:
 
 ```elisp
-(setopt ghostel-enable-osc52 t)
+;; Recommended: allow OSC 52 only in buffers running listed agents/programs
+(setopt herdrel-vt-osc52-agents '("codex" "claude"))
+
+;; Or allow OSC 52 globally for all ghostel terminals:
+;; (setopt ghostel-enable-osc52 t)
 ```
 
 Alternatively, press **`C-c C-t`** to enter `ghostel-copy-mode` (which bypasses terminal mouse tracking) and copy with **`M-w`** / **`C-w`**.

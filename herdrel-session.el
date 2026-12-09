@@ -438,10 +438,11 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                     (member type '("foreground" "created" "restarted")))
            (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
                                 (herdrel-address-machine addr)))
-         ;; Keep buffer name synced with agent / custom terminal name.
+         ;; Keep buffer name & per-agent OSC 52 allowlist synced.
          (when (and buf rec
                     (member type '("foreground" "status" "labels" "created" "restarted")))
-           (herdrel-vt-sync-buffer-name buf rec))
+           (herdrel-vt-sync-buffer-name buf rec)
+           (herdrel-vt-sync-osc52 buf rec))
          ;; Status transition hook.
          (when (and addr rec (member type '("status" "turn" "labels" "created" "restarted")))
            (let ((prev (gethash addr herdrel--last-status))
@@ -468,7 +469,8 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                      (buf (herdrel--live-buffer addr)))
            (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
                                 (herdrel-address-machine addr))
-           (herdrel-vt-sync-buffer-name buf rec))))
+           (herdrel-vt-sync-buffer-name buf rec)
+           (herdrel-vt-sync-osc52 buf rec))))
       ('closed
        (when (and herdrel--conn (not herdrel--manual-disconnect))
          (herdrel--shutdown-conn)
