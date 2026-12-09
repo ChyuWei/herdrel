@@ -1143,5 +1143,211 @@
                                  "#dddddd")))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-21-core-identity-guards-compose-bookmark-desktop-dnd ()
+  "Compose, bookmark, desktop restore, and drag-and-drop refuse cross-Core mismatches."
+  (let* ((herdrel--core-id "core-a")
+         (sent nil)
+         (opened nil)
+         (uploaded nil)
+         (vt-buf (generate-new-buffer "*rf-core-a-vt*"))
+         (tmp-file (make-temp-file "herdrel-dnd-")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-ensure-connected) (lambda () t))
+                  ((symbol-function 'herdrel-send-text)
+                   (lambda (addr text) (push (list herdrel--core-id addr text) sent)))
+                  ((symbol-function 'herdrel-open-terminal)
+                   (lambda (addr &rest _) (push (list herdrel--core-id addr) opened) vt-buf))
+                  ((symbol-function 'herdrel-put-local-file)
+                   (lambda (addr f) (push (list herdrel--core-id addr f) uploaded)
+                     (list :path "/remote/x")))
+                  ((symbol-function 'pop-to-buffer) (lambda (b &rest _) b)))
+          ;; 1. Compose created on Core A, then Core switches to Core B -> must refuse send.
+          (herdrel-compose "t1")
+          (with-current-buffer "*herdrel-compose: t1*"
+            (insert "secret prompt for A")
+            (let ((herdrel--core-id "core-b"))
+              (should-error (herdrel-compose-send) :type 'user-error)
+              (should (null sent))
+              ;; Rebinding on Core B allows send explicitly.
+              (herdrel-compose-change-target "t1")
+              (herdrel-compose-send)
+              (should (equal sent '(("core-b" "t1" "secret prompt for A"))))))
+
+          ;; 2. Bookmark & desktop record from Core A refused on Core B, accepted on Core A.
+          (with-current-buffer vt-buf
+            (setq-local herdrel-vt--address "t1")
+            (setq-local herdrel-vt--core-id "core-a")
+            (setq-local herdrel-vt--observe-p nil)
+            (let ((bm (herdrel-bookmark-make-record))
+                  (dt (herdrel-desktop-save-buffer "/tmp")))
+              (let ((herdrel--core-id "core-b"))
+                (should-error (herdrel-bookmark-jump bm) :type 'user-error)
+                (should-not (herdrel-desktop-restore-buffer nil "*vt*" dt))
+                (should (null opened)))
+              ;; Matching Core A succeeds.
+              (herdrel-bookmark-jump bm)
+              (should (equal opened '(("core-a" "t1"))))))
+
+          ;; 3. Drag-and-drop into Core A VT buffer after switching to Core B must refuse upload.
+          (with-current-buffer vt-buf
+            (let ((herdrel--core-id "core-b"))
+              (should-error (herdrel--handle-dropped-files (list tmp-file)) :type 'user-error)
+              (should (null uploaded)))))
+      (when (get-buffer "*herdrel-compose: t1*") (kill-buffer "*herdrel-compose: t1*"))
+      (when (buffer-live-p vt-buf) (kill-buffer vt-buf))
+      (ignore-errors (delete-file tmp-file)))))
+
+(ert-deftest herdrel-fix-22-missed-late-normal-close-reattaches ()
+  "Late normal CLOSE arriving after `missed' snapshot still reattaches live buffer."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-22"))
+         (conn (plist-get fake :conn))
+         (tr (plist-get fake :transport))
+         (herdrel--conn conn)
+         (herdrel--core-id "core-22")
+         (herdrel--state (herdrel-state-create))
+         (herdrel--buffers (make-hash-table :test 'equal))
+         (reattaches nil)
+         (buf (ghostel-make-terminal "*rf-missed-close*" 24 80)))
+    (setf (herdrel-state-channel herdrel--state) 1)
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-refresh-doc) (lambda () nil))
+                  ((symbol-function 'herdrel-refresh-machines) (lambda () nil))
+                  ((symbol-function 'herdrel--reattach-buffer)
+                   (lambda (addr b resumed)
+                     (push (list addr b resumed) reattaches)
+                     (with-current-buffer b (setq herdrel-vt--channel 20)))))
+          (herdrel-vt--configure-buffer buf conn "t1" 10 :on-close #'herdrel--on-vt-close)
+          (puthash "t1" buf herdrel--buffers)
+          (herdrel-state-apply-snapshot
+           herdrel--state
+           '(:seq 2 :terminals [(:address "t1" :state "live")]))
+
+          ;; 1. `missed' arrives while old attach channel 10 is still open.
+          (herdrel--on-missed herdrel--state 2)
+          (accept-process-output nil 0.03)
+          ;; Still attached on old channel 10 -> not prematurely torn down yet.
+          (should (null reattaches))
+          (should (eq (buffer-local-value 'herdrel-vt--reattach-on-close buf) conn))
+
+          ;; 2. Old channel 10 finishes draining and receives normal empty CLOSE.
+          (herdrel-transport-feed-bytes
+           tr (herdrel-transport-encode-frame 10 herdrel-frame-close (unibyte-string)))
+          (herdrel-vt--flush-queue buf)
+          (accept-process-output nil 0.03)
+          (should (= (length reattaches) 1))
+          (should (eql (buffer-local-value 'herdrel-vt--channel buf) 20))
+
+          ;; 3. Normal exit (finished) clears flag and does NOT reattach on CLOSE.
+          (setq reattaches nil)
+          (herdrel-vt--configure-buffer buf conn "t1" 20 :on-close #'herdrel--on-vt-close)
+          (herdrel--on-missed herdrel--state 3)
+          (herdrel-state-apply-snapshot
+           herdrel--state
+           '(:seq 4 :terminals [(:address "t1" :state "finished" :reason "exit")]))
+          (herdrel-transport-feed-bytes
+           tr (herdrel-transport-encode-frame 20 herdrel-frame-close (unibyte-string)))
+          (herdrel-vt--flush-queue buf)
+          (accept-process-output nil 0.03)
+          (should (null reattaches)))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest herdrel-fix-23-contrast-preserves-original-colors-across-themes ()
+  "Theme switch from light to dark restores Ghostel's exact original foreground color."
+  (with-temp-buffer
+    (insert (propertize "light-text" 'face '(:foreground "#eeeeee")))
+    ;; 1. Light theme (#ffffff): #eeeeee gets darkened to meet 4.5:1.
+    (herdrel-color-apply-region-contrast (point-min) (point-max) "#111111" "#ffffff" 4.5)
+    (let ((fg-light (plist-get (get-text-property (point-min) 'face) :foreground)))
+      (should-not (equal fg-light "#eeeeee"))
+      (should (get-text-property (point-min) 'herdrel-contrast-orig)))
+
+    ;; 2. Switch to dark theme (#000000): original #eeeeee is restored losslessly!
+    (herdrel-color-apply-region-contrast (point-min) (point-max) "#eeeeee" "#000000" 4.5)
+    (should (equal (plist-get (get-text-property (point-min) 'face) :foreground) "#eeeeee"))
+    (should-not (get-text-property (point-min) 'herdrel-contrast-orig))
+
+    ;; 3. Ghostel repainting a new face invalidates stale `herdrel-contrast-orig'.
+    (herdrel-color-apply-region-contrast (point-min) (point-max) "#111111" "#ffffff" 4.5)
+    (put-text-property (point-min) (point-max) 'face '(:foreground "#228822"))
+    (herdrel-color-apply-region-contrast (point-min) (point-max) "#eeeeee" "#000000" 4.5)
+    (should (equal (plist-get (get-text-property (point-min) 'face) :foreground) "#228822"))))
+
+(ert-deftest herdrel-fix-24-transport-chunked-large-frame-and-multi-frame ()
+  "Chunked large binary frames and glued multi-frame reads decode losslessly in O(N)."
+  (let* ((ch0-msgs nil)
+         (stream-msgs nil)
+         (tr (herdrel-transport-start
+              :send-fn #'ignore
+              :on-channel0 (lambda (p) (push p ch0-msgs)))))
+    (herdrel-transport-set-framed tr)
+    (herdrel-transport-register-channel
+     tr 7 (lambda (k p) (push (cons k p) stream-msgs)))
+    ;; 1. Large 256 KiB payload delivered in 8 KiB chunks.
+    (let* ((big (make-string (* 256 1024) ?A))
+           (wire (herdrel-transport-encode-frame 0 herdrel-frame-data big))
+           (len (string-bytes wire))
+           (pos 0))
+      (while (< pos len)
+        (let ((end (min len (+ pos 8192))))
+          (herdrel-transport-feed-bytes tr (substring wire pos end))
+          (setq pos end)))
+      (should (= (length ch0-msgs) 1))
+      (should (equal (car ch0-msgs) big))
+      (should (= (herdrel-transport-rx-bytes tr) 0)))
+    ;; 2. Multiple frames glued together with header split across 1-byte boundaries.
+    (let* ((f1 (herdrel-transport-encode-frame 7 herdrel-frame-data (unibyte-string ?h ?i)))
+           (f2 (herdrel-transport-encode-frame 7 herdrel-frame-data (unibyte-string ?o ?k)))
+           (both (concat f1 f2)))
+      (herdrel-transport-feed-bytes tr (substring both 0 4))
+      (herdrel-transport-feed-bytes tr (substring both 4))
+      (should (equal (nreverse stream-msgs)
+                     (list (cons herdrel-frame-data (unibyte-string ?h ?i))
+                           (cons herdrel-frame-data (unibyte-string ?o ?k)))))
+      (should (= (herdrel-transport-rx-bytes tr) 0)))))
+
+(ert-deftest herdrel-fix-25-overview-linear-grouping-and-hidden-refresh-defer ()
+  "Overview preserves order in linear time and defers hidden refreshes until redisplay."
+  (let* ((st (herdrel-state-create))
+         (herdrel--state st)
+         (herdrel--doc nil)
+         (herdrel--conn nil)
+         (herdrel-agents--changed (make-hash-table :test 'equal))
+         (recs nil))
+    (dotimes (i 100)
+      (let* ((addr (format "t%03d" i))
+             (rec (list :address addr :state "live" :turn 1
+                        :status (list :state "working" :app "agy")
+                        :labels (list :where "MonoSpace / Main"))))
+        (puthash addr rec (herdrel-state-terminals st))
+        (push rec recs)))
+    (setq recs (nreverse recs))
+    (setf (herdrel-state-order st) (mapcar (lambda (r) (plist-get r :address)) recs))
+    ;; Workspace grouping preserves exact insertion order across 100 items.
+    (let* ((model (herdrel-agents--build-groups recs t nil 1000.0))
+           (members (plist-get (car (plist-get model :groups)) :members)))
+      (should (= (length members) 100))
+      (should (equal (plist-get (caar members) :address) "t000"))
+      (should (equal (plist-get (car (nth 99 members)) :address) "t099")))
+
+    ;; Hidden buffer skips automatic refresh and flushes on pre-redisplay.
+    (let ((buf (get-buffer-create "*herdrel-agents*"))
+          (renders 0)
+          (orig-render (symbol-function 'herdrel-agents--render)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) nil))
+                    ((symbol-function 'herdrel-agents--render)
+                     (lambda ()
+                       (setq renders (1+ renders))
+                       (funcall orig-render))))
+            (with-current-buffer buf
+              (herdrel-agents-mode)
+              (herdrel-agents-refresh)
+              (should (= renders 0))
+              (should herdrel-agents--dirty)
+              (herdrel-agents--on-pre-redisplay nil)
+              (should (= renders 1))
+              (should-not herdrel-agents--dirty)))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

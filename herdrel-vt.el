@@ -158,6 +158,8 @@ when the user types, or upon entering copy/Emacs read-only mode."
 (defvar-local herdrel-vt--uncredited-bytes 0 "Consumed DATA bytes pending CREDIT return.")
 (defvar-local herdrel-vt--resize-timer nil "Debounce timer for outbound RESIZE / FACTS.size.")
 (defvar-local herdrel-vt--pending-resize nil "Debounced (COLS . ROWS) awaiting send.")
+(defvar-local herdrel-vt--reattach-on-close nil
+  "Connection for which a subsequent Core CLOSE should trigger reattach.")
 (defvar-local herdrel-vt--on-close-fn nil "Optional callback (fn BUF REASON) on stream CLOSE.")
 (defvar-local herdrel-vt--on-lost-fn nil "Optional callback (fn BUF EVENT) on transport loss.")
 
@@ -849,6 +851,7 @@ REMOTE-MACHINE is listed in `herdrel-machine-tramp-alist'."
         (herdrel-vt--cancel-timer herdrel-vt--resize-timer)
         (herdrel-vt--restore-stream-cursor buf nil)
         (setq herdrel-vt--attach-id nil
+              herdrel-vt--reattach-on-close nil
               herdrel-vt--passive-focus-pending nil
               herdrel-vt--rx-queue nil
               herdrel-vt--rx-tail nil
@@ -898,6 +901,7 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
        herdrel-vt--rx-tail nil
        herdrel-vt--rx-bytes 0
        herdrel-vt--uncredited-bytes 0
+       herdrel-vt--reattach-on-close nil
        herdrel-vt--on-close-fn on-close
        herdrel-vt--on-lost-fn on-lost
        ghostel-pty-out-function (if observe #'ignore (herdrel-vt--make-user-input-fn))

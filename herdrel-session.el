@@ -325,6 +325,12 @@ RESUMED overrides `:resumed' (defaults to `(not observe)')."
                        :resumed (if (eq resumed 'auto) (not obs) resumed)
                        :on-close #'herdrel--on-vt-close)))
 
+(defun herdrel--terminal-attachable-p (rec)
+  "Return non-nil when terminal record REC is live and ready to attach."
+  (and rec
+       (equal (plist-get rec :state) "live")
+       (not (member (plist-get rec :reason) '("signaled" "spawn_pending")))))
+
 (defun herdrel--reattach-open-buffers ()
   "Reattach detached live Emacs VT buffers belonging to the current Core.
 Skips buffers already attached on the active connection and refuses to
@@ -346,8 +352,7 @@ attach buffers whose `herdrel-vt--core-id' belongs to a different Core."
          ((and buf-core herdrel--core-id (not (equal buf-core herdrel--core-id)))
           (message "herdrel: skipping reattach of %s (buffer belongs to Core %s, connected to %s)"
                    addr buf-core herdrel--core-id))
-         ((and rec (equal (plist-get rec :state) "live")
-               (not (member (plist-get rec :reason) '("signaled" "spawn_pending"))))
+         ((herdrel--terminal-attachable-p rec)
           (condition-case err
               (herdrel--reattach-buffer addr buf 'auto)
             (error
@@ -355,20 +360,35 @@ attach buffers whose `herdrel-vt--core-id' belongs to a different Core."
                       addr (error-message-string err))))))))))
 
 (defun herdrel--on-vt-close (buffer reason)
-  "Handle Core CLOSING an attach stream for BUFFER with REASON."
-  (let ((addr (buffer-local-value 'herdrel-vt--address buffer))
-        (conn (buffer-local-value 'herdrel-vt--conn buffer)))
-    (when (and (equal (and (listp reason) (plist-get reason :reason)) "size_control_lost")
-               (herdrel-connected-p)
-               (eq conn herdrel--conn)
-               (buffer-live-p buffer)
-               addr)
-      (run-at-time 0 nil
-                   (lambda ()
-                     (when (and (buffer-live-p buffer)
-                                (herdrel-connected-p)
-                                (eq conn herdrel--conn))
-                       (ignore-errors (herdrel--reattach-buffer addr buffer nil))))))))
+  "Handle Core CLOSING an attach stream for BUFFER with REASON.
+Reattaches on `size_control_lost', or when a previous `missed' event flagged
+the buffer for recovery and the terminal is still live on the active Core."
+  (when (buffer-live-p buffer)
+    (let* ((addr (buffer-local-value 'herdrel-vt--address buffer))
+           (conn (buffer-local-value 'herdrel-vt--conn buffer))
+           (lost-sc (equal (and (listp reason) (plist-get reason :reason))
+                           "size_control_lost"))
+           (after-missed (eq (buffer-local-value 'herdrel-vt--reattach-on-close buffer)
+                             conn)))
+      (with-current-buffer buffer
+        (setq herdrel-vt--reattach-on-close nil))
+      (when (and (or lost-sc after-missed)
+                 (herdrel-connected-p)
+                 (eq conn herdrel--conn)
+                 addr)
+        (run-at-time
+         0 nil
+         (lambda ()
+           (when (and (buffer-live-p buffer)
+                      (herdrel-connected-p)
+                      (eq conn herdrel--conn)
+                      (null (buffer-local-value 'herdrel-vt--channel buffer))
+                      (or lost-sc
+                          (herdrel--terminal-attachable-p
+                           (and herdrel--state
+                                (herdrel-state-terminal herdrel--state addr)))))
+             (ignore-errors
+               (herdrel--reattach-buffer addr buffer (if lost-sc nil 'auto))))))))))
 
 (defun herdrel--on-disconnect (conn event)
   "Handle unexpected drop EVENT of the active Core connection CONN."
@@ -429,6 +449,10 @@ Signals `user-error' if the buffer belongs to a different Core instance."
              (unless (equal prev cur)
                (puthash addr cur herdrel--last-status)
                (run-hook-with-args 'herdrel-status-change-hook addr prev cur rec))))
+         ;; Clear stale `missed' reattach flag once a terminal finishes.
+         (when (and buf rec (equal (plist-get rec :state) "finished"))
+           (with-current-buffer buf
+             (setq herdrel-vt--reattach-on-close nil)))
          ;; Turn finished: fire hook & mark seen if user is actively viewing it.
          (when (and addr rec (equal type "turn"))
            (let ((turn (plist-get rec :turn)))
@@ -467,8 +491,20 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                      (herdrel--schedule-ui-refresh))))))
 
 (defun herdrel--on-missed (state _seq)
-  "Refetch watched documents and recover detached buffers for STATE after `missed'."
+  "Refetch watched documents and recover detached buffers for STATE after `missed'.
+Marks currently-attached live buffers for reattach if their old attach stream
+subsequently drains and closes while the terminal is still live."
   (when (and (eq state herdrel--state) (herdrel-connected-p))
+    (let ((conn herdrel--conn))
+      (maphash (lambda (addr buf)
+                 (when (and (buffer-live-p buf)
+                            (buffer-local-value 'herdrel-vt--channel buf)
+                            (eq (buffer-local-value 'herdrel-vt--conn buf) conn)
+                            (herdrel--terminal-attachable-p
+                             (herdrel-state-terminal state addr)))
+                   (with-current-buffer buf
+                     (setq herdrel-vt--reattach-on-close conn))))
+               herdrel--buffers))
     (run-at-time 0 nil
                  (lambda ()
                    (when (and (eq state herdrel--state) (herdrel-connected-p))

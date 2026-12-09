@@ -177,6 +177,8 @@ With prefix arg, also prompt for an accompanying INSTRUCTION."
 
 (defvar-local herdrel-compose--target nil
   "Target Core terminal address for the current compose buffer.")
+(defvar-local herdrel-compose--core-id nil
+  "Core instance ID bound to `herdrel-compose--target'.")
 
 (defvar herdrel-compose-mode-map
   (let ((map (make-sparse-keymap)))
@@ -202,15 +204,23 @@ With prefix arg, also prompt for an accompanying INSTRUCTION."
 (defun herdrel-compose-change-target (address)
   "Switch the target Core terminal of the current compose buffer to ADDRESS."
   (interactive (list (herdrel-read-terminal "New target terminal: " t)))
-  (setq herdrel-compose--target address)
+  (setq herdrel-compose--target address
+        herdrel-compose--core-id herdrel--core-id)
   (herdrel-compose--update-header)
   (message "herdrel: compose target -> %s" address))
 
 (defun herdrel-compose-send ()
   "Send the current compose buffer contents to its target terminal and close."
   (interactive)
+  (herdrel-ensure-connected)
   (unless herdrel-compose--target
-    (setq herdrel-compose--target (herdrel-read-terminal "Send to terminal: " t)))
+    (setq herdrel-compose--target (herdrel-read-terminal "Send to terminal: " t)
+          herdrel-compose--core-id herdrel--core-id))
+  (when (and herdrel-compose--core-id herdrel--core-id
+             (not (equal herdrel-compose--core-id herdrel--core-id)))
+    (user-error
+     "Compose target %s belongs to Core %s, not active Core %s (use C-c C-t to rebind)"
+     herdrel-compose--target herdrel-compose--core-id herdrel--core-id))
   (let ((addr herdrel-compose--target)
         (text (string-trim (buffer-substring-no-properties (point-min) (point-max)))))
     (when (string-empty-p text)
@@ -232,14 +242,17 @@ If a region is active, pre-populates the buffer with the formatted region."
   (interactive
    (list (or (herdrel--current-buffer-address)
              (herdrel-read-terminal "Compose prompt for terminal: " t))))
-  (let* ((prefill (when (use-region-p)
+  (let* ((core-id (or (and (boundp 'herdrel-vt--core-id) herdrel-vt--core-id)
+                      herdrel--core-id))
+         (prefill (when (use-region-p)
                     (concat (herdrel-format-region-context
                              (region-beginning) (region-end))
                             "\n\n")))
          (buf (get-buffer-create (format "*herdrel-compose: %s*" address))))
     (with-current-buffer buf
       (herdrel-compose-mode)
-      (setq herdrel-compose--target address)
+      (setq herdrel-compose--target address
+            herdrel-compose--core-id core-id)
       (herdrel-compose--update-header)
       (when prefill
         (erase-buffer)
@@ -339,6 +352,7 @@ When LIVE-ONLY is non-nil, include only live terminals."
          (grp (and rec (herdrel-terminal-group rec))))
     `(,(format "herdrel:%s" addr)
       (herdrel-address . ,addr)
+      (herdrel-core-id . ,herdrel-vt--core-id)
       (herdrel-observe . ,(and herdrel-vt--observe-p t))
       (herdrel-group . ,grp)
       (handler . herdrel-bookmark-jump))))
@@ -347,10 +361,14 @@ When LIVE-ONLY is non-nil, include only live terminals."
 (defun herdrel-bookmark-jump (bookmark)
   "Restore and display the Herdr Core terminal stored in BOOKMARK."
   (let ((addr (bookmark-prop-get bookmark 'herdrel-address))
+        (core-id (bookmark-prop-get bookmark 'herdrel-core-id))
         (obs (bookmark-prop-get bookmark 'herdrel-observe)))
     (unless (stringp addr)
       (error "Invalid herdrel bookmark: missing `herdrel-address'"))
     (herdrel-ensure-connected)
+    (when (and core-id herdrel--core-id (not (equal core-id herdrel--core-id)))
+      (user-error "Bookmark %s belongs to Core %s, not active Core %s"
+                  addr core-id herdrel--core-id))
     (herdrel-open-terminal addr :observe obs :resumed (not obs))))
 
 ;;;###autoload
@@ -358,7 +376,8 @@ When LIVE-ONLY is non-nil, include only live terminals."
   "Return auxiliary `desktop.el' save data for the current `herdrel' VT buffer."
   (when herdrel-vt--address
     (list :address herdrel-vt--address
-          :observe (and herdrel-vt--observe-p t))))
+          :observe (and herdrel-vt--observe-p t)
+          :core-id herdrel-vt--core-id)))
 
 ;;;###autoload
 (defun herdrel-desktop-restore-buffer (file-name buffer-name misc-data)
@@ -367,8 +386,11 @@ Delegates FILE-NAME, BUFFER-NAME, and MISC-DATA to
 `ghostel-desktop-restore-buffer' when MISC-DATA is not a `herdrel' record."
   (if-let* ((addr (and (listp misc-data) (plist-get misc-data :address))))
       (condition-case err
-          (progn
+          (let ((core-id (plist-get misc-data :core-id)))
             (herdrel-ensure-connected)
+            (when (and core-id herdrel--core-id (not (equal core-id herdrel--core-id)))
+              (error "Saved terminal %s belongs to Core %s, not active Core %s"
+                     addr core-id herdrel--core-id))
             (herdrel-open-terminal addr
                                    :observe (plist-get misc-data :observe)
                                    :resumed (not (plist-get misc-data :observe))))
@@ -638,9 +660,12 @@ remote path into the terminal."
 ;;;###autoload
 (defun herdrel--handle-dropped-files (files)
   "Handler for `ghostel-send-files-function' uploading dropped/pasted FILES."
-  (when (and (boundp 'herdrel-vt--address) herdrel-vt--address)
-    (let ((addr herdrel-vt--address)
-          (paths nil))
+  (when-let* ((addr (herdrel--current-buffer-address)))
+    (unless (and herdrel-vt--conn herdrel-vt--channel
+                 (eq herdrel-vt--conn herdrel--conn)
+                 (not herdrel-vt--observe-p))
+      (user-error "Terminal %s is detached, read-only, or on an inactive Core" addr))
+    (let ((paths nil))
       (dolist (f files)
         (when (file-readable-p f)
           (let* ((res (herdrel-put-local-file addr f))
@@ -649,7 +674,9 @@ remote path into the terminal."
               (push (shell-quote-argument p) paths)))))
       (when paths
         (let ((joined (string-join (nreverse paths) " ")))
-          (when (and herdrel-vt--conn herdrel-vt--channel (not herdrel-vt--observe-p))
+          (when (and herdrel-vt--conn herdrel-vt--channel
+                     (eq herdrel-vt--conn herdrel--conn)
+                     (not herdrel-vt--observe-p))
             (herdrel-transport-send-data
              (herdrel-rpc--transport herdrel-vt--conn)
              herdrel-vt--channel
@@ -687,7 +714,7 @@ terminals reads via Core `file.read'."
                                   line-str))
                             (string-to-number (match-string 1 line-str))))))
       (unless file (user-error "No URL or file reference at point"))
-      (let* ((addr (and (boundp 'herdrel-vt--address) herdrel-vt--address))
+      (let* ((addr (herdrel--current-buffer-address))
              (mach (and addr (herdrel-address-machine addr)))
              (cwd (and addr herdrel--state
                        (when-let* ((r (herdrel-state-terminal herdrel--state addr)))

@@ -121,8 +121,12 @@
   (stderr-buffer nil :documentation "Hidden buffer capturing `hc connect' stderr.")
   (framed nil :documentation "Non-nil once switched from plain mode to framed mode.")
   (closed nil :documentation "Non-nil once transport has disconnected or been closed.")
-  (rx-buffer (unibyte-string) :documentation "Unparsed unibyte bytes received so far.")
+  (rx-chunks nil :documentation "Reversed list of unparsed unibyte chunks.")
+  (rx-bytes 0 :documentation "Total unparsed unibyte bytes queued in `rx-chunks'.")
+  (rx-need nil :documentation "Cached byte length of next framed message, or nil.")
+  (rx-has-nl nil :documentation "Non-nil when plain-mode `rx-chunks' contains LF.")
   (pending-chunks nil :documentation "Queued chunks received during reentrant filter calls.")
+  (pending-tail nil :documentation "Tail cons cell of `pending-chunks' for O(1) enqueue.")
   (in-filter nil :documentation "Non-nil while processing incoming bytes.")
   (on-channel0 nil :documentation "Callback (fn UNIBYTE-JSON) for channel 0 / plain messages.")
   (on-disconnect nil :documentation "Callback (fn TRANSPORT EVENT) when transport closes.")
@@ -245,15 +249,55 @@ the corresponding event is delivered cleanly."
 
 ;;; Mode transition & incremental parser
 
+(defun herdrel-transport--rx-push (transport chunk)
+  "Append unibyte CHUNK to TRANSPORT's RX accumulator in O(1)."
+  (let ((len (string-bytes chunk)))
+    (when (> len 0)
+      (push chunk (herdrel-transport-rx-chunks transport))
+      (setf (herdrel-transport-rx-bytes transport)
+            (+ (herdrel-transport-rx-bytes transport) len))
+      (when (and (not (herdrel-transport-framed transport))
+                 (not (herdrel-transport-rx-has-nl transport))
+                 (cl-position ?\n chunk))
+        (setf (herdrel-transport-rx-has-nl transport) t)))))
+
+(defun herdrel-transport--rx-flatten (transport)
+  "Return TRANSPORT's accumulated RX chunks as a single unibyte string."
+  (let ((chunks (herdrel-transport-rx-chunks transport)))
+    (cond
+     ((null chunks) (unibyte-string))
+     ((null (cdr chunks)) (car chunks))
+     (t
+      (let ((flat (apply #'concat (nreverse chunks))))
+        (setf (herdrel-transport-rx-chunks transport) (list flat))
+        flat)))))
+
+(defun herdrel-transport--rx-set (transport buf offset &optional need)
+  "Replace TRANSPORT's RX accumulator with BUF from OFFSET and cached NEED."
+  (let ((rem (- (string-bytes buf) offset)))
+    (if (> rem 0)
+        (let ((tail (if (= offset 0) buf (substring buf offset))))
+          (setf (herdrel-transport-rx-chunks transport) (list tail)
+                (herdrel-transport-rx-bytes transport) rem
+                (herdrel-transport-rx-has-nl transport)
+                (and (not (herdrel-transport-framed transport))
+                     (not (null (cl-position ?\n tail))))))
+      (setf (herdrel-transport-rx-chunks transport) nil
+            (herdrel-transport-rx-bytes transport) 0
+            (herdrel-transport-rx-has-nl transport) nil))
+    (setf (herdrel-transport-rx-need transport) need)))
+
 (defun herdrel-transport-set-framed (transport)
   "Switch TRANSPORT from plain line mode to binary framed mode.
 Any already-buffered bytes remaining after the plain `hello' reply
 are parsed immediately as binary frames."
   (unless (herdrel-transport-framed transport)
-    (setf (herdrel-transport-framed transport) t)
+    (setf (herdrel-transport-framed transport) t
+          (herdrel-transport-rx-need transport) nil
+          (herdrel-transport-rx-has-nl transport) nil)
     ;; If called outside an active drain loop, drain any glued framed bytes now.
     (when (and (not (herdrel-transport-in-filter transport))
-               (> (string-bytes (herdrel-transport-rx-buffer transport)) 0))
+               (> (herdrel-transport-rx-bytes transport) 0))
       (herdrel-transport-feed-bytes transport (unibyte-string)))))
 
 (defun herdrel-transport--dispatch-stream (transport channel kind payload)
@@ -267,67 +311,94 @@ are parsed immediately as binary frames."
     (push (cons kind payload)
           (gethash channel (herdrel-transport-early transport)))))
 
-(defun herdrel-transport--drain (transport)
-  "Parse all complete plain lines or binary frames from TRANSPORT's rx-buffer."
-  (let ((continue t))
-    (while continue
-      (setq continue nil)
-      (let ((buf (herdrel-transport-rx-buffer transport)))
-        (if (herdrel-transport-framed transport)
-            ;; Framed mode: [channel u32 LE][kind u8][len u32 LE][payload]
-            (let ((avail (string-bytes buf)))
-              (when (>= avail herdrel-frame-header-size)
-                (let* ((channel (herdrel-transport-decode-u32-le buf 0))
-                       (kind (aref buf 4))
-                       (plen (herdrel-transport-decode-u32-le buf 5))
-                       (need (+ herdrel-frame-header-size plen)))
+(defun herdrel-transport--drain-framed (transport)
+  "Parse all complete binary frames from TRANSPORT's RX accumulator."
+  (let ((avail (herdrel-transport-rx-bytes transport))
+        (need (herdrel-transport-rx-need transport)))
+    (when (>= avail herdrel-frame-header-size)
+      (unless need
+        ;; Flatten once to decode the 9-byte header and cache expected frame size.
+        (let* ((buf (herdrel-transport--rx-flatten transport))
+               (plen (herdrel-transport-decode-u32-le buf 5)))
+          (when (> plen herdrel-frame-max-payload)
+            (herdrel-transport-close transport (format "frame too large: %d" plen))
+            (error "Herdrel: received frame payload %d > 16 MiB" plen))
+          (setq need (+ herdrel-frame-header-size plen))
+          (setf (herdrel-transport-rx-need transport) need)))
+      (when (>= avail need)
+        (let* ((buf (herdrel-transport--rx-flatten transport))
+               (total (string-bytes buf))
+               (offset 0)
+               (next-need nil)
+               (done nil))
+          (unwind-protect
+              (while (and (not done)
+                          (not (herdrel-transport-closed transport))
+                          (>= (- total offset) herdrel-frame-header-size))
+                (let* ((channel (herdrel-transport-decode-u32-le buf offset))
+                       (kind (aref buf (+ offset 4)))
+                       (plen (herdrel-transport-decode-u32-le buf (+ offset 5)))
+                       (frame-need (+ herdrel-frame-header-size plen)))
                   (when (> plen herdrel-frame-max-payload)
                     (herdrel-transport-close transport (format "frame too large: %d" plen))
                     (error "Herdrel: received frame payload %d > 16 MiB" plen))
-                  (when (>= avail need)
-                    (let ((payload (substring buf herdrel-frame-header-size need)))
-                      (setf (herdrel-transport-rx-buffer transport)
-                            (substring buf need))
+                  (if (< (- total offset) frame-need)
+                      (setq next-need frame-need
+                            done t)
+                    (let ((payload (substring buf
+                                              (+ offset herdrel-frame-header-size)
+                                              (+ offset frame-need))))
+                      (setq offset (+ offset frame-need))
                       (if (and (= channel 0) (= kind herdrel-frame-data))
                           (when-let* ((cb (herdrel-transport-on-channel0 transport)))
                             (funcall cb payload))
                         (when (/= channel 0)
                           (herdrel-transport--dispatch-stream
-                           transport channel kind payload)))
-                      (setq continue
-                            (>= (string-bytes (herdrel-transport-rx-buffer transport))
-                                herdrel-frame-header-size)))))))
-          ;; Plain mode: one JSON-RPC message per line ending in LF.
-          (when-let* ((nl (cl-position ?\n buf)))
-            (let ((line (substring buf 0 nl)))
-              ;; Strip optional trailing CR.
-              (when (and (> (string-bytes line) 0)
-                         (= (aref line (1- (string-bytes line))) ?\r))
-                (setq line (substring line 0 (1- (string-bytes line)))))
-              (setf (herdrel-transport-rx-buffer transport)
-                    (substring buf (1+ nl)))
-              (when (and (> (string-bytes line) 0)
-                         (herdrel-transport-on-channel0 transport))
-                ;; Note: on-channel0 for `hello' may synchronously call
-                ;; `herdrel-transport-set-framed', so the next loop iteration
-                ;; immediately parses glued binary frames!
-                (funcall (herdrel-transport-on-channel0 transport) line))
-              (setq continue
-                    (> (string-bytes (herdrel-transport-rx-buffer transport)) 0)))))))))
+                           transport channel kind payload)))))))
+            (herdrel-transport--rx-set transport buf offset next-need)))))))
+
+(defun herdrel-transport--drain (transport)
+  "Parse all complete plain lines or binary frames from TRANSPORT."
+  (let ((continue t))
+    (while (and continue (not (herdrel-transport-closed transport)))
+      (setq continue nil)
+      (if (herdrel-transport-framed transport)
+          (herdrel-transport--drain-framed transport)
+        ;; Plain mode: one JSON-RPC message per line ending in LF.
+        (when (herdrel-transport-rx-has-nl transport)
+          (let* ((buf (herdrel-transport--rx-flatten transport))
+                 (nl (cl-position ?\n buf)))
+            (when nl
+              (let ((line (substring buf 0 nl)))
+                ;; Strip optional trailing CR.
+                (when (and (> (string-bytes line) 0)
+                           (= (aref line (1- (string-bytes line))) ?\r))
+                  (setq line (substring line 0 (1- (string-bytes line)))))
+                (herdrel-transport--rx-set transport buf (1+ nl))
+                (when (and (> (string-bytes line) 0)
+                           (herdrel-transport-on-channel0 transport))
+                  ;; Note: on-channel0 for `hello' may synchronously call
+                  ;; `herdrel-transport-set-framed', so the next loop iteration
+                  ;; immediately parses glued binary frames!
+                  (funcall (herdrel-transport-on-channel0 transport) line))
+                (setq continue (> (herdrel-transport-rx-bytes transport) 0))))))))))
 
 (defun herdrel-transport-feed-bytes (transport chunk)
   "Feed raw unibyte CHUNK into TRANSPORT safely (reentrancy-guarded)."
-  (let ((raw (herdrel-transport--as-unibyte chunk)))
-    (setf (herdrel-transport-pending-chunks transport)
-          (nconc (herdrel-transport-pending-chunks transport) (list raw)))
+  (let* ((raw (herdrel-transport--as-unibyte chunk))
+         (cell (list raw)))
+    (if (herdrel-transport-pending-tail transport)
+        (setcdr (herdrel-transport-pending-tail transport) cell)
+      (setf (herdrel-transport-pending-chunks transport) cell))
+    (setf (herdrel-transport-pending-tail transport) cell)
     (unless (herdrel-transport-in-filter transport)
       (setf (herdrel-transport-in-filter transport) t)
       (unwind-protect
           (while (herdrel-transport-pending-chunks transport)
             (let ((next (pop (herdrel-transport-pending-chunks transport))))
-              (when (> (string-bytes next) 0)
-                (setf (herdrel-transport-rx-buffer transport)
-                      (concat (herdrel-transport-rx-buffer transport) next)))
+              (unless (herdrel-transport-pending-chunks transport)
+                (setf (herdrel-transport-pending-tail transport) nil))
+              (herdrel-transport--rx-push transport next)
               (herdrel-transport--drain transport)))
         (setf (herdrel-transport-in-filter transport) nil)))))
 

@@ -105,13 +105,15 @@
     (unwind-protect
         (with-current-buffer buf
           (setq-local herdrel-vt--address "t9")
+          (setq-local herdrel-vt--core-id "core-p2")
           (setq-local herdrel-vt--observe-p nil)
           (let ((bm (herdrel-bookmark-make-record))
                 (dt (herdrel-desktop-save-buffer "/tmp")))
             (should (equal (bookmark-prop-get bm 'herdrel-address) "t9"))
+            (should (equal (bookmark-prop-get bm 'herdrel-core-id) "core-p2"))
             (should (eq (bookmark-prop-get bm 'handler) 'herdrel-bookmark-jump))
             (should (equal (bookmark-prop-get bm 'herdrel-group) "ops"))
-            (should (equal dt '(:address "t9" :observe nil)))))
+            (should (equal dt '(:address "t9" :observe nil :core-id "core-p2")))))
       (kill-buffer buf))))
 
 (ert-deftest herdrel-p2-evil-adaptation-non-conflicting ()

@@ -322,6 +322,8 @@ Helpers with `blocked' status always force their parent's helpers open."
   "Hash table mapping parent address to explicit helper fold boolean.")
 (defvar-local herdrel-agents--age-timer nil
   "Periodic 30-second timer refreshing relative durations in `*herdrel-agents*'.")
+(defvar-local herdrel-agents--dirty nil
+  "Non-nil when `*herdrel-agents*' skipped a hidden refresh and needs repaint.")
 
 (defun herdrel-agents--canonical-status (record)
   "Return canonical status word for RECORD.
@@ -607,7 +609,8 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
         (setq idx (1+ idx))))
     (dolist (k scoped)
       (when-let* ((p (herdrel-normalize-parent (plist-get k :parent))))
-        (puthash p (append (gethash p families) (list k)) families)))
+        (push k (gethash p families))))
+    (maphash (lambda (p kids) (puthash p (nreverse kids) families)) families)
     (dolist (a agents)
       (let* ((addr (plist-get a :address))
              (kids (herdrel-agents--build-helpers addr families listed)))
@@ -656,21 +659,23 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                      (id (concat "status-" sec))
                      (cur (car buckets)))
                 (if (and cur (equal (plist-get cur :id) id))
-                    (plist-put cur :members (append (plist-get cur :members) (list item)))
+                    (plist-put cur :members (cons item (plist-get cur :members)))
                   (push (list :id id :label (herdrel-agents--section-label sec)
                               :state sec :members (list item))
                         buckets))))
+            (dolist (b buckets)
+              (plist-put b :members (nreverse (plist-get b :members))))
             (setq groups (append groups (nreverse buckets))))
         (let ((by-space (make-hash-table :test 'equal)) space-order)
           (dolist (item rest)
             (let ((sp (or (herdrel-terminal-workspace (car item)) "Other")))
               (unless (gethash sp by-space) (push sp space-order))
-              (puthash sp (append (gethash sp by-space) (list item)) by-space)))
+              (push item (gethash sp by-space))))
           (setq groups
                 (append groups
                         (mapcar (lambda (sp)
                                   (list :id (concat "space-" sp) :label sp :state nil
-                                        :members (gethash sp by-space)))
+                                        :members (nreverse (gethash sp by-space))))
                                 (nreverse space-order))))))
       (list :total (length agents) :needs needs :groups groups :helpers helpers-ht))))
 
@@ -706,6 +711,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
          (helpers-ht (plist-get model :helpers))
          (title-label (if herdrel-agents--show-all "Terminals" "Agents"))
          (inhibit-read-only t))
+    (setq herdrel-agents--dirty nil)
     (setq header-line-format
           (concat
            " "
@@ -810,14 +816,23 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
           (beginning-of-line))
       (forward-line (max 0 (1- prev-line))))))
 
-(defun herdrel-agents-refresh ()
-  "Refresh the `*herdrel-agents*' buffer."
-  (interactive)
+(defun herdrel-agents-refresh (&optional force)
+  "Refresh the `*herdrel-agents*' buffer.
+When called non-interactively without FORCE while `*herdrel-agents*' has no
+visible window, marks it dirty and defers rendering until next display."
+  (interactive '(t))
   (when-let* ((buf (get-buffer "*herdrel-agents*")))
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (when (derived-mode-p 'herdrel-agents-mode)
-          (herdrel-agents--render))))))
+          (if (or force (get-buffer-window buf t))
+              (herdrel-agents--render)
+            (setq herdrel-agents--dirty t)))))))
+
+(defun herdrel-agents--on-pre-redisplay (_window)
+  "Flush deferred `*herdrel-agents*' refresh when the buffer becomes visible."
+  (when (and herdrel-agents--dirty (derived-mode-p 'herdrel-agents-mode))
+    (herdrel-agents--render)))
 
 (defun herdrel-agents--cleanup ()
   "Cancel periodic duration timer when `*herdrel-agents*' is killed."
@@ -931,7 +946,9 @@ Press `?' for a menu.
               herdrel-agents--folded-sections (make-hash-table :test 'equal)
               herdrel-agents--helper-folds (make-hash-table :test 'equal))
   (hl-line-mode 1)
+  (setq-local herdrel-agents--dirty nil)
   (add-hook 'herdrel-ui-refresh-hook #'herdrel-agents-refresh)
+  (add-hook 'pre-redisplay-functions #'herdrel-agents--on-pre-redisplay nil t)
   (add-hook 'kill-buffer-hook #'herdrel-agents--cleanup nil t)
   (unless herdrel-agents--age-timer
     (setq herdrel-agents--age-timer (run-with-timer 30 30 #'herdrel-agents-refresh))))

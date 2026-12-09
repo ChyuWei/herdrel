@@ -115,27 +115,46 @@ preserving hue.  Returns FG-HEX unchanged when already sufficient."
                                                   &optional frame)
   "Enforce WCAG MIN-RATIO contrast on `face' runs from START to END.
 DEF-FG and DEF-BG are fallback \"#rrggbb\" buffer colors when a run omits
-`:foreground' or `:background'.  Optional FRAME resolves named Emacs colors."
+`:foreground' or `:background'.  Optional FRAME resolves named Emacs colors.
+Preserves Ghostel's unadapted face in a self-validating `herdrel-contrast-orig'
+property so theme switches restore original colors losslessly."
   (when (and def-fg def-bg (numberp min-ratio) (> min-ratio 1.0) (< start end))
     (with-silent-modifications
       (let ((inhibit-read-only t)
             (inhibit-modification-hooks t)
             (pos start))
         (while (< pos end)
-          (let* ((next (or (next-single-property-change pos 'face nil end) end))
-                 (face (get-text-property pos 'face)))
-            (when face
-              (let* ((c (herdrel-color-extract-face-colors face frame))
+          (let* ((next-face (or (next-single-property-change pos 'face nil end) end))
+                 (next (or (next-single-property-change
+                            pos 'herdrel-contrast-orig nil next-face)
+                           next-face))
+                 (face (get-text-property pos 'face))
+                 (saved (get-text-property pos 'herdrel-contrast-orig)))
+            (if (not face)
+                (when saved
+                  (remove-text-properties pos next '(herdrel-contrast-orig nil)))
+              (let* ((has-saved (and (consp saved) (equal face (car saved))))
+                     (orig-face (if has-saved (cdr saved) face))
+                     (c (herdrel-color-extract-face-colors orig-face frame))
                      (fg (car c))
                      (bg (cdr c)))
-                (when (or fg bg)
+                (if (not (or fg bg))
+                    (when saved
+                      (remove-text-properties pos next '(herdrel-contrast-orig nil)))
                   (let* ((eff-fg (or fg def-fg))
                          (new-fg (herdrel-color-ensure-contrast
                                   eff-fg (or bg def-bg) min-ratio)))
-                    (unless (equal new-fg eff-fg)
-                      (put-text-property
-                       pos next 'face
-                       (herdrel-color-replace-face-fg face new-fg)))))))
+                    (if (equal new-fg eff-fg)
+                        (when saved
+                          (when has-saved
+                            (put-text-property pos next 'face orig-face))
+                          (remove-text-properties pos next '(herdrel-contrast-orig nil)))
+                      (let ((new-face (herdrel-color-replace-face-fg orig-face new-fg)))
+                        (unless (and has-saved (equal new-face face))
+                          (add-text-properties
+                           pos next
+                           (list 'face new-face
+                                 'herdrel-contrast-orig (cons new-face orig-face))))))))))
             (setq pos next)))))))
 
 (provide 'herdrel-color)
