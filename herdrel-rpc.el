@@ -243,19 +243,20 @@ TIMEOUT overrides the `hello' handshake timeout."
 
 ;;; Feature & method gating
 
+(defun herdrel-rpc--hello-has-p (conn key item)
+  "Return non-nil if CONN's `hello' result vector under KEY contains ITEM."
+  (let ((vec (plist-get (herdrel-rpc-hello-result conn) key)))
+    (and (vectorp vec)
+         (seq-position vec item #'equal)
+         t)))
+
 (defun herdrel-rpc-feature-p (conn feature)
   "Return non-nil if CONN advertised FEATURE (string) in `hello.features'."
-  (let ((features (plist-get (herdrel-rpc-hello-result conn) :features)))
-    (and (vectorp features)
-         (seq-position features feature #'equal)
-         t)))
+  (herdrel-rpc--hello-has-p conn :features feature))
 
 (defun herdrel-rpc-method-p (conn method)
   "Return non-nil if CONN advertised METHOD (string) in `hello.methods'."
-  (let ((methods (plist-get (herdrel-rpc-hello-result conn) :methods)))
-    (and (vectorp methods)
-         (seq-position methods method #'equal)
-         t)))
+  (herdrel-rpc--hello-has-p conn :methods method))
 
 ;;; Convenience RPC wrappers
 

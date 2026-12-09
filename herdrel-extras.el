@@ -572,9 +572,7 @@ RECORD provides display metadata for the notification title."
 Uses chunked `terminal.put_begin/chunk/finish' for local terminals when
 `put_chunks' is advertised, else `terminal.put'.  Returns `PutResult'."
   (herdrel-ensure-connected)
-  (let* ((raw (if (multibyte-string-p raw-bytes)
-                  (encode-coding-string raw-bytes 'utf-8)
-                raw-bytes))
+  (let* ((raw (herdrel-transport--as-unibyte raw-bytes))
          (total (string-bytes raw))
          (use-chunks (and (not (herdrel-address-machine address))
                           (herdrel-rpc-feature-p herdrel--conn "put_chunks")
