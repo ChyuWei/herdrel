@@ -238,6 +238,30 @@ By default, `herdrel` inherits your environment and shares the `default` Core se
 - **Vertico / Marginalia / Orderless / Embark**: `herdrel-switch` registers completion category `herdrel-terminal` with `group-function` and `affixation-function`.
 - **Evil**: Configured lazily via `with-eval-after-load 'evil` (zero hard dependency). Preserves `j`/`k`/`G`/`?` in `*herdrel-agents*` and `*herdrel-machines*` (`D` kill, `gr` refresh, `gG` filter group, `g?`/`H` menu), guards terminal hidden/streaming cursors from `evil-refresh-cursor`, and opens `herdrel-compose-mode` in `insert` state. Set `(setopt herdrel-evil-setup nil)` to opt out.
 
+## FAQ / Troubleshooting
+
+**Copying inside TUIs (`codex`, `claude`, `tmux`, `neovim`, or SSH) does not update the system clipboard**
+
+Modern TUIs copy selected text via **OSC 52** escape sequences (for example Codex's `C-c` / `RET` copy actions). `ghostel` disables OSC 52 by default for security (`ghostel-enable-osc52` is `nil`), silently ignoring those clipboard writes.
+
+Enable OSC 52 in your `ghostel` configuration if you trust the terminals you run:
+
+```elisp
+(setopt ghostel-enable-osc52 t)
+```
+
+Alternatively, press **`C-c C-t`** to enter `ghostel-copy-mode` (which bypasses terminal mouse tracking) and copy with **`M-w`** / **`C-w`**.
+
+**Pressing `C-c` in a terminal opens a prefix menu instead of sending `SIGINT`**
+
+Minor modes in `minor-mode-map-alist` take precedence over `ghostel-mode-map`. In particular, Emacs's built-in `winner-mode` leaves an empty `C-c` prefix map even when `winner-dont-bind-my-keys` is `t`. Clear it explicitly if you use `winner-mode`:
+
+```elisp
+(setq winner-dont-bind-my-keys t)
+(winner-mode 1)
+(define-key winner-mode-map (kbd "C-c") nil)
+```
+
 ## Development & Testing
 
 Architecture, plan, and VT backend benchmarks:
