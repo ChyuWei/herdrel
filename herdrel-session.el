@@ -171,15 +171,12 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
 
 (defun herdrel-terminal-display-name (record)
   "Return human-readable label for terminal RECORD."
-  (let ((custom (herdrel-state-label record "herdrel.name"))
-        (name (plist-get record :name))
-        (title (plist-get record :title))
-        (addr (plist-get record :address)))
-    (cond
-     ((and (stringp custom) (not (string-empty-p custom))) custom)
-     ((and (stringp name) (not (string-empty-p name))) name)
-     ((and (stringp title) (not (string-empty-p title))) title)
-     (t (or addr "")))))
+  (or (cl-find-if (lambda (s) (and (stringp s) (not (string-empty-p s))))
+                  (list (herdrel-state-label record "herdrel.name")
+                        (plist-get record :name)
+                        (plist-get record :title)))
+      (plist-get record :address)
+      ""))
 
 (defun herdrel-terminal-cwd (record)
   "Return current working directory of RECORD (`foreground.cwd' or initial `cwd')."
@@ -192,14 +189,11 @@ When the `herdrel' Core document has been loaded, it is authoritative.
 Falls back to the derived `herdrel.group' label only if no document is loaded."
   (let ((addr (plist-get record :address)))
     (if herdrel--doc
-        (let ((groups (plist-get herdrel--doc :groups))
-              found)
-          (when (and addr groups)
-            (seq-doseq (g groups)
-              (when (and (not found)
-                         (seq-position (plist-get g :terminals) addr #'equal))
-                (setq found (plist-get g :name)))))
-          found)
+        (when-let* ((g (and addr
+                            (seq-find (lambda (g)
+                                        (seq-position (plist-get g :terminals) addr #'equal))
+                                      (plist-get herdrel--doc :groups)))))
+          (plist-get g :name))
       (let ((lbl (herdrel-state-label record "herdrel.group")))
         (and (stringp lbl) (not (string-empty-p lbl)) lbl)))))
 
@@ -207,13 +201,14 @@ Falls back to the derived `herdrel.group' label only if no document is loaded."
   "Return `(SPACE . TAB)' parsed read-only from RECORD's `where' label, or nil.
 Herdr App publishes `where' as \"<space> / <tab>\" for external clients;
 `herdrel' reads it without modifying any `herdr-app' state."
-  (let ((raw (herdrel-state-label record "where")))
-    (when (and (stringp raw) (not (string-empty-p (string-trim raw))))
-      (let ((trimmed (string-trim raw)))
-        (if (string-match "\\`\\(.+?\\) / \\(.+\\)\\'" trimmed)
-            (cons (string-trim (match-string 1 trimmed))
-                  (string-trim (match-string 2 trimmed)))
-          (cons trimmed nil))))))
+  (when-let* ((raw (herdrel-state-label record "where"))
+              ((stringp raw))
+              (trimmed (string-trim raw))
+              ((not (string-empty-p trimmed))))
+    (if (string-match "\\`\\(.+?\\) / \\(.+\\)\\'" trimmed)
+        (cons (string-trim (match-string 1 trimmed))
+              (string-trim (match-string 2 trimmed)))
+      (cons trimmed nil))))
 
 (defun herdrel-terminal-workspace (record)
   "Return read-only workspace/space label for RECORD.
@@ -239,18 +234,15 @@ the directory basename of RECORD's CWD."
         parent
       (let* ((prefix (match-string 1 parent))
              (id (match-string 2 parent))
-             (hello (and herdrel--conn (herdrel-rpc-hello-result herdrel--conn)))
-             (core (plist-get hello :core)))
-        (if (or (equal prefix (plist-get core :id))
-                (equal prefix (plist-get core :name)))
+             (core (plist-get (and herdrel--conn (herdrel-rpc-hello-result herdrel--conn)) :core)))
+        (if (or (equal prefix (plist-get core :id)) (equal prefix (plist-get core :name)))
             id
           (let ((match (or (seq-find (lambda (m)
                                        (or (equal (plist-get m :name) prefix)
                                            (equal (plist-get m :id) prefix)))
                                      herdrel--machines)
-                           (let ((by-host (seq-filter
-                                           (lambda (m) (equal (plist-get m :host) prefix))
-                                           herdrel--machines)))
+                           (let ((by-host (seq-filter (lambda (m) (equal (plist-get m :host) prefix))
+                                                      herdrel--machines)))
                              (when (= (length by-host) 1) (car by-host))))))
             (if-let* ((mname (and match (plist-get match :name))))
                 (concat mname "/" id)
@@ -304,66 +296,59 @@ the directory basename of RECORD's CWD."
                 herdrel--reconnect-attempt (error-message-string err))
        (herdrel--schedule-reconnect)))))
 
+(defun herdrel--shutdown-conn ()
+  "Clear `herdrel--conn' and shut down the previous RPC connection safely."
+  (when herdrel--conn
+    (let ((old herdrel--conn))
+      (setq herdrel--conn nil)
+      (ignore-errors (jsonrpc-shutdown old)))))
+
+(defun herdrel--reattach-buffer (addr buf &optional resumed)
+  "Reattach live VT buffer BUF to terminal ADDR preserving its observe mode.
+RESUMED overrides `:resumed' (defaults to `(not observe)')."
+  (let ((obs (buffer-local-value 'herdrel-vt--observe-p buf)))
+    (herdrel-vt-attach herdrel--conn addr
+                       :buffer buf :observe obs
+                       :resumed (if (eq resumed 'auto) (not obs) resumed)
+                       :on-close #'herdrel--on-vt-close)))
+
 (defun herdrel--reattach-open-buffers ()
   "Reattach detached live Emacs VT buffers belonging to the current Core.
 Skips buffers already attached on the active connection and refuses to
 attach buffers whose `herdrel-vt--core-id' belongs to a different Core."
   (let (pairs)
     (maphash (lambda (addr buf)
-               (if (buffer-live-p buf)
-                   (push (cons addr buf) pairs)
+               (if (buffer-live-p buf) (push (cons addr buf) pairs)
                  (remhash addr herdrel--buffers)))
              herdrel--buffers)
     (dolist (pair pairs)
       (let* ((addr (car pair))
              (buf (cdr pair))
-             (buf-conn (buffer-local-value 'herdrel-vt--conn buf))
-             (buf-ch (buffer-local-value 'herdrel-vt--channel buf))
              (buf-core (buffer-local-value 'herdrel-vt--core-id buf))
              (rec (and herdrel--state (herdrel-state-terminal herdrel--state addr))))
         (cond
-         ;; Already attached on the current connection: leave untouched.
-         ((and buf-ch (eq buf-conn herdrel--conn)) nil)
-         ;; Different Core instance: never silently attach to a same-named terminal.
+         ((and (buffer-local-value 'herdrel-vt--channel buf)
+               (eq (buffer-local-value 'herdrel-vt--conn buf) herdrel--conn))
+          nil)
          ((and buf-core herdrel--core-id (not (equal buf-core herdrel--core-id)))
           (message "herdrel: skipping reattach of %s (buffer belongs to Core %s, connected to %s)"
                    addr buf-core herdrel--core-id))
          ((and rec (equal (plist-get rec :state) "live")
-               (not (equal (plist-get rec :reason) "signaled"))
-               (not (equal (plist-get rec :reason) "spawn_pending")))
+               (not (member (plist-get rec :reason) '("signaled" "spawn_pending"))))
           (condition-case err
-              (let ((obs (buffer-local-value 'herdrel-vt--observe-p buf)))
-                (herdrel-vt-attach herdrel--conn addr
-                                   :buffer buf
-                                   :observe obs
-                                   :resumed (not obs)
-                                   :on-close #'herdrel--on-vt-close))
-            (error
-             (message "herdrel: reattach %s failed: %s"
-                      addr (error-message-string err))))))))))
+              (herdrel--reattach-buffer addr buf 'auto)
+            (error (message "herdrel: reattach %s failed: %s" addr (error-message-string err))))))))))
 
 (defun herdrel--on-vt-close (buffer reason)
   "Handle Core CLOSING an attach stream for BUFFER with REASON."
-  (let ((why (and (listp reason) (plist-get reason :reason)))
-        (addr (buffer-local-value 'herdrel-vt--address buffer))
+  (let ((addr (buffer-local-value 'herdrel-vt--address buffer))
         (conn (buffer-local-value 'herdrel-vt--conn buffer)))
-    (when (and (equal why "size_control_lost")
-               (herdrel-connected-p)
-               (eq conn herdrel--conn)
-               (buffer-live-p buffer)
-               addr)
-      ;; Relayed path lost size_control support; reattach to negotiate fallback.
+    (when (and (equal (and (listp reason) (plist-get reason :reason)) "size_control_lost")
+               (herdrel-connected-p) (eq conn herdrel--conn) (buffer-live-p buffer) addr)
       (run-at-time 0 nil
                    (lambda ()
-                     (when (and (buffer-live-p buffer)
-                                (herdrel-connected-p)
-                                (eq conn herdrel--conn))
-                       (ignore-errors
-                         (herdrel-vt-attach herdrel--conn addr
-                                            :buffer buffer
-                                            :observe (buffer-local-value 'herdrel-vt--observe-p buffer)
-                                            :resumed nil
-                                            :on-close #'herdrel--on-vt-close))))))))
+                     (when (and (buffer-live-p buffer) (herdrel-connected-p) (eq conn herdrel--conn))
+                       (ignore-errors (herdrel--reattach-buffer addr buffer nil))))))))
 
 (defun herdrel--on-disconnect (conn event)
   "Handle unexpected drop EVENT of the active Core connection CONN."
@@ -441,12 +426,8 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                                 (herdrel-address-machine addr))
            (herdrel-vt-sync-buffer-name buf rec))))
       ('closed
-       ;; Event subscription closed while the pipe may still be alive:
-       ;; tear down the half-open connection and schedule automatic reconnect.
        (when (and herdrel--conn (not herdrel--manual-disconnect))
-         (let ((old herdrel--conn))
-           (setq herdrel--conn nil)
-           (ignore-errors (jsonrpc-shutdown old)))
+         (herdrel--shutdown-conn)
          (message "herdrel: event subscription closed; will reconnect")
          (herdrel--schedule-reconnect))))
     (herdrel--schedule-ui-refresh)))
@@ -468,17 +449,17 @@ Signals `user-error' if the buffer belongs to a different Core instance."
 (defun herdrel--on-missed (state _seq)
   "Refetch watched documents and recover detached buffers for STATE after `missed'."
   (when (and (eq state herdrel--state) (herdrel-connected-p))
-    (run-at-time 0 nil (lambda ()
-                         (when (and (eq state herdrel--state) (herdrel-connected-p))
-                           (ignore-errors (herdrel-refresh-doc))
-                           (ignore-errors (herdrel-refresh-machines))
-                           (herdrel--reattach-open-buffers))))))
+    (run-at-time 0 nil
+                 (lambda ()
+                   (when (and (eq state herdrel--state) (herdrel-connected-p))
+                     (ignore-errors (herdrel-refresh-doc))
+                     (ignore-errors (herdrel-refresh-machines))
+                     (herdrel--reattach-open-buffers))))))
 
 (defun herdrel--on-terminal-lost (state addr _record)
   "Notify user when kept terminal ADDR on STATE becomes `lost'."
-  (when (eq state herdrel--state)
-    (when (herdrel--live-buffer addr)
-      (message "herdrel: terminal %s lost; waiting for Core recovery" addr))))
+  (when (and (eq state herdrel--state) (herdrel--live-buffer addr))
+    (message "herdrel: terminal %s lost; waiting for Core recovery" addr)))
 
 (defun herdrel--on-terminal-restarted (state addr _record)
   "Automatically reattach open buffer for kept terminal ADDR on STATE."
@@ -486,21 +467,14 @@ Signals `user-error' if the buffer belongs to a different Core instance."
     (when-let* ((buf (herdrel--live-buffer addr)))
       (run-at-time 0 nil
                    (lambda ()
-                     (when (and (eq state herdrel--state)
-                                (buffer-live-p buf)
-                                (eq (herdrel--live-buffer addr) buf)
-                                (herdrel-connected-p))
+                     (when (and (eq state herdrel--state) (buffer-live-p buf)
+                                (eq (herdrel--live-buffer addr) buf) (herdrel-connected-p))
                        (condition-case err
-                           (let ((obs (buffer-local-value 'herdrel-vt--observe-p buf)))
-                             (herdrel-vt-attach herdrel--conn addr
-                                                :buffer buf
-                                                :observe obs
-                                                :resumed (not obs)
-                                                :on-close #'herdrel--on-vt-close)
+                           (progn
+                             (herdrel--reattach-buffer addr buf 'auto)
                              (message "herdrel: reattached restarted terminal %s" addr))
-                         (error
-                          (message "herdrel: reattach restarted %s failed: %s"
-                                   addr (error-message-string err))))))))))
+                         (error (message "herdrel: reattach restarted %s failed: %s"
+                                         addr (error-message-string err))))))))))
 
 (defun herdrel--buffer-visible-in-focused-frame-p (buffer)
   "Return non-nil if BUFFER is visibly displayed in an actively focused frame."
@@ -562,32 +536,19 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
   (setq herdrel--manual-disconnect nil
         herdrel--connect-command command
         herdrel--connect-env (herdrel--snapshot-connect-env))
-  (when herdrel--conn
-    (let ((old herdrel--conn))
-      (setq herdrel--conn nil)
-      (ignore-errors (jsonrpc-shutdown old))))
-  (let ((conn (herdrel-rpc-connect :name "herdrel"
-                                   :command command
+  (herdrel--shutdown-conn)
+  (let ((conn (herdrel-rpc-connect :name "herdrel" :command command
                                    :on-disconnect #'herdrel--on-disconnect))
         (st (herdrel-state-create)))
-    ;; Subscribe BEFORE publishing `herdrel--conn' / `herdrel--state'
-    ;; (and before reading documents per Core protocol).
     (condition-case err
         (herdrel-state-subscribe st conn)
-      (error
-       (ignore-errors (jsonrpc-shutdown conn))
-       (signal (car err) (cdr err))))
-    (let* ((hello (herdrel-rpc-hello-result conn))
-           (core-id (plist-get (plist-get hello :core) :id)))
+      (error (ignore-errors (jsonrpc-shutdown conn)) (signal (car err) (cdr err))))
+    (let ((core-id (plist-get (plist-get (herdrel-rpc-hello-result conn) :core) :id)))
       (unless (equal core-id herdrel--core-id)
         (clrhash herdrel--seen-written)
-        (setq herdrel--doc nil
-              herdrel--doc-version 0
-              herdrel--machines nil))
-      (setq herdrel--conn conn
-            herdrel--state st
-            herdrel--core-id core-id
-            herdrel--reconnect-attempt 0))
+        (setq herdrel--doc nil herdrel--doc-version 0 herdrel--machines nil))
+      (setq herdrel--conn conn herdrel--state st
+            herdrel--core-id core-id herdrel--reconnect-attempt 0))
     (herdrel--on-state-change st 'snapshot (herdrel-state-seq st))
     (ignore-errors (herdrel-refresh-machines))
     (ignore-errors (herdrel-refresh-doc))
@@ -601,19 +562,11 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
   (interactive)
   (setq herdrel--manual-disconnect t)
   (herdrel--cancel-reconnect)
-  (when herdrel--state
-    (ignore-errors (herdrel-state-unsubscribe herdrel--state)))
-  (when herdrel--conn
-    (let ((old herdrel--conn))
-      (setq herdrel--conn nil)
-      (ignore-errors (jsonrpc-shutdown old))))
-  (setq herdrel--state nil
-        herdrel--core-id nil
-        herdrel--connect-command nil
-        herdrel--connect-env nil
-        herdrel--doc nil
-        herdrel--doc-version 0
-        herdrel--machines nil)
+  (when herdrel--state (ignore-errors (herdrel-state-unsubscribe herdrel--state)))
+  (herdrel--shutdown-conn)
+  (setq herdrel--state nil herdrel--core-id nil
+        herdrel--connect-command nil herdrel--connect-env nil
+        herdrel--doc nil herdrel--doc-version 0 herdrel--machines nil)
   (run-hooks 'herdrel-ui-refresh-hook))
 
 (defun herdrel-ensure-connected ()
@@ -752,12 +705,9 @@ frame was refocused."
 
 (cl-defun herdrel-open-terminal (address &key observe resumed display-action)
   "Open or attach to Core terminal ADDRESS and display via `pop-to-buffer'.
-When OBSERVE is non-nil, attach in read-only observer mode without owning
-terminal size.  When RESUMED is non-nil, join passively without claiming
-Core size control on initial display.  DISPLAY-ACTION is passed as the
-ACTION argument to `pop-to-buffer', respecting `display-buffer-alist'.
-Defaults to reusing an existing window or switching in the current window
-instead of forcing a 50/50 split.  Returns the terminal buffer."
+OBSERVE attaches read-only without sizing; RESUMED joins passively without
+claiming size control; DISPLAY-ACTION overrides `herdrel-open-terminal-display'.
+Returns the terminal buffer."
   (herdrel-ensure-connected)
   (herdrel--dismiss-popup-frame)
   (let* ((existing (herdrel--live-buffer address))
@@ -765,40 +715,29 @@ instead of forcing a 50/50 split.  Returns the terminal buffer."
          (reuse (and existing
                      (buffer-local-value 'herdrel-vt--channel existing)
                      (eq (buffer-local-value 'herdrel-vt--conn existing) herdrel--conn)
-                     (eq (buffer-local-value 'herdrel-vt--observe-p existing)
-                         (and observe t))))
-         (buf (if reuse
-                  existing
+                     (eq (buffer-local-value 'herdrel-vt--observe-p existing) (and observe t))))
+         (buf (if reuse existing
                 (let* ((sz (herdrel-vt-window-grid-size (selected-window)))
-                       (cols (or (car sz) 80))
-                       (rows (or (cdr sz) 24))
                        (new-buf (herdrel-vt-attach
                                  herdrel--conn address
                                  :buffer existing
-                                 :cols cols :rows rows
-                                 :observe observe
-                                 :resumed resumed
+                                 :cols (or (car sz) 80) :rows (or (cdr sz) 24)
+                                 :observe observe :resumed resumed
                                  :on-close #'herdrel--on-vt-close)))
                   (puthash address new-buf herdrel--buffers)
                   (with-current-buffer new-buf
                     (add-hook 'kill-buffer-hook #'herdrel--on-terminal-buffer-kill nil t))
                   new-buf)))
-         (action
-          (or display-action
-              (pcase herdrel-open-terminal-display
-                ('default nil)
-                (_ '((display-buffer-reuse-window
-                      display-buffer-same-window
-                      display-buffer-use-some-window)
-                     (reusable-frames . visible))))))
-         (win (progn
-                (pop-to-buffer buf action)
-                (selected-window))))
+         (action (or display-action
+                     (unless (eq herdrel-open-terminal-display 'default)
+                       '((display-buffer-reuse-window
+                          display-buffer-same-window
+                          display-buffer-use-some-window)
+                         (reusable-frames . visible)))))
+         (win (progn (pop-to-buffer buf action) (selected-window))))
     (when (and (eq herdrel-open-terminal-display 'fullscreen)
-               (not already-visible)
-               (null display-action)
-               (window-live-p win)
-               (eq (window-buffer win) buf)
+               (not already-visible) (null display-action)
+               (window-live-p win) (eq (window-buffer win) buf)
                (not (window-parameter win 'window-side)))
       (delete-other-windows win))
     (unless observe
@@ -808,45 +747,39 @@ instead of forcing a 50/50 split.  Returns the terminal buffer."
 
 (cl-defun herdrel-create-terminal (&key argv line cwd name group on task
                                         (keep t) display-action)
-  "Create a new Core terminal, attach to it, and display it via `pop-to-buffer'.
-ARGV is a list of command arguments; LINE is a shell command string (ignored
-when ARGV is given).  CWD sets the working directory, NAME sets the terminal
-name, GROUP assigns the terminal to a logical group, ON targets a remote
-machine, and TASK sends initial text after attaching.  KEEP (default t)
-controls Core process retention; DISPLAY-ACTION is passed to `pop-to-buffer'.
-Returns cons (ADDRESS . BUFFER)."
+  "Create a new Core terminal, attach to it, and display via `pop-to-buffer'.
+ARGV or LINE sets the command, CWD working directory, NAME terminal name,
+GROUP logical group, ON remote machine, TASK initial text, KEEP (default t)
+process retention, and DISPLAY-ACTION placement.  Returns (ADDRESS . BUF)."
   (herdrel-ensure-connected)
   (let* ((sz (herdrel-vt-window-grid-size (selected-window)))
-         (cols (or (car sz) 80))
-         (rows (or (cdr sz) 24))
          (facts (herdrel-vt-collect-facts (selected-frame)))
          (env (copy-sequence herdrel-default-env))
          (bg (and (listp facts) (plist-get facts :bg)))
+         (clean-name (and (stringp name) (let ((s (string-trim name)))
+                                           (unless (string-empty-p s) s))))
          (labels (list :herdrel.client "emacs" :herdr.seen "0"))
-         (params nil))
-    (when (and bg (not (plist-member env :COLORFGBG)))
-      (setq env (plist-put env :COLORFGBG
-                           (if (herdrel-color-light-p bg) "0;15" "15;0"))))
-    (setq params (list :env env
+         (params (list :env (if (and bg (not (plist-member env :COLORFGBG)))
+                                (plist-put env :COLORFGBG
+                                           (if (herdrel-color-light-p bg) "0;15" "15;0"))
+                              env)
                        :keep (if keep t :json-false)
-                       :size (list :cols cols :rows rows)
-                       :display facts))
-    (when (and (stringp name) (not (string-empty-p (string-trim name))))
-      (setq labels (plist-put labels :herdrel.name (string-trim name)))
-      (setq params (plist-put params :name (string-trim name))))
+                       :size (list :cols (or (car sz) 80) :rows (or (cdr sz) 24))
+                       :display facts)))
+    (when clean-name
+      (setq labels (plist-put labels :herdrel.name clean-name)
+            params (plist-put params :name clean-name)))
     (setq params (plist-put params :labels labels))
-    (cond
-     (argv (setq params (plist-put params :argv (vconcat argv))))
-     ((and (stringp line) (not (string-empty-p line)))
-      (setq params (plist-put params :line line))))
+    (cond (argv (setq params (plist-put params :argv (vconcat argv))))
+          ((and (stringp line) (not (string-empty-p line)))
+           (setq params (plist-put params :line line))))
     (when (and (stringp cwd) (not (string-empty-p cwd)))
       (setq params (plist-put params :cwd (expand-file-name cwd))))
     (when (and (stringp on) (not (string-empty-p on)))
       (setq params (plist-put params :on on)))
     (let* ((res (herdrel-rpc-request herdrel--conn 'terminal.run params))
-           (addr (plist-get res :address)))
-      (unless (stringp addr)
-        (error "Herdrel: terminal.run returned no address: %S" res))
+           (addr (or (and (stringp (plist-get res :address)) (plist-get res :address))
+                     (error "Herdrel: terminal.run returned no address: %S" res))))
       (when (and (stringp group) (not (string-empty-p (string-trim group))))
         (ignore-errors (herdrel-terminal-set-group addr group)))
       (let ((buf (herdrel-open-terminal addr :display-action display-action)))
