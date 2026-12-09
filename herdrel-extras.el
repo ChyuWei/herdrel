@@ -130,39 +130,31 @@ Matches Herdr App's player preference order and runs asynchronously."
 
 (defun herdrel--mode-fence-lang ()
   "Derive a short Markdown code-fence language name from `major-mode'."
-  (let ((name (symbol-name major-mode)))
-    (setq name (replace-regexp-in-string "-ts-mode\\'" "" name))
-    (setq name (replace-regexp-in-string "-mode\\'" "" name))
-    (pcase name
-      ("emacs-lisp" "elisp")
-      ("fundamental" "")
-      ("text" "")
-      (_ name))))
+  (pcase (replace-regexp-in-string "\\(?:-ts\\)?-mode\\'" "" (symbol-name major-mode))
+    ("emacs-lisp" "elisp")
+    ((or "fundamental" "text") "")
+    (lang lang)))
 
 (defun herdrel-format-region-context (beg end &optional instruction)
   "Format region BEG..END with file path, line range, and fenced code block.
 When INSTRUCTION is non-empty, prepend it above the code block."
-  (let* ((start-line (line-number-at-pos beg))
-         (end-line (line-number-at-pos (if (and (> end beg)
-                                                (eq (char-before end) ?\n))
-                                           (1- end)
-                                         end)))
+  (let* ((l1 (line-number-at-pos beg))
+         (l2 (line-number-at-pos (if (and (> end beg) (eq (char-before end) ?\n))
+                                     (1- end) end)))
          (code (string-trim-right (buffer-substring-no-properties beg end) "\n"))
-         (lang (herdrel--mode-fence-lang))
          (file (buffer-file-name))
-         (proj (and file (ignore-errors (project-current nil))))
-         (root (and proj (project-root proj)))
-         (label (cond
-                 ((and file root (file-in-directory-p file root))
-                  (file-relative-name file root))
-                 (file (abbreviate-file-name file))
-                 (t (buffer-name))))
-         (header (if (= start-line end-line)
-                     (format "`%s:L%d`" label start-line)
-                   (format "`%s:L%d-L%d`" label start-line end-line)))
-         (block (format "%s\n```%s\n%s\n```" header lang code)))
-    (if (and (stringp instruction) (not (string-empty-p (string-trim instruction))))
-        (concat (string-trim instruction) "\n\n" block)
+         (root (and file (when-let* ((p (ignore-errors (project-current nil))))
+                           (project-root p))))
+         (label (cond ((and file root (file-in-directory-p file root))
+                       (file-relative-name file root))
+                      (file (abbreviate-file-name file))
+                      (t (buffer-name))))
+         (block (format "`%s:L%d%s`\n```%s\n%s\n```"
+                        label l1 (if (= l1 l2) "" (format "-L%d" l2))
+                        (herdrel--mode-fence-lang) code))
+         (inst (and (stringp instruction) (string-trim instruction))))
+    (if (and inst (not (string-empty-p inst)))
+        (concat inst "\n\n" block)
       block)))
 
 ;;;###autoload
@@ -424,30 +416,22 @@ Delegates FILE-NAME, BUFFER-NAME, and MISC-DATA to
   "Build the mode-line status summary string for STATE."
   (if (not (herdrel-connected-p))
       ""
-    (let* ((counts (herdrel-mode-line-counts state))
-           (u (plist-get counts :urgent))
-           (d (plist-get counts :done))
-           (w (plist-get counts :working))
-           (parts nil))
-      (when (> u 0)
-        (push (propertize (format "%d!" u) 'face 'herdrel-status-blocked) parts))
-      (when (> d 0)
-        (push (propertize (format "%d✓" d) 'face 'herdrel-status-done) parts))
-      (when (> w 0)
-        (push (propertize (format "%d…" w) 'face 'herdrel-status-working) parts))
-      (setq parts (nreverse parts))
+    (let* ((c (herdrel-mode-line-counts state))
+           (parts (delq nil
+                        (list (when (> (plist-get c :urgent) 0)
+                                (propertize (format "%d!" (plist-get c :urgent)) 'face 'herdrel-status-blocked))
+                              (when (> (plist-get c :done) 0)
+                                (propertize (format "%d✓" (plist-get c :done)) 'face 'herdrel-status-done))
+                              (when (> (plist-get c :working) 0)
+                                (propertize (format "%d…" (plist-get c :working)) 'face 'herdrel-status-working))))))
       (cond
-       (parts
-        (propertize (format " [H:%s]" (string-join parts " "))
-                    'mouse-face 'mode-line-highlight
-                    'help-echo "Herdr: mouse-1 next attention, mouse-3 list"
-                    'local-map herdrel--mode-line-keymap))
+       (parts (propertize (format " [H:%s]" (string-join parts " "))
+                          'mouse-face 'mode-line-highlight
+                          'help-echo "Herdr: mouse-1 next attention, mouse-3 list"
+                          'local-map herdrel--mode-line-keymap))
        (herdrel-mode-line-show-when-idle
-        (propertize " [H:0]"
-                    'face 'shadow
-                    'mouse-face 'mode-line-highlight
-                    'help-echo "Herdr: idle (mouse-3 list)"
-                    'local-map herdrel--mode-line-keymap))
+        (propertize " [H:0]" 'face 'shadow 'mouse-face 'mode-line-highlight
+                    'help-echo "Herdr: idle (mouse-3 list)" 'local-map herdrel--mode-line-keymap))
        (t "")))))
 
 (defun herdrel--update-mode-line ()
@@ -471,97 +455,58 @@ Delegates FILE-NAME, BUFFER-NAME, and MISC-DATA to
     (setq herdrel-mode-line-string "")
     (force-mode-line-update t)))
 
-(defun herdrel--bundled-sound-file (kind)
-  "Return absolute path to the bundled Herdr App sound for KIND, or nil.
-KIND is `done' (`done.mp3') or `blocked' (`request.mp3')."
-  (let* ((name (if (eq kind 'blocked) "request.mp3" "done.mp3"))
-         (path (expand-file-name name herdrel--sounds-dir)))
-    (when (file-readable-p path)
-      path)))
-
 (defun herdrel--resolve-sound (kind)
   "Resolve configured sound for KIND (`done' or `blocked').
 Returns `bell', a readable audio file path, or nil."
-  (let ((spec (if (eq kind 'blocked)
-                  herdrel-notify-sound-blocked
-                herdrel-notify-sound-done)))
+  (let* ((spec (if (eq kind 'blocked) herdrel-notify-sound-blocked herdrel-notify-sound-done))
+         (bundled (expand-file-name (if (eq kind 'blocked) "request.mp3" "done.mp3")
+                                    herdrel--sounds-dir))
+         (bundled-ok (and (file-readable-p bundled) bundled)))
     (cond
      ((null spec) nil)
      ((eq spec 'bell) 'bell)
-     ((eq spec 'bundled) (herdrel--bundled-sound-file kind))
-     ((stringp spec)
-      (let ((expanded (expand-file-name spec)))
-        (if (file-readable-p expanded)
-            expanded
-          (herdrel--bundled-sound-file kind))))
-     (t nil))))
+     ((eq spec 'bundled) bundled-ok)
+     ((stringp spec) (if (file-readable-p (expand-file-name spec))
+                         (expand-file-name spec) bundled-ok)))))
 
 (defun herdrel--play-sound-file (file)
   "Play audio FILE asynchronously without blocking Emacs."
   (when (and (stringp file) (file-readable-p file))
-    (let ((player (cl-find-if (lambda (entry) (executable-find (car entry)))
-                              herdrel-notify-sound-players)))
-      (cond
-       (player
+    (if-let* ((player (cl-find-if (lambda (e) (executable-find (car e)))
+                                  herdrel-notify-sound-players)))
         (ignore-errors
-          (make-process
-           :name "herdrel-sound"
-           :command (append (list (executable-find (car player)))
-                            (cdr player)
-                            (list file))
-           :buffer nil
-           :stderr nil
-           :noquery t
-           :connection-type 'pipe)))
-       ((and (fboundp 'play-sound-file)
-             (not (string-suffix-p ".mp3" (downcase file))))
-        (ignore-errors (play-sound-file file)))))))
+          (make-process :name "herdrel-sound"
+                        :command (append (list (executable-find (car player))) (cdr player) (list file))
+                        :buffer nil :stderr nil :noquery t :connection-type 'pipe))
+      (when (and (fboundp 'play-sound-file) (not (string-suffix-p ".mp3" (downcase file))))
+        (ignore-errors (play-sound-file file))))))
 
 ;;;###autoload
 (defun herdrel-play-sound (kind)
   "Play the configured attention sound for KIND (`done' or `blocked')."
-  (interactive
-   (list (intern (completing-read "Play sound: " '("done" "blocked") nil t))))
+  (interactive (list (intern (completing-read "Play sound: " '("done" "blocked") nil t))))
   (unless (getenv "HERDR_APP_NO_SOUND")
-    (let ((target (herdrel--resolve-sound kind)))
-      (cond
-       ((eq target 'bell) (ding t))
-       ((stringp target) (herdrel--play-sound-file target))))))
+    (pcase (herdrel--resolve-sound kind)
+      ('bell (ding t))
+      ((and (pred stringp) target) (herdrel--play-sound-file target)))))
 
-(defun herdrel--sound-enabled-for-p (kind)
-  "Return non-nil if `herdrel-notify-sound' enables playback for KIND."
-  (pcase herdrel-notify-sound
-    ('t t)
-    ('done (eq kind 'done))
-    ('blocked (eq kind 'blocked))
-    (_ nil)))
-
-(defun herdrel--maybe-play-sound (address kind)
-  "Play KIND attention sound for ADDRESS when enabled and appropriate."
-  (when (herdrel--sound-enabled-for-p kind)
-    (let ((buf (gethash address herdrel--buffers)))
-      (when (or herdrel-notify-sound-when-visible
-                (not (and buf (herdrel--buffer-visible-in-focused-frame-p buf))))
-        (herdrel-play-sound kind)))))
-
-(defun herdrel--notify-if-background (address title body &optional urgency)
-  "Send a desktop notification with TITLE, BODY, and URGENCY for ADDRESS.
-Does nothing when ADDRESS is already visible in a focused frame."
-  (let ((buf (gethash address herdrel--buffers)))
-    (unless (and buf (herdrel--buffer-visible-in-focused-frame-p buf))
-      (ignore-errors
-        (notifications-notify
-         :title title
-         :body body
-         :urgency (or urgency 'normal))))))
+(defun herdrel--notify-event (address kind title body urgency)
+  "Send desktop notification and optional KIND sound for ADDRESS.
+TITLE, BODY, and URGENCY are forwarded to `notifications-notify'."
+  (let* ((buf (gethash address herdrel--buffers))
+         (visible (and buf (herdrel--buffer-visible-in-focused-frame-p buf))))
+    (when (and (or (eq herdrel-notify-sound t) (eq herdrel-notify-sound kind))
+               (or herdrel-notify-sound-when-visible (not visible)))
+      (herdrel-play-sound kind))
+    (unless visible
+      (ignore-errors (notifications-notify :title title :body body :urgency urgency)))))
 
 (defun herdrel--notify-on-status (address _old new record)
   "Notify user when background terminal ADDRESS transitions to status NEW.
 RECORD provides display metadata for the notification title."
   (when (member new '("blocked" "error"))
-    (herdrel--maybe-play-sound address 'blocked)
-    (herdrel--notify-if-background
-     address
+    (herdrel--notify-event
+     address 'blocked
      (format "Herdr: %s (%s)" (or (plist-get record :name) address) new)
      (format "Terminal %s needs attention (%s)" address new)
      'critical)))
@@ -570,9 +515,8 @@ RECORD provides display metadata for the notification title."
   "Notify user when background terminal ADDRESS completes TURN.
 RECORD provides display metadata for the notification title."
   (when (and (integerp turn) (> turn 0))
-    (herdrel--maybe-play-sound address 'done)
-    (herdrel--notify-if-background
-     address
+    (herdrel--notify-event
+     address 'done
      (format "Herdr: %s done" (or (plist-get record :name) address))
      (format "Terminal %s completed turn %d" address turn)
      'normal)))
@@ -607,10 +551,7 @@ RECORD provides display metadata for the notification title."
 
 (defun herdrel--random-hex-id ()
   "Generate a 32-char lowercase hex transfer ID for `terminal.put_begin'."
-  (let ((out ""))
-    (dotimes (_ 4)
-      (setq out (concat out (format "%08x" (random #x100000000)))))
-    out))
+  (mapconcat (lambda (_) (format "%08x" (random #x100000000))) '(1 2 3 4) ""))
 
 (defun herdrel-put-bytes (address filename raw-bytes)
   "Upload unibyte RAW-BYTES named FILENAME to Core terminal ADDRESS.
@@ -621,52 +562,36 @@ Uses chunked `terminal.put_begin/chunk/finish' for local terminals when
                   (encode-coding-string raw-bytes 'utf-8)
                 raw-bytes))
          (total (string-bytes raw))
-         (remote-p (and (herdrel-address-machine address) t))
-         (use-chunks (and (not remote-p)
+         (use-chunks (and (not (herdrel-address-machine address))
                           (herdrel-rpc-feature-p herdrel--conn "put_chunks")
                           (> total 0))))
     (when (> total (* 8 1024 1024))
       (user-error "File %s (%d bytes) exceeds Core 8 MiB upload limit" filename total))
     (if (not use-chunks)
-        (herdrel-rpc-request
-         herdrel--conn 'terminal.put
-         (list :terminal address
-               :name filename
-               :data (base64-encode-string raw t))
-         30)
+        (herdrel--rpc 'terminal.put
+                      (list :terminal address :name filename
+                            :data (base64-encode-string raw t))
+                      30)
       (let ((transfer (herdrel--random-hex-id))
             (chunk-sz (min (* 1024 1024) (max 1024 herdrel-put-chunk-size)))
             (offset 0)
             (finished nil))
-        (herdrel-rpc-request
-         herdrel--conn 'terminal.put_begin
-         (list :terminal address
-               :name filename
-               :bytes total
-               :transfer transfer))
+        (herdrel--rpc 'terminal.put_begin
+                      (list :terminal address :name filename
+                            :bytes total :transfer transfer))
         (unwind-protect
             (progn
               (while (< offset total)
-                (let* ((end (min total (+ offset chunk-sz)))
-                       (piece (substring raw offset end)))
-                  (herdrel-rpc-request
-                   herdrel--conn 'terminal.put_chunk
-                   (list :transfer transfer
-                         :offset offset
-                         :data (base64-encode-string piece t))
-                   30)
+                (let ((end (min total (+ offset chunk-sz))))
+                  (herdrel--rpc 'terminal.put_chunk
+                                (list :transfer transfer :offset offset
+                                      :data (base64-encode-string (substring raw offset end) t))
+                                30)
                   (setq offset end)))
-              (prog1
-                  (herdrel-rpc-request
-                   herdrel--conn 'terminal.put_finish
-                   (list :transfer transfer)
-                   30)
+              (prog1 (herdrel--rpc 'terminal.put_finish (list :transfer transfer) 30)
                 (setq finished t)))
           (unless finished
-            (ignore-errors
-              (herdrel-rpc-request
-               herdrel--conn 'terminal.put_abort
-               (list :transfer transfer)))))))))
+            (ignore-errors (herdrel--rpc 'terminal.put_abort (list :transfer transfer)))))))))
 
 (defun herdrel-put-local-file (address local-file)
   "Upload LOCAL-FILE to Core terminal ADDRESS and return `PutResult' plist."
@@ -734,57 +659,32 @@ remote path into the terminal."
 Resolves local paths against `default-directory'; for unmapped remote
 terminals reads via Core `file.read'."
   (interactive)
-  (let ((url (thing-at-point 'url t)))
-    (if url
-        (browse-url url)
-      (let* ((line-str (buffer-substring-no-properties
-                        (line-beginning-position) (line-end-position)))
-             (col (- (point) (line-beginning-position)))
-             (raw (or (ffap-string-at-point) ""))
-             (file nil)
-             (line-num nil))
-        ;; Extract `path:123` or `path:123:45` near point.
-        (save-match-data
-          (when (string-match "\\`\\([^:\n]+\\):\\([0-9]+\\)\\(?::[0-9]+\\)?\\'" raw)
-            (setq file (match-string 1 raw)
-                  line-num (string-to-number (match-string 2 raw))))
-          (when (and (not file) (not (string-empty-p raw)))
-            (setq file raw)
-            (when (and (< col (length line-str))
-                       (string-match (concat (regexp-quote raw) ":\\([0-9]+\\)") line-str))
-              (setq line-num (string-to-number (match-string 1 line-str))))))
-        (unless (and file (not (string-empty-p file)))
-          (user-error "No URL or file reference at point"))
-        (let* ((addr (and (boundp 'herdrel-vt--address) herdrel-vt--address))
-               (mach (and addr (herdrel-address-machine addr)))
-               (rec (and addr herdrel--state (herdrel-state-terminal herdrel--state addr)))
-               (cwd (and rec (herdrel-terminal-cwd rec)))
-               (tramp-p (and mach (herdrel-tramp-prefix mach))))
-          (cond
-           ((or (not mach) tramp-p)
-            (let* ((base (if tramp-p
-                             (herdrel-tramp-path mach (or cwd "/"))
-                           default-directory))
-                   (full (expand-file-name file base)))
-              (find-file-other-window full)
+  (if-let* ((url (thing-at-point 'url t)))
+      (browse-url url)
+    (let* ((raw (or (ffap-string-at-point) ""))
+           (line-str (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+           (file (and (not (string-empty-p raw))
+                      (if (string-match "\\`\\([^:\n]+\\):\\([0-9]+\\)" raw)
+                          (match-string 1 raw) raw)))
+           (line-num (cond ((string-match "\\`[^:\n]+:\\([0-9]+\\)" raw)
+                            (string-to-number (match-string 1 raw)))
+                           ((and file (string-match (concat (regexp-quote file) ":\\([0-9]+\\)") line-str))
+                            (string-to-number (match-string 1 line-str))))))
+      (unless file (user-error "No URL or file reference at point"))
+      (let* ((addr (and (boundp 'herdrel-vt--address) herdrel-vt--address))
+             (mach (and addr (herdrel-address-machine addr)))
+             (cwd (and addr herdrel--state
+                       (when-let* ((r (herdrel-state-terminal herdrel--state addr)))
+                         (herdrel-terminal-cwd r))))
+             (tramp (and mach (herdrel-tramp-path mach (or cwd "/")))))
+        (if (or (not mach) tramp)
+            (progn
+              (find-file-other-window (expand-file-name file (or tramp default-directory)))
               (when (and line-num (> line-num 0))
                 (goto-char (point-min))
-                (forward-line (1- line-num)))))
-           (t
-            (let* ((res (herdrel-read-file-via-core file :machine mach :cwd cwd))
-                   (text (or (plist-get res :text) ""))
-                   (buf (get-buffer-create (format "*herdrel-file: %s:%s*" mach file))))
-              (with-current-buffer buf
-                (let ((inhibit-read-only t))
-                  (erase-buffer)
-                  (insert text))
-                (let ((buffer-file-name file))
-                  (set-auto-mode t))
-                (setq buffer-read-only t)
-                (goto-char (point-min))
-                (when (and line-num (> line-num 0))
-                  (forward-line (1- line-num))))
-              (pop-to-buffer buf)))))))))
+                (forward-line (1- line-num))))
+          (let ((res (herdrel-read-file-via-core file :machine mach :cwd cwd)))
+            (herdrel-ui--show-remote-file mach file (plist-get res :text) line-num)))))))
 
 ;;; =====================================================================
 ;;; P2.6: Optional Evil Modal-Editing Adaptation (Zero Hard Dependency)
@@ -797,61 +697,41 @@ terminals reads via Core `file.read'."
   "Configure non-conflicting Evil bindings for `herdrel' modes when `evil' loads."
   (when herdrel-evil-setup
     (evil-set-initial-state 'herdrel-compose-mode 'insert)
-    (evil-define-key* '(normal motion) herdrel-list-mode-map
-                      (kbd "RET") #'herdrel-list-open
-                      (kbd "o")   #'herdrel-list-observe
-                      (kbd "a")   #'herdrel-run
-                      (kbd "t")   #'herdrel-run-template
-                      (kbd "p")   #'herdrel-toggle-pin
-                      (kbd "u")   #'herdrel-mark-unread-command
-                      (kbd "r")   #'herdrel-rename
-                      (kbd "m")   #'herdrel-set-group
-                      (kbd "S")   #'herdrel-send
-                      (kbd "d")   #'herdrel-diff
-                      (kbd "F")   #'herdrel-find-file
-                      (kbd "I")   #'herdrel-interrupt
-                      (kbd "D")   #'herdrel-kill
-                      (kbd "x")   #'herdrel-rm
-                      (kbd "f")   #'herdrel-list-toggle-finished
-                      (kbd "G")   #'herdrel-list-filter-group
-                      (kbd "s")   #'herdrel-list-filter-status
-                      (kbd "gr")  #'herdrel-list-refresh
-                      (kbd "g?")  #'herdrel-list-menu
-                      (kbd "H")   #'herdrel-list-menu
-                      (kbd "q")   #'herdrel-ui-quit-window)
-    (evil-define-key* '(normal motion) herdrel-agents-mode-map
-                      (kbd "RET") #'herdrel-agents-open
-                      (kbd "TAB") #'herdrel-agents-toggle-fold
-                      (kbd "<tab>") #'herdrel-agents-toggle-fold
-                      (kbd "o")   #'herdrel-agents-observe
-                      (kbd "s")   #'herdrel-agents-toggle-sort
-                      (kbd "a")   #'herdrel-agents-toggle-all
-                      (kbd "l")   #'herdrel-list
-                      (kbd "n")   #'herdrel-run
-                      (kbd "t")   #'herdrel-run-template
-                      (kbd "p")   #'herdrel-toggle-pin
-                      (kbd "u")   #'herdrel-mark-unread-command
-                      (kbd "r")   #'herdrel-rename
-                      (kbd "S")   #'herdrel-send
-                      (kbd "d")   #'herdrel-diff
-                      (kbd "F")   #'herdrel-find-file
-                      (kbd "I")   #'herdrel-interrupt
-                      (kbd "D")   #'herdrel-kill
-                      (kbd "x")   #'herdrel-rm
-                      (kbd "gr")  #'herdrel-agents-refresh
-                      (kbd "g?")  #'herdrel-agents-menu
-                      (kbd "H")   #'herdrel-agents-menu
-                      (kbd "q")   #'herdrel-ui-quit-window)
-    (evil-define-key* '(normal motion) herdrel-machines-mode-map
-                      (kbd "a")   #'herdrel-machine-add
-                      (kbd "c")   #'herdrel-machine-connect
-                      (kbd "r")   #'herdrel-machine-rename
-                      (kbd "D")   #'herdrel-machine-rm
-                      (kbd "N")   #'herdrel-machines-run-on
-                      (kbd "gr")  #'herdrel-machines-refresh
-                      (kbd "g?")  #'herdrel-machines-menu
-                      (kbd "H")   #'herdrel-machines-menu
-                      (kbd "q")   #'quit-window)))
+    (let ((common-view
+           `(("t" . ,#'herdrel-run-template) ("p" . ,#'herdrel-toggle-pin)
+             ("u" . ,#'herdrel-mark-unread-command) ("r" . ,#'herdrel-rename)
+             ("S" . ,#'herdrel-send) ("d" . ,#'herdrel-diff)
+             ("F" . ,#'herdrel-find-file) ("I" . ,#'herdrel-interrupt)
+             ("D" . ,#'herdrel-kill) ("x" . ,#'herdrel-rm)
+             ("q" . ,#'herdrel-ui-quit-window))))
+      (dolist (spec
+               `((,herdrel-list-mode-map
+                  ,@common-view
+                  ("RET" . ,#'herdrel-list-open) ("o" . ,#'herdrel-list-observe)
+                  ("a" . ,#'herdrel-run) ("m" . ,#'herdrel-set-group)
+                  ("f" . ,#'herdrel-list-toggle-finished)
+                  ("G" . ,#'herdrel-list-filter-group)
+                  ("s" . ,#'herdrel-list-filter-status)
+                  ("gr" . ,#'herdrel-list-refresh)
+                  ("g?" . ,#'herdrel-list-menu) ("H" . ,#'herdrel-list-menu))
+                 (,herdrel-agents-mode-map
+                  ,@common-view
+                  ("RET" . ,#'herdrel-agents-open)
+                  ("TAB" . ,#'herdrel-agents-toggle-fold)
+                  ("<tab>" . ,#'herdrel-agents-toggle-fold)
+                  ("o" . ,#'herdrel-agents-observe) ("s" . ,#'herdrel-agents-toggle-sort)
+                  ("a" . ,#'herdrel-agents-toggle-all) ("l" . ,#'herdrel-list)
+                  ("n" . ,#'herdrel-run) ("gr" . ,#'herdrel-agents-refresh)
+                  ("g?" . ,#'herdrel-agents-menu) ("H" . ,#'herdrel-agents-menu))
+                 (,herdrel-machines-mode-map
+                  ("a" . ,#'herdrel-machine-add) ("c" . ,#'herdrel-machine-connect)
+                  ("r" . ,#'herdrel-machine-rename) ("D" . ,#'herdrel-machine-rm)
+                  ("N" . ,#'herdrel-machines-run-on) ("gr" . ,#'herdrel-machines-refresh)
+                  ("g?" . ,#'herdrel-machines-menu) ("H" . ,#'herdrel-machines-menu)
+                  ("q" . ,#'quit-window))))
+        (let ((map (car spec)))
+          (dolist (pair (cdr spec))
+            (evil-define-key* '(normal motion) map (kbd (car pair)) (cdr pair))))))))
 
 (with-eval-after-load 'evil
   (herdrel--setup-evil))

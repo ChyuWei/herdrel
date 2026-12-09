@@ -666,6 +666,16 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
            (setq groups (append groups (list (list :name clean :terminals [])))))
          (list :groups (vconcat groups)))))))
 
+(defun herdrel--relabel-group (old-name new-value)
+  "Set `herdrel.group' to NEW-VALUE on all live terminals labeled OLD-NAME."
+  (when herdrel--state
+    (dolist (rec (herdrel-state-terminals-list herdrel--state t))
+      (when (equal (herdrel-state-label rec "herdrel.group") old-name)
+        (herdrel-rpc-async-request
+         herdrel--conn 'terminal.label
+         (list :terminal (plist-get rec :address)
+               :labels (list :herdrel.group new-value)))))))
+
 (defun herdrel-group-rename (old-name new-name)
   "Rename logical group OLD-NAME to NEW-NAME and update matching terminal labels."
   (let ((clean (string-trim new-name)))
@@ -673,35 +683,22 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
       (user-error "New group name cannot be empty"))
     (herdrel--update-doc
      (lambda (doc)
-       (let ((groups (mapcar (lambda (g)
-                               (if (equal (plist-get g :name) old-name)
-                                   (list :name clean :terminals (plist-get g :terminals))
-                                 g))
-                             (append (plist-get doc :groups) nil))))
-         (list :groups (vconcat groups)))))
-    ;; Keep `herdrel.group' labels aligned on live terminals.
-    (when herdrel--state
-      (dolist (rec (herdrel-state-terminals-list herdrel--state t))
-        (when (equal (herdrel-state-label rec "herdrel.group") old-name)
-          (herdrel-rpc-async-request
-           herdrel--conn 'terminal.label
-           (list :terminal (plist-get rec :address)
-                 :labels (list :herdrel.group clean))))))))
+       (list :groups
+             (vconcat (mapcar (lambda (g)
+                                (if (equal (plist-get g :name) old-name)
+                                    (list :name clean :terminals (plist-get g :terminals))
+                                  g))
+                              (append (plist-get doc :groups) nil))))))
+    (herdrel--relabel-group old-name clean)))
 
 (defun herdrel-group-delete (name)
   "Remove logical group NAME from the `herdrel' document (terminals keep running)."
   (herdrel--update-doc
    (lambda (doc)
-     (let ((groups (seq-remove (lambda (g) (equal (plist-get g :name) name))
-                               (append (plist-get doc :groups) nil))))
-       (list :groups (vconcat groups)))))
-  (when herdrel--state
-    (dolist (rec (herdrel-state-terminals-list herdrel--state t))
-      (when (equal (herdrel-state-label rec "herdrel.group") name)
-        (herdrel-rpc-async-request
-         herdrel--conn 'terminal.label
-         (list :terminal (plist-get rec :address)
-               :labels (list :herdrel.group "")))))))
+     (list :groups
+           (vconcat (seq-remove (lambda (g) (equal (plist-get g :name) name))
+                                (append (plist-get doc :groups) nil))))))
+  (herdrel--relabel-group name ""))
 
 (defun herdrel-terminal-set-group (address group)
   "Assign terminal ADDRESS to logical GROUP (nil or empty string removes group).
@@ -857,41 +854,43 @@ Returns cons (ADDRESS . BUFFER)."
           (herdrel-send-text addr task))
         (cons addr buf)))))
 
+(defun herdrel--rpc (method &optional params timeout)
+  "Ensure Core connection and invoke JSON-RPC METHOD with PARAMS and TIMEOUT."
+  (herdrel-ensure-connected)
+  (herdrel-rpc-request herdrel--conn method params timeout))
+
+(defun herdrel--machine-rpc (method params &optional timeout)
+  "Invoke machine RPC METHOD with PARAMS/TIMEOUT and refresh machine list."
+  (prog1 (herdrel--rpc method params timeout)
+    (ignore-errors (herdrel-refresh-machines))))
+
 (defun herdrel-list-templates ()
   "Return list of `TemplateInfo' plists from Core `templates.list'."
-  (herdrel-ensure-connected)
-  (let ((res (herdrel-rpc-request herdrel--conn 'templates.list)))
-    (append (plist-get res :templates) nil)))
+  (append (plist-get (herdrel--rpc 'templates.list) :templates) nil))
 
 (defun herdrel-send-text (address text &optional force)
   "Send TEXT to Core terminal ADDRESS via `terminal.send'.
 When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
-  (herdrel-ensure-connected)
   (let ((params (list :terminal address :text text)))
     (when force (setq params (plist-put params :force t)))
-    (herdrel-rpc-request herdrel--conn 'terminal.send params)))
+    (herdrel--rpc 'terminal.send params)))
 
 (defun herdrel-interrupt-terminal (address)
   "Send an interrupt signal to Core terminal ADDRESS."
-  (herdrel-ensure-connected)
-  (herdrel-rpc-request herdrel--conn 'terminal.interrupt (list :terminal address)))
+  (herdrel--rpc 'terminal.interrupt (list :terminal address)))
 
 (defun herdrel-kill-terminal (address)
   "Explicitly terminate Core terminal ADDRESS (ending its program)."
-  (herdrel-ensure-connected)
-  (herdrel-rpc-request herdrel--conn 'terminal.kill (list :terminal address)))
+  (herdrel--rpc 'terminal.kill (list :terminal address)))
 
 (defun herdrel-remove-terminal (address)
   "Remove finished terminal record ADDRESS from Core."
-  (herdrel-ensure-connected)
-  (herdrel-rpc-request herdrel--conn 'terminal.rm (list :terminal address)))
+  (herdrel--rpc 'terminal.rm (list :terminal address)))
 
 (defun herdrel-rename-terminal (address new-name)
   "Set display name label `herdrel.name' to NEW-NAME for terminal ADDRESS."
-  (herdrel-ensure-connected)
-  (herdrel-rpc-request
-   herdrel--conn 'terminal.label
-   (list :terminal address :labels (list :herdrel.name (or new-name "")))))
+  (herdrel--rpc 'terminal.label
+                (list :terminal address :labels (list :herdrel.name (or new-name "")))))
 
 (defun herdrel-mark-unread (address)
   "Mark terminal ADDRESS unread by writing `herdr.seen=<turn - 1>'."
@@ -901,64 +900,44 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
     (when (<= turn 0)
       (user-error "Terminal %s has no completed turn to mark unread" address))
     (puthash address (1- turn) herdrel--seen-written)
-    (herdrel-rpc-request
-     herdrel--conn 'terminal.label
-     (list :terminal address
-           :labels (list :herdr.seen (number-to-string (1- turn)))))))
+    (herdrel--rpc 'terminal.label
+                  (list :terminal address :labels (list :herdr.seen (number-to-string (1- turn)))))))
 
 (defun herdrel-set-pinned (address pinned)
   "Pin (PINNED non-nil -> `herdr.pinned=1') or unpin (`herdr.pinned=') ADDRESS."
-  (herdrel-ensure-connected)
-  (herdrel-rpc-request
-   herdrel--conn 'terminal.label
-   (list :terminal address
-         :labels (list :herdr.pinned (if pinned "1" "")))))
+  (herdrel--rpc 'terminal.label
+                (list :terminal address :labels (list :herdr.pinned (if pinned "1" "")))))
 
 ;;; Remote machine operations
 
 (defun herdrel-refresh-machines ()
   "Fetch the latest `machine.list' from Core."
-  (herdrel-ensure-connected)
-  (let ((res (herdrel-rpc-request herdrel--conn 'machine.list)))
-    (setq herdrel--machines (append (plist-get res :machines) nil))
-    (run-hooks 'herdrel-ui-refresh-hook)
-    herdrel--machines))
+  (setq herdrel--machines (append (plist-get (herdrel--rpc 'machine.list) :machines) nil))
+  (run-hooks 'herdrel-ui-refresh-hook)
+  herdrel--machines)
 
 (cl-defun herdrel-add-machine (target &key name via session temporary)
   "Register a remote machine TARGET in Core via `machine.add'.
 Optional keywords set display NAME, SSH jump host VIA, remote Core SESSION,
 and whether the machine entry is TEMPORARY."
-  (herdrel-ensure-connected)
   (let ((params (list :target target)))
-    (when (and name (not (string-empty-p name)))
-      (setq params (plist-put params :name name)))
-    (when (and via (not (string-empty-p via)))
-      (setq params (plist-put params :via via)))
-    (when (and session (not (string-empty-p session)))
-      (setq params (plist-put params :session session)))
+    (dolist (pair (list (cons :name name) (cons :via via) (cons :session session)))
+      (when (and (stringp (cdr pair)) (not (string-empty-p (cdr pair))))
+        (setq params (plist-put params (car pair) (cdr pair)))))
     (when temporary (setq params (plist-put params :temporary t)))
-    (prog1 (herdrel-rpc-request herdrel--conn 'machine.add params 30)
-      (ignore-errors (herdrel-refresh-machines)))))
+    (herdrel--machine-rpc 'machine.add params 30)))
 
 (defun herdrel-connect-machine (machine)
   "Reconnect remote MACHINE via `machine.connect'."
-  (herdrel-ensure-connected)
-  (prog1 (herdrel-rpc-request herdrel--conn 'machine.connect
-                              (list :machine machine) 30)
-    (ignore-errors (herdrel-refresh-machines))))
+  (herdrel--machine-rpc 'machine.connect (list :machine machine) 30))
 
 (defun herdrel-rename-machine (machine new-name)
   "Rename remote MACHINE to NEW-NAME via `machine.rename'."
-  (herdrel-ensure-connected)
-  (prog1 (herdrel-rpc-request herdrel--conn 'machine.rename
-                              (list :machine machine :new_name new-name))
-    (ignore-errors (herdrel-refresh-machines))))
+  (herdrel--machine-rpc 'machine.rename (list :machine machine :new_name new-name)))
 
 (defun herdrel-remove-machine (machine)
   "Forget remote MACHINE via `machine.rm' (remote programs keep running)."
-  (herdrel-ensure-connected)
-  (prog1 (herdrel-rpc-request herdrel--conn 'machine.rm (list :machine machine))
-    (ignore-errors (herdrel-refresh-machines))))
+  (herdrel--machine-rpc 'machine.rm (list :machine machine)))
 
 ;;; Remote file & diff helpers (via Core `file.read` and `machine.exec`)
 
@@ -966,32 +945,24 @@ and whether the machine entry is TEMPORARY."
   "Read file PATH through Core `file.read'.
 Optional keywords MACHINE selects a remote host, CWD resolves relative
 paths, OFFSET sets the starting byte offset, and LIMIT caps bytes read."
-  (herdrel-ensure-connected)
   (let ((params (list :path path)))
-    (when machine (setq params (plist-put params :on machine)))
-    (when cwd (setq params (plist-put params :cwd cwd)))
-    (when offset (setq params (plist-put params :offset offset)))
-    (when limit (setq params (plist-put params :limit limit)))
-    (herdrel-rpc-request herdrel--conn 'file.read params)))
+    (dolist (pair (list (cons :on machine) (cons :cwd cwd)
+                        (cons :offset offset) (cons :limit limit)))
+      (when (cdr pair) (setq params (plist-put params (car pair) (cdr pair)))))
+    (herdrel--rpc 'file.read params)))
 
 (cl-defun herdrel-exec-via-core (argv &key machine cwd (timeout 15))
   "Execute ARGV via Core `machine.exec' and return decoded stdout/stderr plist.
 Optional keywords MACHINE targets a remote host, CWD sets the working
 directory, and TIMEOUT sets execution timeout in seconds (default 15)."
-  (herdrel-ensure-connected)
   (let ((params (list :argv (vconcat argv))))
-    (when machine (setq params (plist-put params :on machine)))
-    (when cwd (setq params (plist-put params :cwd cwd)))
-    (when timeout (setq params (plist-put params :timeout timeout)))
-    (let ((res (herdrel-rpc-request herdrel--conn 'machine.exec params (or timeout 15))))
+    (dolist (pair (list (cons :on machine) (cons :cwd cwd) (cons :timeout timeout)))
+      (when (cdr pair) (setq params (plist-put params (car pair) (cdr pair)))))
+    (let ((res (herdrel--rpc 'machine.exec params (or timeout 15))))
       (list :code (plist-get res :code)
             :signal (plist-get res :signal)
-            :stdout (decode-coding-string
-                     (base64-decode-string (or (plist-get res :stdout) ""))
-                     'utf-8)
-            :stderr (decode-coding-string
-                     (base64-decode-string (or (plist-get res :stderr) ""))
-                     'utf-8)
+            :stdout (decode-coding-string (base64-decode-string (or (plist-get res :stdout) "")) 'utf-8)
+            :stderr (decode-coding-string (base64-decode-string (or (plist-get res :stderr) "")) 'utf-8)
             :truncated (plist-get res :truncated)
             :timed_out (plist-get res :timed_out)))))
 

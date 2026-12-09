@@ -304,82 +304,65 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
   (unless (herdrel--dismiss-popup-frame)
     (quit-window)))
 
-(defun herdrel-list--col-pin (rec _depth)
-  "Format pinned indicator column for terminal REC."
-  (if (herdrel-terminal-pinned-p rec)
-      (propertize "★" 'face 'herdrel-pinned)
-    ""))
+(defun herdrel-ui--bind-keys (bindings &optional map)
+  "Bind `(KEY . CMD)' alist BINDINGS into MAP (default new sparse keymap)."
+  (let ((km (or map (make-sparse-keymap))))
+    (dolist (pair bindings km)
+      (define-key km (kbd (car pair)) (cdr pair)))))
 
-(defun herdrel-list--col-status (rec _depth)
-  "Format OSC 7501 status column for terminal REC."
-  (herdrel-ui--format-status rec))
-
-(defun herdrel-list--col-address (rec depth)
-  "Format Core address column for terminal REC at tree DEPTH."
-  (let ((addr (or (plist-get rec :address) "")))
-    (if (> depth 0)
-        (concat (make-string (* 2 (1- depth)) ?\s)
-                herdrel-list-subagent-prefix
-                addr)
-      addr)))
-
-(defun herdrel-list--col-agent (rec _depth)
-  "Format agent/program name column for terminal REC."
-  (let* ((status (plist-get rec :status))
-         (app (and (listp status) (plist-get status :app)))
-         (tpl (plist-get rec :template))
-         (fg (plist-get (plist-get rec :foreground) :name)))
-    (or (and (stringp app) (not (string-empty-p app)) app)
-        (and (stringp tpl) (not (string-empty-p tpl)) tpl)
-        (and (stringp fg) (not (string-empty-p fg)) fg)
-        "")))
-
-(defun herdrel-list--col-group (rec _depth)
-  "Format logical group column for terminal REC."
-  (or (herdrel-terminal-group rec) ""))
-
-(defun herdrel-list--col-workspace (rec _depth)
-  "Format read-only workspace/space column for terminal REC."
-  (or (herdrel-terminal-workspace rec) ""))
-
-(defun herdrel-list--col-name (rec _depth)
-  "Format display name/title column for terminal REC."
-  (herdrel-terminal-display-name rec))
-
-(defun herdrel-list--col-machine (rec _depth)
-  "Format Core machine column for terminal REC."
-  (or (herdrel-address-machine (plist-get rec :address)) "local"))
-
-(defun herdrel-list--col-foreground (rec _depth)
-  "Format foreground process name column for terminal REC."
-  (let ((fg (plist-get (plist-get rec :foreground) :name)))
-    (if (stringp fg) fg "")))
-
-(defun herdrel-list--col-cwd (rec _depth)
-  "Format working directory column for terminal REC."
-  (propertize (abbreviate-file-name (or (herdrel-terminal-cwd rec) ""))
-              'face 'shadow))
-
-(defun herdrel-list--col-foreground-cwd (rec _depth)
-  "Format combined foreground process and CWD column for terminal REC."
-  (let* ((fg (plist-get (plist-get rec :foreground) :name))
-         (cwd (abbreviate-file-name (or (herdrel-terminal-cwd rec) ""))))
-    (if (and (stringp fg) (not (string-empty-p fg)))
-        (format "%s  %s" fg (propertize cwd 'face 'shadow))
-      (propertize cwd 'face 'shadow))))
+(defun herdrel-ui--make-view-keymap (extra-bindings)
+  "Create a terminal overview keymap with shared action keys plus EXTRA-BINDINGS."
+  (herdrel-ui--bind-keys
+   (append `(("n" . ,#'herdrel-run)
+             ("t" . ,#'herdrel-run-template)
+             ("p" . ,#'herdrel-toggle-pin)
+             ("u" . ,#'herdrel-mark-unread-command)
+             ("r" . ,#'herdrel-rename)
+             ("S" . ,#'herdrel-send)
+             ("d" . ,#'herdrel-diff)
+             ("F" . ,#'herdrel-find-file)
+             ("i" . ,#'herdrel-interrupt)
+             ("k" . ,#'herdrel-kill)
+             ("x" . ,#'herdrel-rm)
+             ("q" . ,#'herdrel-ui-quit-window))
+           extra-bindings)))
 
 (defvar herdrel-list-column-specs
-  `((pin            . ("P" 2 t ,#'herdrel-list--col-pin))
-    (status         . ("Status" 11 t ,#'herdrel-list--col-status))
-    (address        . ("Address" 16 t ,#'herdrel-list--col-address))
-    (agent          . ("Agent" 12 t ,#'herdrel-list--col-agent))
-    (workspace      . ("Workspace" 16 t ,#'herdrel-list--col-workspace))
-    (group          . ("Group" 12 t ,#'herdrel-list--col-group))
-    (name           . ("Name / Title" 26 t ,#'herdrel-list--col-name))
-    (machine        . ("Machine" 10 t ,#'herdrel-list--col-machine))
-    (foreground     . ("Foreground" 14 t ,#'herdrel-list--col-foreground))
-    (cwd            . ("CWD" 0 nil ,#'herdrel-list--col-cwd))
-    (foreground-cwd . ("Foreground / CWD" 0 nil ,#'herdrel-list--col-foreground-cwd)))
+  `((pin . ("P" 2 t ,(lambda (rec _)
+                       (if (herdrel-terminal-pinned-p rec)
+                           (propertize "★" 'face 'herdrel-pinned) ""))))
+    (status . ("Status" 11 t ,(lambda (rec _) (herdrel-ui--format-status rec))))
+    (address . ("Address" 16 t
+                ,(lambda (rec depth)
+                   (let ((addr (or (plist-get rec :address) "")))
+                     (if (> depth 0)
+                         (concat (make-string (* 2 (1- depth)) ?\s)
+                                 herdrel-list-subagent-prefix addr)
+                       addr)))))
+    (agent . ("Agent" 12 t ,(lambda (rec _)
+                              (or (herdrel-agents--agent-name rec t) ""))))
+    (workspace . ("Workspace" 16 t ,(lambda (rec _) (or (herdrel-terminal-workspace rec) ""))))
+    (group . ("Group" 12 t ,(lambda (rec _) (or (herdrel-terminal-group rec) ""))))
+    (name . ("Name / Title" 26 t ,(lambda (rec _) (herdrel-terminal-display-name rec))))
+    (machine . ("Machine" 10 t ,(lambda (rec _)
+                                  (or (herdrel-address-machine (plist-get rec :address)) "local"))))
+    (foreground . ("Foreground" 14 t
+                   ,(lambda (rec _)
+                      (let ((fg (plist-get (plist-get rec :foreground) :name)))
+                        (if (stringp fg) fg "")))))
+    (cwd . ("CWD" 0 nil
+            ,(lambda (rec _)
+               (propertize (abbreviate-file-name (or (herdrel-terminal-cwd rec) ""))
+                           'face 'shadow))))
+    (foreground-cwd . ("Foreground / CWD" 0 nil
+                       ,(lambda (rec _)
+                          (let* ((fg (plist-get (plist-get rec :foreground) :name))
+                                 (cwd (propertize (abbreviate-file-name
+                                                   (or (herdrel-terminal-cwd rec) ""))
+                                                  'face 'shadow)))
+                            (if (and (stringp fg) (not (string-empty-p fg)))
+                                (format "%s  %s" fg cwd)
+                              cwd))))))
   "Built-in column definitions for `herdrel-list-columns'.
 Each entry is `(KEY . (TITLE WIDTH SORTABLE FORMAT-FN))' where FORMAT-FN
 is called with `(RECORD DEPTH)' and returns a display string.")
@@ -455,28 +438,15 @@ Each element may be:
       (tabulated-list-init-header))))
 
 (defvar herdrel-list-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'herdrel-list-open)
-    (define-key map (kbd "o") #'herdrel-list-observe)
-    (define-key map (kbd "n") #'herdrel-run)
-    (define-key map (kbd "t") #'herdrel-run-template)
-    (define-key map (kbd "p") #'herdrel-toggle-pin)
-    (define-key map (kbd "u") #'herdrel-mark-unread-command)
-    (define-key map (kbd "i") #'herdrel-interrupt)
-    (define-key map (kbd "k") #'herdrel-kill)
-    (define-key map (kbd "x") #'herdrel-rm)
-    (define-key map (kbd "r") #'herdrel-rename)
-    (define-key map (kbd "m") #'herdrel-set-group)
-    (define-key map (kbd "S") #'herdrel-send)
-    (define-key map (kbd "d") #'herdrel-diff)
-    (define-key map (kbd "F") #'herdrel-find-file)
-    (define-key map (kbd "f") #'herdrel-list-toggle-finished)
-    (define-key map (kbd "G") #'herdrel-list-filter-group)
-    (define-key map (kbd "s") #'herdrel-list-filter-status)
-    (define-key map (kbd "g") #'herdrel-list-refresh)
-    (define-key map (kbd "q") #'herdrel-ui-quit-window)
-    (define-key map (kbd "?") #'herdrel-list-menu)
-    map)
+  (herdrel-ui--make-view-keymap
+   `(("RET" . ,#'herdrel-list-open)
+     ("o"   . ,#'herdrel-list-observe)
+     ("m"   . ,#'herdrel-set-group)
+     ("f"   . ,#'herdrel-list-toggle-finished)
+     ("G"   . ,#'herdrel-list-filter-group)
+     ("s"   . ,#'herdrel-list-filter-status)
+     ("g"   . ,#'herdrel-list-refresh)
+     ("?"   . ,#'herdrel-list-menu)))
   "Keymap for `herdrel-list-mode'.")
 
 ;;;###autoload
@@ -488,7 +458,7 @@ Press `?' for an interactive keybinding menu.
   (setq tabulated-list-padding 1)
   (setq tabulated-list-entries #'herdrel-list--entries)
   (herdrel-list--sync-columns)
-  (add-hook 'herdrel-ui-refresh-hook #'herdrel-list--auto-refresh))
+  (add-hook 'herdrel-ui-refresh-hook #'herdrel-list-refresh))
 
 (defun herdrel-list--entries ()
   "Build `tabulated-list-entries' from `herdrel--state'."
@@ -522,11 +492,6 @@ Press `?' for an interactive keybinding menu.
                         (if herdrel-list--status-filter
                             (concat " s:" herdrel-list--status-filter) "")))
           (tabulated-list-revert t))))))
-
-(defun herdrel-list--auto-refresh ()
-  "Refresh `*herdrel-list*' if open when Core state changes."
-  (when (get-buffer "*herdrel-list*")
-    (herdrel-list-refresh)))
 
 (defun herdrel-list-open ()
   "Attach to and display the terminal on the current row."
@@ -678,8 +643,9 @@ When INCLUDE-ALL is non-nil, includes non-agent live terminals as well."
      (replace-regexp-in-string
       "\\`\\(?:\\[ [!.] \\]\\|[✋⏳●○◐◆✓★•·─│├└]+\\|[[:space:]]+\\)+" "" str))))
 
-(defun herdrel-agents--agent-name (record)
-  "Return short agent or program identifier for RECORD."
+(defun herdrel-agents--agent-name (record &optional allow-nil)
+  "Return short agent or program identifier for RECORD.
+When ALLOW-NIL is non-nil, returns nil instead of \"term\" if unknown."
   (let* ((st (plist-get record :status))
          (app (and (listp st) (plist-get st :app)))
          (tpl (plist-get record :template))
@@ -687,7 +653,7 @@ When INCLUDE-ALL is non-nil, includes non-agent live terminals as well."
     (or (and (stringp app) (not (string-empty-p app)) app)
         (and (stringp tpl) (not (string-empty-p tpl)) tpl)
         (and (stringp fg) (not (string-empty-p fg)) fg)
-        "term")))
+        (unless allow-nil "term"))))
 
 (defun herdrel-agents--detail-label (record)
   "Return clean detail/tab label for RECORD, or nil if redundant/noisy."
@@ -754,32 +720,39 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
     (_
      (propertize "○" 'face 'herdrel-status-idle))))
 
+(defun herdrel-agents--max-urgency (items status-fn &optional initial)
+  "Return highest-urgency status across ITEMS via STATUS-FN, starting from INITIAL."
+  (cl-reduce (lambda (best item)
+               (let ((st (funcall status-fn item)))
+                 (if (> (herdrel-agents--urgency st) (herdrel-agents--urgency best))
+                     st best)))
+             items :initial-value initial))
+
+(defun herdrel-agents--align-line (left right width)
+  "Combine LEFT and RIGHT strings padded with spaces to WIDTH."
+  (concat left (make-string (max 2 (- width (string-width left) (string-width right))) ?\s) right))
+
 (defun herdrel-agents--section-label (section-id)
   "Return human-readable section heading for priority SECTION-ID."
-  (pcase section-id
-    ("blocked" "Needs you")
-    ("done" "Done")
-    ("working" "Working")
-    ("idle" "Idle")
-    (_ section-id)))
+  (or (cdr (assoc section-id '(("blocked" . "Needs you") ("done" . "Done")
+                               ("working" . "Working") ("idle" . "Idle"))))
+      section-id))
 
 (defun herdrel-agents--section-face (state)
   "Return face for section header with priority STATE."
-  (pcase state
-    ("blocked" 'herdrel-status-blocked)
-    ("done" 'herdrel-status-done)
-    ("working" 'herdrel-status-working)
-    ("idle" 'herdrel-status-idle)
-    (_ 'herdrel-agents-section)))
+  (or (cdr (assoc state '(("blocked" . herdrel-status-blocked)
+                          ("done" . herdrel-status-done)
+                          ("working" . herdrel-status-working)
+                          ("idle" . herdrel-status-idle))))
+      'herdrel-agents-section))
 
 (defun herdrel-agents--truncate (str max-width)
   "Truncate STR cleanly to MAX-WIDTH display columns with `…'."
-  (let ((w (string-width str)))
-    (cond
-     ((<= max-width 0) "")
-     ((<= w max-width) str)
-     ((<= max-width 1) "…")
-     (t (concat (truncate-string-to-width str (1- max-width)) "…")))))
+  (cond
+   ((<= max-width 0) "")
+   ((<= (string-width str) max-width) str)
+   ((<= max-width 1) "…")
+   (t (concat (truncate-string-to-width str (1- max-width)) "…"))))
 
 (defun herdrel-agents--format-row (rec status helpers now by-priority folded forced width)
   "Render a single top-level agent row for REC with STATUS and HELPERS.
@@ -791,80 +764,62 @@ FOLDED and FORCED control the helper fold badge; WIDTH is target line width."
          (agent-name (herdrel-agents--agent-name rec))
          (space (herdrel-terminal-workspace rec))
          (detail (herdrel-agents--detail-label rec))
-         (title (if full
-                    (or space detail agent-name)
-                  (or detail agent-name)))
-         (subtitle (and full space detail (not (equal space detail))
-                        (concat " · " detail)))
+         (title (if full (or space detail agent-name) (or detail agent-name)))
+         (subtitle (and full space detail (not (equal space detail)) (concat " · " detail)))
          (machine (herdrel-address-machine addr))
          (changed (cdr (gethash addr herdrel-agents--changed)))
          (age-str (herdrel-agents--format-age (if changed (- now changed) 0)))
          (helper-count (length helpers))
-         (helper-top
-          (cl-reduce (lambda (best h)
-                       (if (> (herdrel-agents--urgency (nth 1 h))
-                              (herdrel-agents--urgency best))
-                           (nth 1 h) best))
-                     helpers :initial-value nil))
+         (helper-top (herdrel-agents--max-urgency helpers #'cadr))
          (mark (herdrel-agents--status-mark status (and by-priority (not pinned))))
-         (right-parts nil)
-         (pin-str (if pinned (propertize "★ " 'face 'herdrel-pinned) "  "))
-         (agent-badge (propertize (format "%-8s" (herdrel-agents--truncate agent-name 8))
-                                  'face (if (equal status "idle")
-                                            'herdrel-status-idle
-                                          'font-lock-function-name-face)))
-         (title-face (if (equal status "idle") 'herdrel-status-idle 'default)))
-    (when machine
-      (push (propertize machine 'face 'shadow) right-parts))
-    (when (> helper-count 0)
-      (push (propertize
-             (if folded (format "▸%d" helper-count) "▾")
-             'face (if (and folded helper-top (not (equal helper-top "idle")))
-                       (herdrel-agents--section-face helper-top)
-                     'shadow))
-            right-parts))
-    (push (propertize age-str 'face 'shadow) right-parts)
-    (push mark right-parts)
-    (let* ((right (string-join (nreverse right-parts) "  "))
-           (prefix (concat pin-str agent-badge "  "))
-           (avail (max 10 (- width (string-width prefix) (string-width right) 2)))
-           (title-text (propertize title 'face title-face))
-           (sub-text (if subtitle (propertize subtitle 'face 'shadow) ""))
-           (left-body (herdrel-agents--truncate (concat title-text sub-text) avail))
-           (gap (max 2 (- width (string-width prefix)
-                          (string-width left-body) (string-width right))))
-           (line (concat prefix left-body (make-string gap ?\s) right)))
-      (propertize line
-                  'herdrel-address addr
-                  'herdrel-agents-parent (when (and (> helper-count 0) (not forced)) addr)
-                  'help-echo (string-join
-                              (delq nil (list space detail machine addr))
-                              " · ")))))
+         (right-parts
+          (delq nil
+                (list (when machine (propertize machine 'face 'shadow))
+                      (when (> helper-count 0)
+                        (propertize (if folded (format "▸%d" helper-count) "▾")
+                                    'face (if (and folded helper-top (not (equal helper-top "idle")))
+                                              (herdrel-agents--section-face helper-top)
+                                            'shadow)))
+                      (propertize age-str 'face 'shadow)
+                      mark)))
+         (right (string-join right-parts "  "))
+         (prefix (concat (if pinned (propertize "★ " 'face 'herdrel-pinned) "  ")
+                         (propertize (format "%-8s" (herdrel-agents--truncate agent-name 8))
+                                     'face (if (equal status "idle")
+                                               'herdrel-status-idle
+                                             'font-lock-function-name-face))
+                         "  "))
+         (avail (max 10 (- width (string-width prefix) (string-width right) 2)))
+         (left (concat prefix
+                       (herdrel-agents--truncate
+                        (concat (propertize title 'face (if (equal status "idle")
+                                                            'herdrel-status-idle 'default))
+                                (if subtitle (propertize subtitle 'face 'shadow) ""))
+                        avail))))
+    (propertize (herdrel-agents--align-line left right width)
+                'herdrel-address addr
+                'herdrel-agents-parent (when (and (> helper-count 0) (not forced)) addr)
+                'help-echo (string-join (delq nil (list space detail machine addr)) " · "))))
 
 (defun herdrel-agents--format-helper-row (helper by-priority width)
   "Render a nested HELPER `(REC STATUS PREFIX)' sub-row for WIDTH.
 BY-PRIORITY controls compact status mark formatting."
-  (let* ((rec (nth 0 helper))
-         (status (nth 1 helper))
-         (tree (nth 2 helper))
-         (addr (plist-get rec :address))
-         (custom (herdrel-state-label rec "herdrel.name"))
-         (tname (plist-get rec :name))
-         (tpl (plist-get rec :template))
-         (label (or (and (stringp custom) (not (string-empty-p custom)) custom)
-                    (and (stringp tname) (not (string-empty-p tname)) tname)
-                    (and (stringp tpl) (not (string-empty-p tpl)) tpl)
-                    (herdrel-agents--agent-name rec)
-                    addr))
-         (prefix (concat "    " (propertize tree 'face 'shadow)))
-         (mark (herdrel-agents--status-mark status by-priority))
-         (avail (max 10 (- width (string-width prefix) (string-width mark) 2)))
-         (body (propertize (herdrel-agents--truncate label avail)
-                           'face (if (equal status "idle") 'herdrel-status-idle 'default)))
-         (gap (max 2 (- width (string-width prefix)
-                        (string-width body) (string-width mark))))
-         (line (concat prefix body (make-string gap ?\s) mark)))
-    (propertize line
+  (pcase-let* ((`(,rec ,status ,tree) helper)
+               (addr (plist-get rec :address))
+               (label (or (cl-find-if (lambda (s) (and (stringp s) (not (string-empty-p s))))
+                                      (list (herdrel-state-label rec "herdrel.name")
+                                            (plist-get rec :name)
+                                            (plist-get rec :template)))
+                          (herdrel-agents--agent-name rec)
+                          addr))
+               (prefix (concat "    " (propertize tree 'face 'shadow)))
+               (mark (herdrel-agents--status-mark status by-priority))
+               (avail (max 10 (- width (string-width prefix) (string-width mark) 2)))
+               (left (concat prefix
+                             (propertize (herdrel-agents--truncate label avail)
+                                         'face (if (equal status "idle")
+                                                   'herdrel-status-idle 'default)))))
+    (propertize (herdrel-agents--align-line left mark width)
                 'herdrel-address addr
                 'help-echo (format "Sub-agent %s (%s)" label addr))))
 
@@ -905,13 +860,10 @@ Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
                (let* ((addr (plist-get a :address))
                       (own (gethash addr listed))
                       (kids (gethash addr helpers-ht))
-                      (eff (cl-reduce
-                            (lambda (best h)
-                              (let ((hs (if (equal (nth 1 h) "done") "idle" (nth 1 h))))
-                                (if (> (herdrel-agents--urgency hs)
-                                       (herdrel-agents--urgency best))
-                                    hs best)))
-                            kids :initial-value own)))
+                      (eff (herdrel-agents--max-urgency
+                            kids
+                            (lambda (h) (if (equal (nth 1 h) "done") "idle" (nth 1 h)))
+                            own)))
                  (cons a eff)))
              (seq-filter (lambda (a)
                            (or (herdrel-terminal-pinned-p a)
@@ -1051,12 +1003,7 @@ Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
                  (open (if idle-p
                            herdrel-agents--idle-open
                          (not (gethash id herdrel-agents--folded-sections))))
-                 (top-st (cl-reduce
-                          (lambda (best item)
-                            (if (> (herdrel-agents--urgency (cdr item))
-                                   (herdrel-agents--urgency best))
-                                (cdr item) best))
-                          members :initial-value nil))
+                 (top-st (herdrel-agents--max-urgency members #'cdr))
                  (chev (if open "▾" "▸"))
                  (hdr-left
                   (concat " "
@@ -1069,12 +1016,9 @@ Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
                   (when (and (not open) (not by-priority)
                              top-st (not (equal top-st "idle")))
                     (herdrel-agents--status-mark top-st t)))
-                 (hdr-line
-                  (if hdr-right
-                      (let ((gap (max 2 (- width (string-width hdr-left)
-                                           (string-width hdr-right)))))
-                        (concat hdr-left (make-string gap ?\s) hdr-right))
-                    hdr-left)))
+                 (hdr-line (if hdr-right
+                               (herdrel-agents--align-line hdr-left hdr-right width)
+                             hdr-left)))
             (insert (propertize hdr-line 'herdrel-agents-section id) "\n")
             (when open
               (dolist (item members)
@@ -1097,15 +1041,10 @@ Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
                               "\n"))))))))))
     ;; Restore point to the same agent or section header when possible.
     (goto-char (point-min))
-    (let ((found nil))
-      (when prev-addr
-        (when-let* ((pos (herdrel-agents--find-prop 'herdrel-address prev-addr)))
-          (goto-char pos) (beginning-of-line) (setq found t)))
-      (when (and (not found) prev-sec)
-        (when-let* ((pos (herdrel-agents--find-prop 'herdrel-agents-section prev-sec)))
-          (goto-char pos) (beginning-of-line) (setq found t)))
-      (unless found
-        (forward-line (max 0 (1- prev-line)))))))
+    (if-let* ((pos (or (and prev-addr (herdrel-agents--find-prop 'herdrel-address prev-addr))
+                       (and prev-sec (herdrel-agents--find-prop 'herdrel-agents-section prev-sec)))))
+        (progn (goto-char pos) (beginning-of-line))
+      (forward-line (max 0 (1- prev-line))))))
 
 (defun herdrel-agents-refresh ()
   "Refresh the `*herdrel-agents*' buffer."
@@ -1115,11 +1054,6 @@ Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
       (with-current-buffer buf
         (when (derived-mode-p 'herdrel-agents-mode)
           (herdrel-agents--render))))))
-
-(defun herdrel-agents--auto-refresh ()
-  "Refresh `*herdrel-agents*' if open when Core state changes."
-  (when (get-buffer "*herdrel-agents*")
-    (herdrel-agents-refresh)))
 
 (defun herdrel-agents--cleanup ()
   "Cancel periodic duration timer when `*herdrel-agents*' is killed."
@@ -1176,29 +1110,16 @@ Each group is `(:id ID :label LABEL :state STATE :members ITEMS)'."
   (herdrel-agents--render))
 
 (defvar herdrel-agents-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'herdrel-agents-open)
-    (define-key map (kbd "TAB") #'herdrel-agents-toggle-fold)
-    (define-key map (kbd "<tab>") #'herdrel-agents-toggle-fold)
-    (define-key map (kbd "o") #'herdrel-agents-observe)
-    (define-key map (kbd "s") #'herdrel-agents-toggle-sort)
-    (define-key map (kbd "a") #'herdrel-agents-toggle-all)
-    (define-key map (kbd "l") #'herdrel-list)
-    (define-key map (kbd "n") #'herdrel-run)
-    (define-key map (kbd "t") #'herdrel-run-template)
-    (define-key map (kbd "p") #'herdrel-toggle-pin)
-    (define-key map (kbd "u") #'herdrel-mark-unread-command)
-    (define-key map (kbd "r") #'herdrel-rename)
-    (define-key map (kbd "S") #'herdrel-send)
-    (define-key map (kbd "d") #'herdrel-diff)
-    (define-key map (kbd "F") #'herdrel-find-file)
-    (define-key map (kbd "i") #'herdrel-interrupt)
-    (define-key map (kbd "k") #'herdrel-kill)
-    (define-key map (kbd "x") #'herdrel-rm)
-    (define-key map (kbd "g") #'herdrel-agents-refresh)
-    (define-key map (kbd "q") #'herdrel-ui-quit-window)
-    (define-key map (kbd "?") #'herdrel-agents-menu)
-    map)
+  (herdrel-ui--make-view-keymap
+   `(("RET"   . ,#'herdrel-agents-open)
+     ("TAB"   . ,#'herdrel-agents-toggle-fold)
+     ("<tab>" . ,#'herdrel-agents-toggle-fold)
+     ("o"     . ,#'herdrel-agents-observe)
+     ("s"     . ,#'herdrel-agents-toggle-sort)
+     ("a"     . ,#'herdrel-agents-toggle-all)
+     ("l"     . ,#'herdrel-list)
+     ("g"     . ,#'herdrel-agents-refresh)
+     ("?"     . ,#'herdrel-agents-menu)))
   "Keymap for `herdrel-agents-mode'.")
 
 ;;;###autoload
@@ -1216,11 +1137,11 @@ and right-aligned status marks and durations.  Press `?' for a menu.
   (setq-local herdrel-agents--folded-sections (make-hash-table :test 'equal))
   (setq-local herdrel-agents--helper-folds (make-hash-table :test 'equal))
   (hl-line-mode 1)
-  (add-hook 'herdrel-ui-refresh-hook #'herdrel-agents--auto-refresh)
+  (add-hook 'herdrel-ui-refresh-hook #'herdrel-agents-refresh)
   (add-hook 'kill-buffer-hook #'herdrel-agents--cleanup nil t)
   (unless herdrel-agents--age-timer
     (setq herdrel-agents--age-timer
-          (run-with-timer 30 30 #'herdrel-agents--auto-refresh))))
+          (run-with-timer 30 30 #'herdrel-agents-refresh))))
 
 ;;;###autoload
 (defun herdrel-agents ()
@@ -1243,15 +1164,14 @@ Uses `pop-to-buffer', or a centered child-frame when
 ;;; `herdrel-machines-mode' (`tabulated-list-mode')
 
 (defvar herdrel-machines-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "a") #'herdrel-machine-add)
-    (define-key map (kbd "c") #'herdrel-machine-connect)
-    (define-key map (kbd "r") #'herdrel-machine-rename)
-    (define-key map (kbd "D") #'herdrel-machine-rm)
-    (define-key map (kbd "n") #'herdrel-machines-run-on)
-    (define-key map (kbd "g") #'herdrel-machines-refresh)
-    (define-key map (kbd "?") #'herdrel-machines-menu)
-    map)
+  (herdrel-ui--bind-keys
+   `(("a" . ,#'herdrel-machine-add)
+     ("c" . ,#'herdrel-machine-connect)
+     ("r" . ,#'herdrel-machine-rename)
+     ("D" . ,#'herdrel-machine-rm)
+     ("n" . ,#'herdrel-machines-run-on)
+     ("g" . ,#'herdrel-machines-refresh)
+     ("?" . ,#'herdrel-machines-menu)))
   "Keymap for `herdrel-machines-mode'.")
 
 ;;;###autoload
@@ -1572,16 +1492,24 @@ Press `?' for an interactive keybinding menu.
 
 ;;; Interactive commands: remote machines
 
+(defun herdrel-ui--current-or-prompt-machine (prompt)
+  "Return machine at point in `*herdrel-machines*', or prompt with PROMPT."
+  (or (and (derived-mode-p 'herdrel-machines-mode) (tabulated-list-get-id))
+      (progn
+        (herdrel-ensure-connected)
+        (herdrel-refresh-machines)
+        (completing-read prompt
+                         (mapcar (lambda (m) (plist-get m :name)) herdrel--machines)
+                         nil t))))
+
 ;;;###autoload
 (defun herdrel-machine-add (target &optional name via)
   "Add a remote Herdr Core machine TARGET (e.g. `ssh-host').
 Optional NAME sets the display alias and VIA specifies a jump host."
   (interactive
    (list (read-string "Machine target (SSH host): ")
-         (let ((n (read-string "Display name (optional): ")))
-           (unless (string-empty-p n) n))
-         (let ((v (read-string "Via command (optional): ")))
-           (unless (string-empty-p v) v))))
+         (let ((n (read-string "Display name (optional): "))) (unless (string-empty-p n) n))
+         (let ((v (read-string "Via command (optional): "))) (unless (string-empty-p v) v))))
   (herdrel-add-machine target :name name :via via)
   (when (get-buffer "*herdrel-machines*") (herdrel-machines-refresh))
   (message "herdrel: added machine %s" (or name target)))
@@ -1589,14 +1517,7 @@ Optional NAME sets the display alias and VIA specifies a jump host."
 ;;;###autoload
 (defun herdrel-machine-connect (machine)
   "Connect or reconnect remote MACHINE."
-  (interactive
-   (list (or (and (derived-mode-p 'herdrel-machines-mode) (tabulated-list-get-id))
-             (progn
-               (herdrel-ensure-connected)
-               (herdrel-refresh-machines)
-               (completing-read "Connect machine: "
-                                (mapcar (lambda (m) (plist-get m :name)) herdrel--machines)
-                                nil t)))))
+  (interactive (list (herdrel-ui--current-or-prompt-machine "Connect machine: ")))
   (herdrel-connect-machine machine)
   (when (get-buffer "*herdrel-machines*") (herdrel-machines-refresh))
   (message "herdrel: connected machine %s" machine))
@@ -1605,13 +1526,7 @@ Optional NAME sets the display alias and VIA specifies a jump host."
 (defun herdrel-machine-rename (machine new-name)
   "Rename remote MACHINE to NEW-NAME."
   (interactive
-   (let* ((m (or (and (derived-mode-p 'herdrel-machines-mode) (tabulated-list-get-id))
-                 (progn
-                   (herdrel-ensure-connected)
-                   (herdrel-refresh-machines)
-                   (completing-read "Rename machine: "
-                                    (mapcar (lambda (x) (plist-get x :name)) herdrel--machines)
-                                    nil t))))
+   (let* ((m (herdrel-ui--current-or-prompt-machine "Rename machine: "))
           (n (read-string (format "New name for %s: " m) m)))
      (list m n)))
   (herdrel-rename-machine machine new-name)
@@ -1621,14 +1536,7 @@ Optional NAME sets the display alias and VIA specifies a jump host."
 ;;;###autoload
 (defun herdrel-machine-rm (machine)
   "Forget remote MACHINE (remote programs keep running)."
-  (interactive
-   (list (or (and (derived-mode-p 'herdrel-machines-mode) (tabulated-list-get-id))
-             (progn
-               (herdrel-ensure-connected)
-               (herdrel-refresh-machines)
-               (completing-read "Forget machine: "
-                                (mapcar (lambda (m) (plist-get m :name)) herdrel--machines)
-                                nil t)))))
+  (interactive (list (herdrel-ui--current-or-prompt-machine "Forget machine: ")))
   (when (yes-or-no-p (format "Forget machine %s (remote terminals stay alive)? " machine))
     (herdrel-remove-machine machine)
     (when (get-buffer "*herdrel-machines*") (herdrel-machines-refresh))
@@ -1668,6 +1576,24 @@ and displays the result in built-in `diff-mode' via `pop-to-buffer'."
         (herdrel--dismiss-popup-frame)
         (pop-to-buffer buf)))))
 
+(defun herdrel-ui--show-remote-file (machine path text &optional line-num)
+  "Display remote file TEXT from MACHINE at PATH in a read-only buffer.
+When LINE-NUM is a positive integer, move point to that line."
+  (let ((buf (get-buffer-create (format "*herdrel-file: %s:%s*" machine path))))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (or text "")))
+      (let ((buffer-file-name path))
+        (set-auto-mode t))
+      (setq buffer-read-only t)
+      (goto-char (point-min)))
+    (pop-to-buffer buf)
+    (when (and line-num (> line-num 0))
+      (goto-char (point-min))
+      (forward-line (1- line-num)))
+    buf))
+
 ;;;###autoload
 (defun herdrel-find-file (address)
   "Open a file relative to terminal ADDRESS's working directory.
@@ -1677,70 +1603,37 @@ through Core `file.read' and display via `pop-to-buffer'."
   (herdrel-ensure-connected)
   (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
          (cwd (and rec (herdrel-terminal-cwd rec)))
-         (machine (herdrel-address-machine address)))
-    (let ((tramp-dir (and machine (fboundp 'herdrel-tramp-path)
-                          (herdrel-tramp-path machine (or cwd "/")))))
-      (herdrel--dismiss-popup-frame)
-      (cond
-       ((not machine)
-        (let ((default-directory (if (and cwd (file-directory-p cwd))
-                                     (file-name-as-directory cwd)
-                                   default-directory)))
-          (call-interactively #'find-file)))
-       (tramp-dir
-        (let ((default-directory (file-name-as-directory tramp-dir)))
-          (call-interactively #'find-file)))
-       (t
-        (let* ((path (read-string (format "Remote file on %s (cwd %s): "
-                                          machine (or cwd "~"))))
-               (res (herdrel-read-file-via-core path :machine machine :cwd cwd))
-               (text (or (plist-get res :text) ""))
-               (buf (get-buffer-create (format "*herdrel-file: %s:%s*" machine path))))
-          (with-current-buffer buf
-            (let ((inhibit-read-only t))
-              (erase-buffer)
-              (insert text))
-            (let ((buffer-file-name path))
-              (set-auto-mode t))
-            (setq buffer-read-only t)
-            (goto-char (point-min)))
-          (pop-to-buffer buf)))))))
+         (machine (herdrel-address-machine address))
+         (tramp-dir (and machine (fboundp 'herdrel-tramp-path)
+                         (herdrel-tramp-path machine (or cwd "/")))))
+    (herdrel--dismiss-popup-frame)
+    (if (or (not machine) tramp-dir)
+        (let ((default-directory
+               (cond (tramp-dir (file-name-as-directory tramp-dir))
+                     ((and cwd (file-directory-p cwd)) (file-name-as-directory cwd))
+                     (t default-directory))))
+          (call-interactively #'find-file))
+      (let* ((path (read-string (format "Remote file on %s (cwd %s): "
+                                        machine (or cwd "~"))))
+             (res (herdrel-read-file-via-core path :machine machine :cwd cwd)))
+        (herdrel-ui--show-remote-file machine path (plist-get res :text))))))
 
 ;;; Composable prefix keymap (user opts in; zero global bindings claimed)
 
 (defvar herdrel-command-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "A") #'herdrel-agents)
-    (define-key map (kbd "l") #'herdrel-list)
-    (define-key map (kbd "s") #'herdrel-switch)
-    (define-key map (kbd "a") #'herdrel-next-attention)
-    (define-key map (kbd "n") #'herdrel-next)
-    (define-key map (kbd "p") #'herdrel-prev)
-    (define-key map (kbd "r") #'herdrel-run)
-    (define-key map (kbd "t") #'herdrel-run-template)
-    (define-key map (kbd "o") #'herdrel-observe)
-    (define-key map (kbd "S") #'herdrel-send)
-    (define-key map (kbd "w") #'herdrel-send-region)
-    (define-key map (kbd "C") #'herdrel-compose)
-    (define-key map (kbd "U") #'herdrel-put-file)
-    (define-key map (kbd "j") #'herdrel-project-switch)
-    (define-key map (kbd "J") #'herdrel-project-run)
-    (define-key map (kbd "L") #'herdrel-project-list)
-    (define-key map (kbd "i") #'herdrel-interrupt)
-    (define-key map (kbd "k") #'herdrel-kill)
-    (define-key map (kbd "x") #'herdrel-rm)
-    (define-key map (kbd "R") #'herdrel-rename)
-    (define-key map (kbd "P") #'herdrel-toggle-pin)
-    (define-key map (kbd "u") #'herdrel-mark-unread-command)
-    (define-key map (kbd "g") #'herdrel-set-group)
-    (define-key map (kbd "G") #'herdrel-restore-group)
-    (define-key map (kbd "m") #'herdrel-machines)
-    (define-key map (kbd "d") #'herdrel-diff)
-    (define-key map (kbd "f") #'herdrel-find-file)
-    (define-key map (kbd "c") #'herdrel-connect)
-    (define-key map (kbd "q") #'herdrel-disconnect)
-    (define-key map (kbd "?") #'herdrel-menu)
-    map)
+  (herdrel-ui--bind-keys
+   `(("A" . ,#'herdrel-agents) ("l" . ,#'herdrel-list) ("s" . ,#'herdrel-switch)
+     ("a" . ,#'herdrel-next-attention) ("n" . ,#'herdrel-next) ("p" . ,#'herdrel-prev)
+     ("r" . ,#'herdrel-run) ("t" . ,#'herdrel-run-template) ("o" . ,#'herdrel-observe)
+     ("S" . ,#'herdrel-send) ("w" . ,#'herdrel-send-region) ("C" . ,#'herdrel-compose)
+     ("U" . ,#'herdrel-put-file) ("j" . ,#'herdrel-project-switch)
+     ("J" . ,#'herdrel-project-run) ("L" . ,#'herdrel-project-list)
+     ("i" . ,#'herdrel-interrupt) ("k" . ,#'herdrel-kill) ("x" . ,#'herdrel-rm)
+     ("R" . ,#'herdrel-rename) ("P" . ,#'herdrel-toggle-pin)
+     ("u" . ,#'herdrel-mark-unread-command) ("g" . ,#'herdrel-set-group)
+     ("G" . ,#'herdrel-restore-group) ("m" . ,#'herdrel-machines)
+     ("d" . ,#'herdrel-diff) ("f" . ,#'herdrel-find-file)
+     ("c" . ,#'herdrel-connect) ("q" . ,#'herdrel-disconnect) ("?" . ,#'herdrel-menu)))
   "Composable keymap for `herdrel' commands (not bound globally by default).
 Bind it to your preferred prefix, e.g.:
   (keymap-global-set \"C-c h\" herdrel-command-map)")
