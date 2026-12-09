@@ -18,8 +18,7 @@ Native Emacs frontend for [Herdr Core](https://github.com/herdrdev/herdr-core).
   - Main-screen `'grow-only` height resize policy with automatic alt-screen size sync (`vim`/`less`/`htop`).
   - Streaming cursor suppression and Evil cursor-refresh guard (`herdrel-vt-hide-cursor-while-streaming`).
 - **Agent-first navigation & views**
-  - Herdr App-style `herdrel-agents` view with Priority / Workspace grouping, foldable sub-agents, urgency bubbling, and relative durations.
-  - Full `tabulated-list-mode` terminal table (`herdrel-list`) with customizable columns (`herdrel-list-columns`, including `agent` and read-only `workspace`).
+  - Unified Herdr App-style grouped overview (`herdrel-agents` defaults to live agents; `herdrel-list` opens the same view with `:all t` for all terminals & CLI shells plus terminal addresses), with Priority / Workspace grouping, foldable sub-agents, urgency bubbling, group/finished filters, and relative durations.
   - Optional built-in `child-frame` floating popups (`herdrel-ui-popup-child-frame`) and configurable terminal opening mode (`herdrel-open-terminal-display`).
   - Metadata-rich `completing-read` (`herdrel-switch`), one-key jump to urgent/unread agents (`herdrel-next-attention`), and cross-client `herdr.seen` / `herdr.pinned` sync.
 - **Editor ↔ Agent workflows**
@@ -82,30 +81,23 @@ Install `ghostel` first, then install `herdrel` with `use-package`:
 ### 1. Discover everything with built-in `transient` menus
 
 - Run **`M-x herdrel-menu`** (or **`C-c h ?`**) for the top-level command hub.
-- Inside `*herdrel-agents*`, `*herdrel-list*`, or `*herdrel-machines*`, press **`?`** (or **`g?`** / **`H`** in Evil) to open a contextual keybinding menu.
+- Inside `*herdrel-agents*` or `*herdrel-machines*`, press **`?`** (or **`g?`** / **`H`** in Evil) to open a contextual keybinding menu.
 
 ### 2. Monitor and jump between agents
 
 ```text
-C-c h A   -> herdrel-agents          Open Herdr App-style Agents & Workspace view
-C-c h l   -> herdrel-list            Open full terminal & CLI table (customizable columns)
+C-c h A   -> herdrel-agents          Open unified overview (agents only by default)
+C-c h l   -> herdrel-list            Open unified overview (all terminals & CLI shells)
 C-c h s   -> herdrel-switch          Pick a terminal (grouped & annotated for Vertico/Marginalia)
 C-c h a   -> herdrel-next-attention  Jump to next blocked/error or unread-done agent
 ```
 
-Inside **`*herdrel-agents*`** (agent-focused view modeled after Herdr App):
-- **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → collapsed `Idle`) and **By Workspace** (read-only `where` space label / CWD basename).
+Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
+- **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → collapsed `Idle`, plus `Finished` when shown) and **By Workspace** (read-only `where` space label / CWD basename).
 - **`TAB`** folds/unfolds sections or sub-agent helper trees (blocked helpers bubble urgency to their parent and force-expand).
-- **`a`** toggles between agents-only and all live terminals; **`l`** switches to the full `*herdrel-list*` table.
-- **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only; **`p`** pins; **`u`** marks unread; **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
-
-Inside **`*herdrel-list*`** (all terminals & CLI shells):
-- Columns are customizable via **`herdrel-list-columns`** (built-ins: `pin`, `status`, `address`, `agent`, `workspace`, `group`, `name`, `machine`, `foreground`, `cwd`, `foreground-cwd`, `(KEY . WIDTH)` overrides, or custom `(TITLE WIDTH SORTABLE FN)` columns).
-- **`RET`** attaches interactively; **`o`** opens in read-only **observe mode** (never steals size from Herdr App).
-- **`p`** toggles cross-client pin (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
-- **`m`** assigns a logical group; **`G`** / **`s`** / **`f`** filter by group, status, or finished state.
-- **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`).
-- **`d`** shows `git diff` in `diff-mode`; **`F`** opens a file in the terminal's working directory.
+- **`a`** toggles between agents-only and all terminals (including terminal addresses); **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
+- **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
+- **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
 
 ### 3. Draft prompts and send code from any buffer
 
@@ -117,7 +109,7 @@ Inside **`*herdrel-list*`** (all terminals & CLI shells):
 Inside any Git repository or worktree:
 - **`M-x herdrel-project-run`** (`C-c h J`) launches a terminal at `project-root` and tags it with the project group.
 - **`M-x herdrel-project-switch`** (`C-c h j`) switches only among terminals in the current project.
-- **`M-x herdrel-project-list`** (`C-c h L`) opens `*herdrel-list*` filtered to the current project.
+- **`M-x herdrel-project-list`** (`C-c h L`) opens `*herdrel-agents*` (all terminals) filtered to the current project group.
 
 ### 5. Remote machines, files & uploads
 
@@ -175,11 +167,9 @@ All optional features are opt-in and built on Emacs's own extension points.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` grouping: `'priority` or `'space` (Workspace) |
+| `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority` or `'space` (Workspace) |
 | `herdrel-agents-fold-helpers` | `t` | Fold sub-agent helpers under their parent by default (`blocked` helpers force-expand) |
-| `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default |
-| `herdrel-list-columns` | `'(pin status address group name machine foreground-cwd)` | Ordered columns in `herdrel-list` (symbols from `herdrel-list-column-specs` including `agent` & `workspace`, `(KEY . WIDTH)`, or custom `(TITLE WIDTH SORTABLE FN)`) |
-| `herdrel-list-subagent-prefix` | `"└─ "` | Tree prefix for nested sub-agents in `herdrel-list` (e.g. `"|- "` for ASCII) |
+| `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
 | `herdrel-ui-popup-child-frame` | `nil` | Display `herdrel-agents` and `herdrel-list` in a centered built-in `child-frame` on GUI frames |
 | `herdrel-ui-child-frame-parameters` | `((width . 0.72) (height . 0.60) ...)` | Frame parameters for `herdrel-ui-popup-child-frame` |
 | `herdrel-notify-sound` | `nil` | Optional sound alerts in `herdrel-notify-mode`: `nil`, `t` (`done` & `blocked`), `'done`, or `'blocked` |
@@ -195,12 +185,11 @@ All optional features are opt-in and built on Emacs's own extension points.
 
 ### Optional Configuration Examples
 
-**Floating child-frame popups, custom list columns & sound alerts**
+**Floating child-frame popups & sound alerts**
 
 ```elisp
 (setopt herdrel-ui-popup-child-frame t
         herdrel-open-terminal-display 'same-window
-        herdrel-list-columns '(pin status address agent workspace name machine foreground-cwd)
         herdrel-notify-sound t
         ;; Set non-nil to also play sound when focused on the terminal:
         herdrel-notify-sound-when-visible nil)
@@ -210,7 +199,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 
 ```elisp
 (add-to-list 'display-buffer-alist
-             '("\\*herdrel-list\\*"
+             '("\\*herdrel-agents\\*"
                (display-buffer-in-side-window)
                (side . left) (window-width . 0.35)))
 ```
@@ -247,7 +236,7 @@ By default, `herdrel` inherits your environment and shares the `default` Core se
 **Ecosystem notes**
 
 - **Vertico / Marginalia / Orderless / Embark**: `herdrel-switch` registers completion category `herdrel-terminal` with `group-function` and `affixation-function`.
-- **Evil**: Configured lazily via `with-eval-after-load 'evil` (zero hard dependency). Preserves `j`/`k`/`?` in `*herdrel-agents*`, `*herdrel-list*`, and `*herdrel-machines*` (`D` kill, `gr` refresh, `g?`/`H` menu), guards terminal hidden/streaming cursors from `evil-refresh-cursor`, and opens `herdrel-compose-mode` in `insert` state. Set `(setopt herdrel-evil-setup nil)` to opt out.
+- **Evil**: Configured lazily via `with-eval-after-load 'evil` (zero hard dependency). Preserves `j`/`k`/`G`/`?` in `*herdrel-agents*` and `*herdrel-machines*` (`D` kill, `gr` refresh, `gG` filter group, `g?`/`H` menu), guards terminal hidden/streaming cursors from `evil-refresh-cursor`, and opens `herdrel-compose-mode` in `insert` state. Set `(setopt herdrel-evil-setup nil)` to opt out.
 
 ## Development & Testing
 

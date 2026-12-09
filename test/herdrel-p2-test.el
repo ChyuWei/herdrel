@@ -115,17 +115,22 @@
       (kill-buffer buf))))
 
 (ert-deftest herdrel-p2-evil-adaptation-non-conflicting ()
-  "When `evil' is available, verify `herdrel--setup-evil' preserves `k' and binds `D'/`g?'."
+  "When `evil' is available, verify `herdrel--setup-evil' preserves `k'/`G' and binds `D'/`g?'."
   (skip-unless (require 'evil nil t))
   (herdrel--setup-evil)
-  (let ((normal-map (evil-get-auxiliary-keymap herdrel-list-mode-map 'normal)))
+  (should (eq herdrel-list-mode-map herdrel-agents-mode-map))
+  (let ((normal-map (evil-get-auxiliary-keymap herdrel-agents-mode-map 'normal)))
     (should normal-map)
     (should (eq (lookup-key normal-map (kbd "D")) #'herdrel-kill))
-    (should (eq (lookup-key normal-map (kbd "a")) #'herdrel-run))
-    (should (eq (lookup-key normal-map (kbd "g?")) #'herdrel-list-menu))
-    (should (eq (lookup-key normal-map (kbd "gr")) #'herdrel-list-refresh))
-    ;; `k' must NOT be overridden in Evil normal state so Vim up-motion stays intact!
-    (should-not (eq (lookup-key normal-map (kbd "k")) #'herdrel-kill)))
+    (should (eq (lookup-key normal-map (kbd "n")) #'herdrel-run))
+    (should (eq (lookup-key normal-map (kbd "a")) #'herdrel-agents-toggle-all))
+    (should (eq (lookup-key normal-map (kbd "f")) #'herdrel-agents-toggle-finished))
+    (should (eq (lookup-key normal-map (kbd "gG")) #'herdrel-agents-filter-group))
+    (should (eq (lookup-key normal-map (kbd "g?")) #'herdrel-agents-menu))
+    (should (eq (lookup-key normal-map (kbd "gr")) #'herdrel-agents-refresh))
+    ;; `k' and `G' must NOT be overridden in Evil normal state so Vim motions stay intact!
+    (should-not (eq (lookup-key normal-map (kbd "k")) #'herdrel-kill))
+    (should-not (eq (lookup-key normal-map (kbd "G")) #'herdrel-agents-filter-group)))
   (should (eq (evil-initial-state 'herdrel-compose-mode) 'insert)))
 
 ;;; =====================================================================

@@ -320,13 +320,11 @@ When LIVE-ONLY is non-nil, include only live terminals."
 
 ;;;###autoload
 (defun herdrel-project-list ()
-  "Open `*herdrel-list*' filtered to the current `project.el' project group."
+  "Open `*herdrel-agents*' filtered to the current `project.el' project group."
   (interactive)
   (let ((pname (or (herdrel-project-name)
                    (user-error "Not inside a `project.el' project"))))
-    (herdrel-list)
-    (with-current-buffer "*herdrel-list*"
-      (herdrel-list-filter-group pname))))
+    (herdrel-list :group pname)))
 
 ;;; =====================================================================
 ;;; P2.3: `bookmark.el' & `desktop.el' Session Persistence
@@ -715,41 +713,45 @@ terminals reads via Core `file.read'."
   "Configure non-conflicting Evil bindings for `herdrel' modes when `evil' loads."
   (when herdrel-evil-setup
     (evil-set-initial-state 'herdrel-compose-mode 'insert)
-    (let ((common-view
-           `(("t" . ,#'herdrel-run-template) ("p" . ,#'herdrel-toggle-pin)
-             ("u" . ,#'herdrel-mark-unread-command) ("r" . ,#'herdrel-rename)
-             ("S" . ,#'herdrel-send) ("d" . ,#'herdrel-diff)
-             ("F" . ,#'herdrel-find-file) ("I" . ,#'herdrel-interrupt)
-             ("D" . ,#'herdrel-kill) ("x" . ,#'herdrel-rm)
-             ("q" . ,#'herdrel-ui-quit-window))))
-      (dolist (spec
-               `((,herdrel-list-mode-map
-                  ,@common-view
-                  ("RET" . ,#'herdrel-list-open) ("o" . ,#'herdrel-list-observe)
-                  ("a" . ,#'herdrel-run) ("m" . ,#'herdrel-set-group)
-                  ("f" . ,#'herdrel-list-toggle-finished)
-                  ("G" . ,#'herdrel-list-filter-group)
-                  ("s" . ,#'herdrel-list-filter-status)
-                  ("gr" . ,#'herdrel-list-refresh)
-                  ("g?" . ,#'herdrel-list-menu) ("H" . ,#'herdrel-list-menu))
-                 (,herdrel-agents-mode-map
-                  ,@common-view
-                  ("RET" . ,#'herdrel-agents-open)
-                  ("TAB" . ,#'herdrel-agents-toggle-fold)
-                  ("<tab>" . ,#'herdrel-agents-toggle-fold)
-                  ("o" . ,#'herdrel-agents-observe) ("s" . ,#'herdrel-agents-toggle-sort)
-                  ("a" . ,#'herdrel-agents-toggle-all) ("l" . ,#'herdrel-list)
-                  ("n" . ,#'herdrel-run) ("gr" . ,#'herdrel-agents-refresh)
-                  ("g?" . ,#'herdrel-agents-menu) ("H" . ,#'herdrel-agents-menu))
-                 (,herdrel-machines-mode-map
-                  ("a" . ,#'herdrel-machine-add) ("c" . ,#'herdrel-machine-connect)
-                  ("r" . ,#'herdrel-machine-rename) ("D" . ,#'herdrel-machine-rm)
-                  ("N" . ,#'herdrel-machines-run-on) ("gr" . ,#'herdrel-machines-refresh)
-                  ("g?" . ,#'herdrel-machines-menu) ("H" . ,#'herdrel-machines-menu)
-                  ("q" . ,#'quit-window))))
-        (let ((map (car spec)))
-          (dolist (pair (cdr spec))
-            (evil-define-key* '(normal motion) map (kbd (car pair)) (cdr pair))))))))
+    (dolist (spec
+             `((,herdrel-agents-mode-map
+                ("RET" . ,#'herdrel-agents-open)
+                ("TAB" . ,#'herdrel-agents-toggle-fold)
+                ("<tab>" . ,#'herdrel-agents-toggle-fold)
+                ("o" . ,#'herdrel-agents-observe)
+                ("s" . ,#'herdrel-agents-toggle-sort)
+                ("a" . ,#'herdrel-agents-toggle-all)
+                ("f" . ,#'herdrel-agents-toggle-finished)
+                ("gG" . ,#'herdrel-agents-filter-group)
+                ("m" . ,#'herdrel-set-group)
+                ("n" . ,#'herdrel-run)
+                ("t" . ,#'herdrel-run-template)
+                ("p" . ,#'herdrel-toggle-pin)
+                ("u" . ,#'herdrel-mark-unread-command)
+                ("r" . ,#'herdrel-rename)
+                ("S" . ,#'herdrel-send)
+                ("d" . ,#'herdrel-diff)
+                ("F" . ,#'herdrel-find-file)
+                ("I" . ,#'herdrel-interrupt)
+                ("D" . ,#'herdrel-kill)
+                ("x" . ,#'herdrel-rm)
+                ("gr" . ,#'herdrel-agents-refresh)
+                ("g?" . ,#'herdrel-agents-menu)
+                ("H" . ,#'herdrel-agents-menu)
+                ("q" . ,#'herdrel-ui-quit-window))
+               (,herdrel-machines-mode-map
+                ("a" . ,#'herdrel-machine-add)
+                ("c" . ,#'herdrel-machine-connect)
+                ("r" . ,#'herdrel-machine-rename)
+                ("D" . ,#'herdrel-machine-rm)
+                ("N" . ,#'herdrel-machines-run-on)
+                ("gr" . ,#'herdrel-machines-refresh)
+                ("g?" . ,#'herdrel-machines-menu)
+                ("H" . ,#'herdrel-machines-menu)
+                ("q" . ,#'quit-window))))
+      (let ((map (car spec)))
+        (dolist (pair (cdr spec))
+          (evil-define-key* '(normal motion) map (kbd (car pair)) (cdr pair)))))))
 
 (with-eval-after-load 'evil
   (herdrel--setup-evil))

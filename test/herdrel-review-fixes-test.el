@@ -760,47 +760,82 @@
             (should (eq cursor-type 'box))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
-(ert-deftest herdrel-fix-16-list-customizable-columns ()
-  "`herdrel-list-columns' supports built-ins, width overrides, custom columns, and live refresh."
+(ert-deftest herdrel-fix-16-unified-list-parameters-and-finished-filter ()
+  "`herdrel-list' and `herdrel-agents' share `*herdrel-agents*' with distinct defaults & filters."
   (let* ((st (herdrel-state-create))
          (herdrel--state st)
          (herdrel--doc nil)
          (herdrel--conn nil)
-         (herdrel-list-columns
-          (list 'status 'address 'agent 'workspace '(name . 18) 'cwd
-                (list "Turn" 5 t (lambda (rec _depth)
-                                   (format "T%d" (or (plist-get rec :turn) 0))))))
-         (buf (get-buffer-create "*herdrel-list*")))
+         (herdrel-agents-default-sort 'priority)
+         (herdrel-agents-include-non-agents nil)
+         (herdrel-agents--changed (make-hash-table :test 'equal)))
     (unwind-protect
-        (progn
+        (cl-letf (((symbol-function 'herdrel-ensure-connected) (lambda () nil))
+                  ((symbol-function 'herdrel-ui--display-buffer) (lambda (_buf) nil)))
           (puthash "t1"
                    (list :address "t1" :state "live" :turn 3
                          :name "api" :cwd "/tmp/work"
                          :status (list :state "working" :app "agy")
-                         :labels (list :herdrel.group "hidden-grp"
+                         :labels (list :herdrel.group "ops"
                                        :where "MySpace / Tab1"))
                    (herdrel-state-terminals st))
-          (setf (herdrel-state-order st) '("t1"))
-          (with-current-buffer buf
-            (herdrel-list-mode)
-            (herdrel-list-refresh)
-            (should (equal (length tabulated-list-format) 7))
-            (should (equal (aref tabulated-list-format 2) '("Agent" 12 t)))
-            (should (equal (aref tabulated-list-format 3) '("Workspace" 16 t)))
-            (should (equal (aref tabulated-list-format 4) '("Name / Title" 18 t)))
-            (should (equal (aref tabulated-list-format 6) '("Turn" 5 t)))
+          (puthash "t2"
+                   (list :address "t2" :state "live" :turn 0
+                         :name "plain-cli" :cwd "/tmp/plain-cli"
+                         :foreground (list :name "zsh")
+                         :labels (list :herdrel.group "other"))
+                   (herdrel-state-terminals st))
+          (puthash "t3"
+                   (list :address "t3" :state "finished" :reason "exit" :turn 1
+                         :name "done-job" :cwd "/tmp/fin-job"
+                         :foreground (list :name "sh")
+                         :labels (list :herdrel.group "ops"))
+                   (herdrel-state-terminals st))
+          (setf (herdrel-state-order st) '("t1" "t2" "t3"))
+
+          ;; 1. `herdrel-list' enables `:all t' (agents + plain CLI + terminal addresses), hides finished.
+          (herdrel-list)
+          (with-current-buffer "*herdrel-agents*"
+            (should herdrel-agents--show-all)
+            (should-not herdrel-agents--show-finished)
+            ;; Expand Idle section so plain shell t2 is visible in Priority view.
+            (goto-char (herdrel-agents--find-prop 'herdrel-agents-section "status-idle"))
+            (herdrel-agents-toggle-fold)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "agy" txt))
               (should (string-match-p "MySpace" txt))
-              (should (string-match-p "T3" txt))
-              (should-not (string-match-p "hidden-grp" txt)))
-            ;; Dynamic column change via refresh picks up new columns immediately.
-            (let ((herdrel-list-columns '(address group)))
-              (herdrel-list-refresh)
-              (should (equal (length tabulated-list-format) 2))
-              (should (string-match-p "hidden-grp"
-                                      (buffer-substring-no-properties (point-min) (point-max)))))))
-      (when (buffer-live-p buf) (kill-buffer buf)))))
+              (should (string-match-p "plain-cli" txt))
+              (should (string-match-p "\\bt1\\b" txt))
+              (should (string-match-p "\\bt2\\b" txt))
+              (should-not (string-match-p "done-job" txt)))
+
+            ;; 2. Toggle finished (`f') -> Finished section appears with t3.
+            (herdrel-agents-toggle-finished)
+            (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+              (should (string-match-p "Finished" txt))
+              (should (string-match-p "done-job" txt))
+              (should (string-match-p "\\bt3\\b" txt)))
+
+            ;; 3. Filter by group (`G') -> keeps ops (t1, t3), hides other (t2).
+            (herdrel-agents-filter-group "ops")
+            (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+              (should (string-match-p "g:ops" header-line-format))
+              (should (string-match-p "agy" txt))
+              (should (string-match-p "done-job" txt))
+              (should-not (string-match-p "plain-cli" txt))))
+
+          ;; 4. `herdrel-agents' restores agents-only defaults (no plain CLI, no finished, no address tag).
+          (herdrel-agents)
+          (with-current-buffer "*herdrel-agents*"
+            (should-not herdrel-agents--show-all)
+            (should-not herdrel-agents--show-finished)
+            (should-not herdrel-agents--group-filter)
+            (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
+              (should (string-match-p "agy" txt))
+              (should-not (string-match-p "plain-cli" txt))
+              (should-not (string-match-p "done-job" txt))
+              (should-not (string-match-p "\\bt1\\b" txt)))))
+      (when (get-buffer "*herdrel-agents*") (kill-buffer "*herdrel-agents*")))))
 
 (ert-deftest herdrel-fix-17-agents-view-priority-space-folding-and-bubbling ()
   "`herdrel-agents' mirrors Herdr App: Priority vs Workspace grouping, folded Idle, helper bubbling."

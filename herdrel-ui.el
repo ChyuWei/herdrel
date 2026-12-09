@@ -6,7 +6,7 @@
 
 ;; Provides Emacs-native workflows over Herdr Core without external UI
 ;; dependencies:
-;; - `herdrel-list': `tabulated-list-mode' overview of terminals & agents
+;; - `herdrel-agents' / `herdrel-list': unified grouped overview of agents & terminals
 ;; - `herdrel-switch': `completing-read' with custom `completion-metadata'
 ;; - `herdrel-next-attention': jump to next blocked/error/unread-done agent
 ;; - Full terminal lifecycle, logical group, remote machine, file & diff commands
@@ -76,20 +76,6 @@ When REQUIRE-MATCH is nil, includes empty string to clear/skip."
   (herdrel-ensure-connected)
   (let ((names (herdrel-group-names)))
     (completing-read prompt (if require-match names (cons "" names)) nil require-match)))
-
-(defun herdrel-ui--open-view (buf-name mode refresh-fn hint &optional popup-p post-fn)
-  "Open or display overview BUF-NAME in MODE, running REFRESH-FN and HINT.
-When POPUP-P is non-nil, display via `herdrel-ui--display-buffer' (honoring
-`herdrel-ui-popup-child-frame'); otherwise `pop-to-buffer'.  Optional POST-FN
-runs in the buffer after display."
-  (herdrel-ensure-connected)
-  (let ((buf (get-buffer-create buf-name)))
-    (with-current-buffer buf
-      (unless (derived-mode-p mode) (funcall mode))
-      (funcall refresh-fn))
-    (when (if popup-p (herdrel-ui--display-buffer buf) (pop-to-buffer buf))
-      (when post-fn (with-current-buffer buf (funcall post-fn)))
-      (message "%s" hint))))
 
 (defun herdrel-ui--format-status (record)
   "Return a propertized status string for terminal RECORD."
@@ -201,8 +187,7 @@ GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
 (defun herdrel-ui--current-or-prompt-address (&optional prompt live-only)
   "Return terminal address for current buffer/row, or prompt via `completing-read'.
 Optional PROMPT and LIVE-ONLY are forwarded to `herdrel-read-terminal'."
-  (or (and (derived-mode-p 'herdrel-list-mode) (tabulated-list-get-id))
-      (and (derived-mode-p 'herdrel-agents-mode)
+  (or (and (derived-mode-p 'herdrel-agents-mode)
            (get-text-property (line-beginning-position) 'herdrel-address))
       (herdrel--current-buffer-address)
       (herdrel-read-terminal (or prompt "Terminal: ") live-only)))
@@ -219,12 +204,7 @@ candidates to live terminals."
                      (herdrel-ui--completion-table ordered)
                      nil t)))
 
-;;; `herdrel-list-mode' (`tabulated-list-mode')
-
-(defcustom herdrel-list-subagent-prefix "└─ "
-  "Prefix shown before sub-agent addresses in `herdrel-list'."
-  :type 'string
-  :group 'herdrel)
+;;; Unified overview (`herdrel-agents-mode'): popup display & grouped view
 
 (defcustom herdrel-ui-popup-child-frame nil
   "When non-nil, display `herdrel-agents' and `herdrel-list' in a child-frame.
@@ -304,236 +284,8 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
     (dolist (pair bindings km)
       (define-key km (kbd (car pair)) (cdr pair)))))
 
-(defun herdrel-ui--make-view-keymap (extra-bindings)
-  "Create a terminal overview keymap with shared action keys plus EXTRA-BINDINGS."
-  (herdrel-ui--bind-keys
-   (append `(("n" . ,#'herdrel-run)
-             ("t" . ,#'herdrel-run-template)
-             ("p" . ,#'herdrel-toggle-pin)
-             ("u" . ,#'herdrel-mark-unread-command)
-             ("r" . ,#'herdrel-rename)
-             ("S" . ,#'herdrel-send)
-             ("d" . ,#'herdrel-diff)
-             ("F" . ,#'herdrel-find-file)
-             ("i" . ,#'herdrel-interrupt)
-             ("k" . ,#'herdrel-kill)
-             ("x" . ,#'herdrel-rm)
-             ("q" . ,#'herdrel-ui-quit-window))
-           extra-bindings)))
-
-(defvar herdrel-list-column-specs
-  `((pin . ("P" 2 t ,(lambda (rec _)
-                       (if (herdrel-terminal-pinned-p rec)
-                           (propertize "★" 'face 'herdrel-pinned) ""))))
-    (status . ("Status" 11 t ,(lambda (rec _) (herdrel-ui--format-status rec))))
-    (address . ("Address" 16 t
-                ,(lambda (rec depth)
-                   (let ((addr (or (plist-get rec :address) "")))
-                     (if (> depth 0)
-                         (concat (make-string (* 2 (1- depth)) ?\s)
-                                 herdrel-list-subagent-prefix addr)
-                       addr)))))
-    (agent . ("Agent" 12 t ,(lambda (rec _)
-                              (or (herdrel-agents--agent-name rec t) ""))))
-    (workspace . ("Workspace" 16 t ,(lambda (rec _) (or (herdrel-terminal-workspace rec) ""))))
-    (group . ("Group" 12 t ,(lambda (rec _) (or (herdrel-terminal-group rec) ""))))
-    (name . ("Name / Title" 26 t ,(lambda (rec _) (herdrel-terminal-display-name rec))))
-    (machine . ("Machine" 10 t ,(lambda (rec _)
-                                  (or (herdrel-address-machine (plist-get rec :address)) "local"))))
-    (foreground . ("Foreground" 14 t
-                   ,(lambda (rec _)
-                      (let ((fg (plist-get (plist-get rec :foreground) :name)))
-                        (if (stringp fg) fg "")))))
-    (cwd . ("CWD" 0 nil
-            ,(lambda (rec _)
-               (propertize (abbreviate-file-name (or (herdrel-terminal-cwd rec) ""))
-                           'face 'shadow))))
-    (foreground-cwd . ("Foreground / CWD" 0 nil
-                       ,(lambda (rec _)
-                          (let* ((fg (plist-get (plist-get rec :foreground) :name))
-                                 (cwd (propertize (abbreviate-file-name
-                                                   (or (herdrel-terminal-cwd rec) ""))
-                                                  'face 'shadow)))
-                            (if (and (stringp fg) (not (string-empty-p fg)))
-                                (format "%s  %s" fg cwd)
-                              cwd))))))
-  "Built-in column definitions for `herdrel-list-columns'.
-Each entry is `(KEY . (TITLE WIDTH SORTABLE FORMAT-FN))' where FORMAT-FN
-is called with `(RECORD DEPTH)' and returns a display string.")
-
-(defcustom herdrel-list-columns
-  '(pin status address group name machine foreground-cwd)
-  "Ordered columns displayed in `herdrel-list'.
-Each element may be:
-- A built-in column key from `herdrel-list-column-specs': `pin', `status',
-  `address', `agent', `workspace', `group', `name', `machine', `foreground',
-  `cwd', or `foreground-cwd'.
-- A cons `(KEY . WIDTH)' overriding the width of a built-in column.
-- A custom list `(TITLE WIDTH SORTABLE FORMAT-FN)' where FORMAT-FN takes
-  `(RECORD DEPTH)' and returns a string."
-  :type '(repeat
-          (choice
-           (const :tag "Pinned star" pin)
-           (const :tag "Status" status)
-           (const :tag "Address" address)
-           (const :tag "Agent" agent)
-           (const :tag "Workspace" workspace)
-           (const :tag "Group" group)
-           (const :tag "Name / Title" name)
-           (const :tag "Machine" machine)
-           (const :tag "Foreground" foreground)
-           (const :tag "CWD" cwd)
-           (const :tag "Foreground / CWD" foreground-cwd)
-           (cons :tag "Built-in column with custom width" symbol integer)
-           (list :tag "Custom column"
-                 (string :tag "Title")
-                 (integer :tag "Width")
-                 (boolean :tag "Sortable")
-                 (function :tag "Formatter (REC DEPTH)"))))
-  :set (lambda (sym val)
-         (set-default sym val)
-         (when (fboundp 'herdrel-list-refresh)
-           (herdrel-list-refresh)))
-  :group 'herdrel)
-
-(defvar-local herdrel-list--live-only t "When non-nil, hide finished terminals.")
-(defvar-local herdrel-list--group-filter nil "Active logical group filter, or nil.")
-(defvar-local herdrel-list--status-filter nil "Active status word filter, or nil.")
-(defvar-local herdrel-list--column-formatters nil
-  "List of resolved `(REC DEPTH)' column formatter functions.")
-
-(defun herdrel-list--resolve-column (spec)
-  "Resolve column SPEC into `(TITLE WIDTH SORTABLE FORMAT-FN)'."
-  (cond
-   ((symbolp spec)
-    (or (alist-get spec herdrel-list-column-specs)
-        (error "Herdrel-list: unknown column %S" spec)))
-   ((and (consp spec) (symbolp (car spec)) (integerp (cdr spec)))
-    (let ((base (or (alist-get (car spec) herdrel-list-column-specs)
-                    (error "Herdrel-list: unknown column %S" (car spec)))))
-      (list (nth 0 base) (cdr spec) (nth 2 base) (nth 3 base))))
-   ((and (listp spec) (= (length spec) 4)
-         (stringp (nth 0 spec)) (integerp (nth 1 spec))
-         (functionp (nth 3 spec)))
-    spec)
-   (t
-    (error "Herdrel-list: invalid column specification %S" spec))))
-
-(defun herdrel-list--sync-columns ()
-  "Synchronize `tabulated-list-format' and formatters with `herdrel-list-columns'."
-  (let* ((specs (mapcar #'herdrel-list--resolve-column
-                        (or herdrel-list-columns '(address))))
-         (fmt (vconcat (mapcar (lambda (s) (list (nth 0 s) (nth 1 s) (nth 2 s)))
-                               specs)))
-         (fns (mapcar (lambda (s) (nth 3 s)) specs)))
-    (setq herdrel-list--column-formatters fns)
-    (unless (equal tabulated-list-format fmt)
-      (setq tabulated-list-format fmt)
-      (tabulated-list-init-header))))
-
-(defvar herdrel-list-mode-map
-  (herdrel-ui--make-view-keymap
-   `(("RET" . ,#'herdrel-list-open)
-     ("o"   . ,#'herdrel-list-observe)
-     ("m"   . ,#'herdrel-set-group)
-     ("f"   . ,#'herdrel-list-toggle-finished)
-     ("G"   . ,#'herdrel-list-filter-group)
-     ("s"   . ,#'herdrel-list-filter-status)
-     ("g"   . ,#'herdrel-list-refresh)
-     ("?"   . ,#'herdrel-list-menu)))
-  "Keymap for `herdrel-list-mode'.")
-
-;;;###autoload
-(define-derived-mode herdrel-list-mode tabulated-list-mode "Herdr-List"
-  "Major mode listing Herdr Core terminals and OSC 7501 agent statuses.
-Press `?' for an interactive keybinding menu.
-
-\\{herdrel-list-mode-map}"
-  (setq tabulated-list-padding 1)
-  (setq tabulated-list-entries #'herdrel-list--entries)
-  (herdrel-list--sync-columns)
-  (add-hook 'herdrel-ui-refresh-hook #'herdrel-list-refresh))
-
-(defun herdrel-list--entries ()
-  "Build `tabulated-list-entries' from `herdrel--state'."
-  (unless herdrel-list--column-formatters
-    (herdrel-list--sync-columns))
-  (let ((fns herdrel-list--column-formatters))
-    (mapcar
-     (lambda (pair)
-       (let* ((rec (car pair))
-              (depth (cdr pair))
-              (addr (plist-get rec :address)))
-         (list addr (vconcat (mapcar (lambda (fn) (or (funcall fn rec depth) ""))
-                                     fns)))))
-     (herdrel-ui-ordered-terminals herdrel-list--live-only
-                                   herdrel-list--group-filter
-                                   herdrel-list--status-filter))))
-
-(defun herdrel-list-refresh ()
-  "Refresh the `*herdrel-list*' buffer."
-  (interactive)
-  (when-let* ((buf (get-buffer "*herdrel-list*")))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-        (when (derived-mode-p 'herdrel-list-mode)
-          (herdrel-list--sync-columns)
-          (setq mode-name
-                (format "Herdr-List[%s%s%s]"
-                        (if (herdrel-connected-p) "on" "off")
-                        (if herdrel-list--group-filter
-                            (concat " g:" herdrel-list--group-filter) "")
-                        (if herdrel-list--status-filter
-                            (concat " s:" herdrel-list--status-filter) "")))
-          (tabulated-list-revert t))))))
-
-(defun herdrel-list-open ()
-  "Attach to and display the terminal on the current row."
-  (interactive)
-  (when-let* ((addr (tabulated-list-get-id)))
-    (herdrel-open-terminal addr)))
-
-(defun herdrel-list-observe ()
-  "Open the terminal on the current row in read-only observe mode."
-  (interactive)
-  (when-let* ((addr (tabulated-list-get-id)))
-    (herdrel-open-terminal addr :observe t)))
-
-(defun herdrel-list-toggle-finished ()
-  "Toggle visibility of finished terminals in `*herdrel-list*'."
-  (interactive)
-  (setq herdrel-list--live-only (not herdrel-list--live-only))
-  (herdrel-list-refresh))
-
-(defun herdrel-list-filter-group (group)
-  "Filter `*herdrel-list*' by logical GROUP (empty clears filter)."
-  (interactive (list (herdrel-ui--prompt-group "Filter group (empty for all): ")))
-  (setq herdrel-list--group-filter (herdrel--nonempty group))
-  (herdrel-list-refresh))
-
-(defun herdrel-list-filter-status (status)
-  "Filter `*herdrel-list*' by OSC 7501 STATUS (empty clears filter)."
-  (interactive
-   (list (completing-read "Filter status (empty for all): "
-                          '("" "blocked" "error" "done" "working" "idle") nil t)))
-  (setq herdrel-list--status-filter (herdrel--nonempty status))
-  (herdrel-list-refresh))
-
-;;;###autoload
-(defun herdrel-list ()
-  "Display the Herdr Core terminal & agent overview buffer.
-Uses `pop-to-buffer', or a centered child-frame when
-`herdrel-ui-popup-child-frame' is non-nil."
-  (interactive)
-  (herdrel-ui--open-view
-   "*herdrel-list*" 'herdrel-list-mode #'herdrel-list-refresh
-   "herdrel-list: ? menu | RET open | o observe | n new | p pin | u unread | m group | d diff"
-   t))
-
-;;; `herdrel-agents-mode' (Herdr App style Agents & Workspace view)
-
 (defcustom herdrel-agents-default-sort 'priority
-  "Default grouping/sorting mode for `herdrel-agents'.
+  "Default grouping/sorting mode for `herdrel-agents' / `herdrel-list'.
 - `priority': Pinned, Needs you, Done, Working, Idle (Idle collapsed).
 - `space': Pinned, then grouped by read-only Workspace (`where' label or CWD)."
   :type '(choice (const :tag "Priority (Needs you / Done / Working / Idle)" priority)
@@ -557,7 +309,11 @@ Helpers with `blocked' status always force their parent's helpers open."
 (defvar-local herdrel-agents--sort 'priority
   "Active sort/group mode in `*herdrel-agents*': `priority' or `space'.")
 (defvar-local herdrel-agents--show-all nil
-  "When non-nil, include all live terminals in `*herdrel-agents*'.")
+  "When non-nil, include all terminals (not just agents) in `*herdrel-agents*'.")
+(defvar-local herdrel-agents--show-finished nil
+  "When non-nil, include finished terminals in `*herdrel-agents*'.")
+(defvar-local herdrel-agents--group-filter nil
+  "Active logical group filter in `*herdrel-agents*', or nil.")
 (defvar-local herdrel-agents--idle-open nil
   "Non-nil when the `Idle' section is expanded in `*herdrel-agents*'.")
 (defvar-local herdrel-agents--folded-sections nil
@@ -568,13 +324,15 @@ Helpers with `blocked' status always force their parent's helpers open."
   "Periodic 30-second timer refreshing relative durations in `*herdrel-agents*'.")
 
 (defun herdrel-agents--canonical-status (record)
-  "Return canonical 4-state status word for RECORD.
-Returns one of \"blocked\", \"done\", \"working\", or \"idle\"."
-  (pcase (herdrel-terminal-status-word record)
-    ((or "blocked" "error") "blocked")
-    ("done" "done")
-    ("working" "working")
-    (_ "idle")))
+  "Return canonical status word for RECORD.
+Returns \"finished\", \"blocked\", \"done\", \"working\", or \"idle\"."
+  (if (equal (plist-get record :state) "finished")
+      "finished"
+    (pcase (herdrel-terminal-status-word record)
+      ((or "blocked" "error") "blocked")
+      ("done" "done")
+      ("working" "working")
+      (_ "idle"))))
 
 (defun herdrel-agents--urgency (status)
   "Return numeric urgency rank for canonical STATUS."
@@ -585,10 +343,11 @@ Returns one of \"blocked\", \"done\", \"working\", or \"idle\"."
     ("idle" 1)
     (_ 0)))
 
-(defun herdrel-agents--agent-p (record &optional include-all)
-  "Return non-nil if live terminal RECORD belongs in `herdrel-agents'.
-When INCLUDE-ALL is non-nil, includes non-agent live terminals as well."
-  (and (equal (plist-get record :state) "live")
+(defun herdrel-agents--agent-p (record &optional include-all include-finished)
+  "Return non-nil if terminal RECORD belongs in `*herdrel-agents*'.
+INCLUDE-ALL keeps non-agent terminals; INCLUDE-FINISHED keeps finished ones."
+  (and (or (equal (plist-get record :state) "live")
+           (and include-finished (equal (plist-get record :state) "finished")))
        (or include-all
            (not (null (plist-get record :status)))
            (let ((tpl (plist-get record :template)))
@@ -692,6 +451,8 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
      (propertize "◐" 'face 'herdrel-status-working))
     ("done"
      (propertize "●" 'face 'herdrel-status-done))
+    ("finished"
+     (propertize "×" 'face 'herdrel-status-idle))
     (_
      (propertize "○" 'face 'herdrel-status-idle))))
 
@@ -718,6 +479,7 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
     ("done" "Done")
     ("working" "Working")
     ("idle" "Idle")
+    ("finished" "Finished")
     (_ section-id)))
 
 (defun herdrel-agents--section-face (state)
@@ -726,7 +488,7 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
     ("blocked" 'herdrel-status-blocked)
     ("done" 'herdrel-status-done)
     ("working" 'herdrel-status-working)
-    ("idle" 'herdrel-status-idle)
+    ((or "idle" "finished") 'herdrel-status-idle)
     (_ 'herdrel-agents-section)))
 
 (defun herdrel-agents--truncate (str max-width)
@@ -737,13 +499,16 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
    ((<= max-width 1) "…")
    (t (concat (truncate-string-to-width str (1- max-width)) "…"))))
 
-(defun herdrel-agents--format-row (rec status helpers now by-priority folded forced width)
-  "Render a single top-level agent row for REC with STATUS and HELPERS.
+(defun herdrel-agents--format-row (rec status helpers now by-priority folded forced width
+                                       &optional show-addr)
+  "Render a single top-level row for REC with STATUS and HELPERS.
 NOW is current float time; BY-PRIORITY selects priority vs workspace mode;
-FOLDED and FORCED control the helper fold badge; WIDTH is target line width."
+FOLDED and FORCED control the helper fold badge; WIDTH is target line width.
+When SHOW-ADDR is non-nil, include the terminal address in the right metadata."
   (let* ((addr (plist-get rec :address))
          (pinned (herdrel-terminal-pinned-p rec))
          (full (or by-priority pinned))
+         (dim-p (member status '("idle" "finished")))
          (agent-name (herdrel-agents--agent-name rec))
          (space (herdrel-terminal-workspace rec))
          (detail (herdrel-agents--detail-label rec))
@@ -755,9 +520,12 @@ FOLDED and FORCED control the helper fold badge; WIDTH is target line width."
          (helper-count (length helpers))
          (helper-top (herdrel-agents--max-urgency helpers #'cadr))
          (mark (herdrel-agents--status-mark status (and by-priority (not pinned))))
+         (id-tag (cond
+                  (show-addr addr)
+                  (machine machine)))
          (right-parts
           (delq nil
-                (list (when machine (propertize machine 'face 'shadow))
+                (list (when id-tag (propertize id-tag 'face 'shadow))
                       (when (> helper-count 0)
                         (propertize (if folded (format "▸%d" helper-count) "▾")
                                     'face (if (and folded
@@ -770,15 +538,14 @@ FOLDED and FORCED control the helper fold badge; WIDTH is target line width."
          (right (string-join right-parts "  "))
          (prefix (concat (if pinned (propertize "★ " 'face 'herdrel-pinned) "  ")
                          (propertize (format "%-8s" (herdrel-agents--truncate agent-name 8))
-                                     'face (if (equal status "idle")
+                                     'face (if dim-p
                                                'herdrel-status-idle
                                              'font-lock-function-name-face))
                          "  "))
          (avail (max 10 (- width (string-width prefix) (string-width right) 2)))
          (left (concat prefix
                        (herdrel-agents--truncate
-                        (concat (propertize title 'face (if (equal status "idle")
-                                                            'herdrel-status-idle 'default))
+                        (concat (propertize title 'face (if dim-p 'herdrel-status-idle 'default))
                                 (if subtitle (propertize subtitle 'face 'shadow) ""))
                         avail))))
     (propertize (herdrel-agents--align-line left right width)
@@ -808,13 +575,24 @@ BY-PRIORITY controls compact status mark formatting."
                 'herdrel-address addr
                 'help-echo (format "Sub-agent %s (%s)" label addr))))
 
-(defun herdrel-agents--build-groups (all-records include-all by-priority now)
-  "Compute ordered sections for `herdrel-agents' from ALL-RECORDS.
-INCLUDE-ALL keeps non-agent live terminals; BY-PRIORITY selects priority
-vs workspace grouping; NOW is current float time for age tracking.
-Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
-  (let* ((live-all (seq-filter (lambda (r) (equal (plist-get r :state) "live")) all-records))
-         (agents (seq-filter (lambda (r) (herdrel-agents--agent-p r include-all)) live-all))
+(defun herdrel-agents--build-groups (all-records include-all by-priority now
+                                                 &optional include-finished group-filter)
+  "Compute ordered sections for `*herdrel-agents*' from ALL-RECORDS.
+INCLUDE-ALL keeps non-agent terminals; BY-PRIORITY selects priority vs
+workspace grouping; NOW is current float time for age tracking.  Optional
+INCLUDE-FINISHED keeps finished terminals and GROUP-FILTER restricts to a
+logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
+  (let* ((scoped (seq-filter
+                  (lambda (r)
+                    (and (or (equal (plist-get r :state) "live")
+                             (and include-finished
+                                  (equal (plist-get r :state) "finished")))
+                         (or (null group-filter)
+                             (equal (herdrel-terminal-group r) group-filter))))
+                  all-records))
+         (agents (seq-filter
+                  (lambda (r) (herdrel-agents--agent-p r include-all include-finished))
+                  scoped))
          (listed (make-hash-table :test 'equal))
          (families (make-hash-table :test 'equal))
          (helpers-ht (make-hash-table :test 'equal))
@@ -827,7 +605,7 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
         (puthash addr (herdrel-agents--canonical-status a) listed)
         (puthash addr idx order-pos)
         (setq idx (1+ idx))))
-    (dolist (k live-all)
+    (dolist (k scoped)
       (when-let* ((p (herdrel-normalize-parent (plist-get k :parent))))
         (puthash p (append (gethash p families) (list k)) families)))
     (dolist (a agents)
@@ -917,20 +695,21 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
                                    80))))
          (by-priority (eq herdrel-agents--sort 'priority))
          (now (float-time))
-         (all (if herdrel--state
-                  (herdrel-state-terminals-list herdrel--state t)
-                nil))
+         (all (when herdrel--state
+                (herdrel-state-terminals-list herdrel--state (not herdrel-agents--show-finished))))
          (model (herdrel-agents--build-groups
-                 all herdrel-agents--show-all by-priority now))
+                 all herdrel-agents--show-all by-priority now
+                 herdrel-agents--show-finished herdrel-agents--group-filter))
          (total (plist-get model :total))
          (needs (plist-get model :needs))
          (groups (plist-get model :groups))
          (helpers-ht (plist-get model :helpers))
+         (title-label (if herdrel-agents--show-all "Terminals" "Agents"))
          (inhibit-read-only t))
     (setq header-line-format
           (concat
            " "
-           (propertize "Agents" 'face 'bold)
+           (propertize title-label 'face 'bold)
            (if (> total 0)
                (propertize (format " %d" total) 'face 'shadow)
              "")
@@ -939,24 +718,36 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
                            'face 'herdrel-status-blocked)
              "")
            (propertize
-            (format "   [%s%s]   s:sort  a:%s  TAB:fold  ?:menu"
+            (format "   [%s%s%s%s]   s:sort  a:%s  f:fin  G:grp  ?:menu"
                     (if by-priority "Priority" "By Workspace")
                     (if herdrel-agents--show-all " · all" "")
+                    (if herdrel-agents--show-finished " · +fin" "")
+                    (if herdrel-agents--group-filter
+                        (concat " · g:" herdrel-agents--group-filter)
+                      "")
                     (if herdrel-agents--show-all "agents" "all"))
             'face 'shadow)))
     (setq mode-name
-          (format "Herdr-Agents[%s]"
+          (format "Herdr[%s%s]"
                   (if (herdrel-connected-p)
                       (if by-priority "prio" "space")
-                    "off")))
+                    "off")
+                  (if herdrel-agents--group-filter
+                      (concat " g:" herdrel-agents--group-filter)
+                    "")))
     (erase-buffer)
     (if (null groups)
         (insert "\n  "
                 (propertize
-                 (if herdrel-agents--show-all
-                     "No live Herdr Core terminals. Press `n' to run one."
+                 (cond
+                  (herdrel-agents--group-filter
+                   (format "No matching terminals in group %s. Press `G' to clear filter."
+                           herdrel-agents--group-filter))
+                  (herdrel-agents--show-all
+                   "No matching Herdr Core terminals. Press `n' to run one.")
+                  (t
                    (concat "Agents show up here once they report their status. "
-                           "Press `a' to show all terminals."))
+                           "Press `a' to show all terminals.")))
                  'face 'shadow)
                 "\n")
       (let ((first-sec t))
@@ -1001,7 +792,8 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
                                       choice)
                                     (not forced))))
                   (insert (herdrel-agents--format-row
-                           rec eff-st kids now by-priority folded forced width)
+                           rec eff-st kids now by-priority folded forced width
+                           herdrel-agents--show-all)
                           "\n")
                   (unless folded
                     (dolist (h kids)
@@ -1053,7 +845,7 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
       (herdrel-agents--render)))))
 
 (defun herdrel-agents-open ()
-  "Open/attach the agent at point, or toggle fold when on a section header."
+  "Open/attach the terminal at point, or toggle fold when on a section header."
   (interactive)
   (cond
    ((get-text-property (line-beginning-position) 'herdrel-agents-section)
@@ -1063,7 +855,7 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
       t))))
 
 (defun herdrel-agents-observe ()
-  "Open the agent at point in read-only observe mode."
+  "Open the terminal at point in read-only observe mode."
   (interactive)
   (when-let* ((addr (get-text-property (line-beginning-position) 'herdrel-address)))
     (herdrel-open-terminal addr :observe t)))
@@ -1076,34 +868,65 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
   (herdrel-agents--render))
 
 (defun herdrel-agents-toggle-all ()
-  "Toggle showing only agents vs all live terminals in `*herdrel-agents*'."
+  "Toggle showing only agents vs all terminals in `*herdrel-agents*'."
   (interactive)
   (setq herdrel-agents--show-all (not herdrel-agents--show-all))
   (herdrel-agents--render))
 
+(defun herdrel-agents-toggle-finished ()
+  "Toggle visibility of finished terminals in `*herdrel-agents*'."
+  (interactive)
+  (setq herdrel-agents--show-finished (not herdrel-agents--show-finished))
+  (herdrel-agents--render))
+
+(defun herdrel-agents-filter-group (group)
+  "Filter `*herdrel-agents*' by logical GROUP (empty clears filter)."
+  (interactive (list (herdrel-ui--prompt-group "Filter group (empty for all): ")))
+  (setq herdrel-agents--group-filter (herdrel--nonempty group))
+  (herdrel-agents--render))
+
+(defvaralias 'herdrel-list-mode-map 'herdrel-agents-mode-map)
+
 (defvar herdrel-agents-mode-map
-  (herdrel-ui--make-view-keymap
+  (herdrel-ui--bind-keys
    `(("RET"   . ,#'herdrel-agents-open)
      ("TAB"   . ,#'herdrel-agents-toggle-fold)
      ("<tab>" . ,#'herdrel-agents-toggle-fold)
      ("o"     . ,#'herdrel-agents-observe)
      ("s"     . ,#'herdrel-agents-toggle-sort)
      ("a"     . ,#'herdrel-agents-toggle-all)
-     ("l"     . ,#'herdrel-list)
+     ("f"     . ,#'herdrel-agents-toggle-finished)
+     ("G"     . ,#'herdrel-agents-filter-group)
+     ("m"     . ,#'herdrel-set-group)
+     ("n"     . ,#'herdrel-run)
+     ("t"     . ,#'herdrel-run-template)
+     ("p"     . ,#'herdrel-toggle-pin)
+     ("u"     . ,#'herdrel-mark-unread-command)
+     ("r"     . ,#'herdrel-rename)
+     ("S"     . ,#'herdrel-send)
+     ("d"     . ,#'herdrel-diff)
+     ("F"     . ,#'herdrel-find-file)
+     ("i"     . ,#'herdrel-interrupt)
+     ("k"     . ,#'herdrel-kill)
+     ("x"     . ,#'herdrel-rm)
      ("g"     . ,#'herdrel-agents-refresh)
+     ("q"     . ,#'herdrel-ui-quit-window)
      ("?"     . ,#'herdrel-agents-menu)))
   "Keymap for `herdrel-agents-mode'.")
 
 ;;;###autoload
-(define-derived-mode herdrel-agents-mode special-mode "Herdr-Agents"
-  "Major mode displaying Herdr Core agents in a Herdr App style grouped view.
-Supports Priority and Workspace grouping, foldable sub-agents, and
-right-aligned status marks and durations.  Press `?' for a menu.
+(define-derived-mode herdrel-agents-mode special-mode "Herdr"
+  "Major mode displaying Herdr Core agents and terminals in a grouped view.
+Supports Priority and Workspace grouping, foldable sub-agents, group and
+finished-terminal filtering, and right-aligned status marks and durations.
+Press `?' for a menu.
 
 \\{herdrel-agents-mode-map}"
   (setq-local truncate-lines t
               herdrel-agents--sort herdrel-agents-default-sort
               herdrel-agents--show-all herdrel-agents-include-non-agents
+              herdrel-agents--show-finished nil
+              herdrel-agents--group-filter nil
               herdrel-agents--idle-open nil
               herdrel-agents--folded-sections (make-hash-table :test 'equal)
               herdrel-agents--helper-folds (make-hash-table :test 'equal))
@@ -1113,16 +936,46 @@ right-aligned status marks and durations.  Press `?' for a menu.
   (unless herdrel-agents--age-timer
     (setq herdrel-agents--age-timer (run-with-timer 30 30 #'herdrel-agents-refresh))))
 
+(cl-defun herdrel-ui--open-overview (&key (all nil all-p) finished group sort)
+  "Open the unified `*herdrel-agents*' overview with optional view parameters.
+ALL toggles showing non-agent terminals, FINISHED includes finished records,
+GROUP filters by logical group, and SORT overrides `priority'/`space'."
+  (herdrel-ensure-connected)
+  (let ((buf (get-buffer-create "*herdrel-agents*")))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'herdrel-agents-mode)
+        (herdrel-agents-mode))
+      (when all-p
+        (setq herdrel-agents--show-all (and all t)))
+      (setq herdrel-agents--show-finished (and finished t)
+            herdrel-agents--group-filter (herdrel--nonempty group))
+      (when sort
+        (setq herdrel-agents--sort sort))
+      (herdrel-agents--render))
+    (when (herdrel-ui--display-buffer buf)
+      (with-current-buffer buf
+        (herdrel-agents--render))
+      (message "herdrel: ? menu | RET open | TAB fold | s sort | a all | f fin | G grp | p pin"))))
+
 ;;;###autoload
-(defun herdrel-agents ()
-  "Display the Herdr App style Agents & Workspace overview.
-Uses `pop-to-buffer', or a centered child-frame when
-`herdrel-ui-popup-child-frame' is non-nil."
+(cl-defun herdrel-agents (&key (all herdrel-agents-include-non-agents) finished group sort)
+  "Display the Herdr Core Agents & Workspace overview.
+Defaults to showing agents (`ALL' from `herdrel-agents-include-non-agents').
+Optional FINISHED, GROUP, and SORT customize the initial view."
   (interactive)
-  (herdrel-ui--open-view
-   "*herdrel-agents*" 'herdrel-agents-mode #'herdrel-agents--render
-   "herdrel-agents: ? menu | RET open | TAB fold | s priority/space | a all | p pin | l table"
-   t #'herdrel-agents--render))
+  (herdrel-ui--open-overview :all all :finished finished :group group :sort sort))
+
+;;;###autoload
+(cl-defun herdrel-list (&key (all t) finished group sort)
+  "Display all Herdr Core terminals and agents in the unified grouped overview.
+Opens the same view as `herdrel-agents' with `ALL' enabled by default so
+plain shells and CLI sessions appear alongside agents.  Optional FINISHED,
+GROUP, and SORT filter or sort the initial view."
+  (interactive)
+  (herdrel-ui--open-overview :all all :finished finished :group group :sort sort))
+
+(defalias 'herdrel-list-mode #'herdrel-agents-mode)
+(defalias 'herdrel-list-refresh #'herdrel-agents-refresh)
 
 ;;; `herdrel-machines-mode' (`tabulated-list-mode')
 
@@ -1175,9 +1028,14 @@ Press `?' for an interactive keybinding menu.
 (defun herdrel-machines ()
   "Display the Herdr Core remote machines buffer via `pop-to-buffer'."
   (interactive)
-  (herdrel-ui--open-view
-   "*herdrel-machines*" 'herdrel-machines-mode #'herdrel-machines-refresh
-   "herdrel-machines: ? menu | a add | c connect | r rename | D forget | n run"))
+  (herdrel-ensure-connected)
+  (let ((buf (get-buffer-create "*herdrel-machines*")))
+    (with-current-buffer buf
+      (unless (derived-mode-p 'herdrel-machines-mode)
+        (herdrel-machines-mode))
+      (herdrel-machines-refresh))
+    (pop-to-buffer buf)
+    (message "herdrel-machines: ? menu | a add | c connect | r rename | D forget | n run")))
 
 ;;; Interactive commands: switching, navigation & attention
 
@@ -1560,17 +1418,19 @@ Bind it to your preferred prefix, e.g.:
 ;;;###autoload (autoload 'herdrel-agents-menu "herdrel-ui" nil t)
 (transient-define-prefix herdrel-agents-menu ()
   "Interactive keybinding menu for `herdrel-agents-mode'."
-  [["View & Layout"
+  [["View & Filter"
     ("RET" "Open / toggle section" herdrel-agents-open)
     ("TAB" "Toggle fold (section/helpers)" herdrel-agents-toggle-fold)
     ("o"   "Observe (read-only)" herdrel-agents-observe)
     ("s"   "Toggle Priority / Workspace" herdrel-agents-toggle-sort)
     ("a"   "Toggle Agents-only / All" herdrel-agents-toggle-all)
-    ("l"   "Full terminal table" herdrel-list)]
-   ["Agent Actions"
+    ("f"   "Toggle finished" herdrel-agents-toggle-finished)
+    ("G"   "Filter by group" herdrel-agents-filter-group)]
+   ["Actions"
     ("p" "Toggle pin" herdrel-toggle-pin)
     ("u" "Mark unread" herdrel-mark-unread-command)
     ("r" "Rename" herdrel-rename)
+    ("m" "Set group" herdrel-set-group)
     ("S" "Send text" herdrel-send)
     ("d" "Git diff" herdrel-diff)
     ("F" "Find file" herdrel-find-file)]
@@ -1583,32 +1443,7 @@ Bind it to your preferred prefix, e.g.:
     ("g" "Refresh" herdrel-agents-refresh)
     ("q" "Quit window" herdrel-ui-quit-window)]])
 
-;;;###autoload (autoload 'herdrel-list-menu "herdrel-ui" nil t)
-(transient-define-prefix herdrel-list-menu ()
-  "Interactive keybinding menu for `herdrel-list-mode'."
-  [["View"
-    ("RET" "Open / attach" herdrel-list-open)
-    ("o"   "Observe (read-only)" herdrel-list-observe)
-    ("d"   "Git diff" herdrel-diff)
-    ("F"   "Find file" herdrel-find-file)]
-   ["Agent & Group"
-    ("p" "Toggle pin" herdrel-toggle-pin)
-    ("u" "Mark unread" herdrel-mark-unread-command)
-    ("r" "Rename" herdrel-rename)
-    ("m" "Set group" herdrel-set-group)
-    ("S" "Send text" herdrel-send)]
-   ["Lifecycle"
-    ("n" "New terminal" herdrel-run)
-    ("t" "New from template" herdrel-run-template)
-    ("i" "Interrupt" herdrel-interrupt)
-    ("k" "Kill terminal" herdrel-kill)
-    ("x" "Remove finished" herdrel-rm)]
-   ["Filter & List"
-    ("f" "Toggle finished" herdrel-list-toggle-finished)
-    ("G" "Filter by group" herdrel-list-filter-group)
-    ("s" "Filter by status" herdrel-list-filter-status)
-    ("g" "Refresh" herdrel-list-refresh)
-    ("q" "Quit window" herdrel-ui-quit-window)]])
+(defalias 'herdrel-list-menu #'herdrel-agents-menu)
 
 ;;;###autoload (autoload 'herdrel-machines-menu "herdrel-ui" nil t)
 (transient-define-prefix herdrel-machines-menu ()

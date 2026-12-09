@@ -161,13 +161,13 @@
                        (and rec (>= (or (plist-get rec :turn) 0) 1))))
                    5.0))
 
-          ;; 4. Verify `herdrel-list` renders the terminal row with group & name.
-          (herdrel-list)
-          (with-current-buffer "*herdrel-list*"
+          ;; 4. Verify `herdrel-list' renders the unified overview with address, name & group filter.
+          (herdrel-list :group "agents")
+          (with-current-buffer "*herdrel-agents*"
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p addr txt))
-              (should (string-match-p "agents" txt))
-              (should (string-match-p "demo-agent" txt))))
+              (should (string-match-p "demo-agent" txt))
+              (should (string-match-p "g:agents" header-line-format))))
 
           ;; 5. Pin, mark unread, rename -> verify Core labels update via event stream.
           (herdrel-set-pinned addr t)
@@ -225,7 +225,7 @@
                      (null (herdrel-state-terminal herdrel--state addr)))
                    4.0)))
       ;; Guaranteed cleanup
-      (when (get-buffer "*herdrel-list*") (kill-buffer "*herdrel-list*"))
+      (when (get-buffer "*herdrel-agents*") (kill-buffer "*herdrel-agents*"))
       (when (get-buffer "*herdrel-machines*") (kill-buffer "*herdrel-machines*"))
       (when (buffer-live-p vt-buf) (kill-buffer vt-buf))
       (when (and addr (herdrel-connected-p))
