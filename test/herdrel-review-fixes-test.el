@@ -1065,5 +1065,83 @@
               (when (buffer-live-p other) (kill-buffer other)))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-20-scroll-and-unanchored-redraw-contrast ()
+  "Mouse scrolling and un-anchored redraws never leave raw low-contrast faces."
+  (let* ((buf (generate-new-buffer "*rf-scroll-contrast*"))
+         (herdrel-vt-minimum-contrast 4.5)
+         (herdrel-vt--contrast-tail-chars 64)
+         (scan-calls 0)
+         (orig-apply (symbol-function 'herdrel-color-apply-region-contrast)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-vt--default-colors)
+                   (lambda (&optional _fr) (cons "#111111" "#ffffff")))
+                  ((symbol-function 'herdrel-color-apply-region-contrast)
+                   (lambda (&rest args)
+                     (setq scan-calls (1+ scan-calls))
+                     (apply orig-apply args))))
+          (with-current-buffer buf
+            ;; 1. Build a buffer > tail-chars with raw low-contrast gray everywhere.
+            (let ((inhibit-read-only t))
+              (dotimes (i 12)
+                (insert (propertize (format "line-%02d-content\n" i)
+                                    'face '(:foreground "#cccccc")))))
+            ;; Cold-start anchored redraw adapts only the trailing 64 chars.
+            (herdrel-vt--apply-contrast buf nil nil t)
+            (let ((top-fg (plist-get (get-text-property (point-min) 'face) :foreground))
+                  (bot-fg (plist-get (get-text-property (1- (point-max)) 'face) :foreground)))
+              (should (equal top-fg "#cccccc"))
+              (should-not (equal bot-fg "#cccccc")))
+
+            ;; 2. Scroll up to top -> pre-redisplay adapts top span; repeat is O(1) no-op.
+            (setq scan-calls 0)
+            (herdrel-vt--apply-contrast buf (point-min) (+ (point-min) 64))
+            (should (= scan-calls 1))
+            (should-not (equal (plist-get (get-text-property (point-min) 'face) :foreground)
+                               "#cccccc"))
+            (herdrel-vt--apply-contrast buf (point-min) (+ (point-min) 64))
+            (should (= scan-calls 1))
+
+            ;; 3. Simulate un-anchored redraw while user is scrolled up (new raw text at bottom,
+            ;;    `post-redraw-contrast' never ran).
+            (let ((new-start (point-max))
+                  (inhibit-read-only t))
+              (save-excursion
+                (goto-char (point-max))
+                (insert (propertize "fresh-unanchored-output\n"
+                                    'face '(:foreground "#dddddd"))))
+              ;; Pre-redisplay runs while still scrolled up at top -> resets coverage to top.
+              (herdrel-vt--apply-contrast buf (point-min) (+ (point-min) 64))
+              ;; User scrolls back down to bottom -> pre-redisplay adapts fresh bottom text!
+              (herdrel-vt--apply-contrast buf new-start (point-max))
+              (let ((fg (plist-get (get-text-property new-start 'face) :foreground)))
+                (should-not (equal fg "#dddddd"))
+                (should (>= (herdrel-color-contrast-ratio
+                             (herdrel-color-relative-luminance (herdrel-color-hex-to-rgb fg))
+                             1.0)
+                            4.5)))
+
+              ;; 4. Multi-window coverage (top + bottom) merges without rescanning either.
+              (setq scan-calls 0)
+              (herdrel-vt--apply-contrast buf (point-min) (+ (point-min) 64))
+              (herdrel-vt--apply-contrast buf new-start (point-max))
+              (should (= scan-calls 0)))
+
+            ;; 5. Buffer shrink (e.g. `clear`) clamps intervals cleanly before subsequent growth.
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (insert (propertize "short\n" 'face '(:foreground "#dddddd"))))
+            (herdrel-vt--apply-contrast buf nil nil t)
+            (should-not (equal (plist-get (get-text-property (point-min) 'face) :foreground)
+                               "#dddddd"))
+            (let ((pos (point-max))
+                  (inhibit-read-only t))
+              (save-excursion
+                (goto-char (point-max))
+                (insert (propertize "after-shrink\n" 'face '(:foreground "#dddddd"))))
+              (herdrel-vt--apply-contrast buf pos (point-max))
+              (should-not (equal (plist-get (get-text-property pos 'face) :foreground)
+                                 "#dddddd")))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

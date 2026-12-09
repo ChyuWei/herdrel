@@ -109,7 +109,10 @@ when the user types, or upon entering copy/Emacs read-only mode."
 
 (defvar herdrel-vt--next-attach-id 0 "Monotonic attach stream counter.")
 (defvar-local herdrel-vt--contrast-tick nil "Last `buffer-modified-tick' contrast-checked.")
-(defvar-local herdrel-vt--contrast-scroll-timer nil "Debounced scrollback contrast timer.")
+(defvar-local herdrel-vt--contrast-covered nil
+  "Sorted list of `(BEG . END)' ranges already contrast-checked at current tick.")
+(defvar-local herdrel-vt--contrast-key nil
+  "Color key `(FG BG RATIO)' for `herdrel-vt--contrast-covered'.")
 (defvar-local herdrel-vt--last-alt-screen-p nil "Last observed `ghostel--alt-screen-p' state.")
 (defvar-local herdrel-vt--streaming-cursor-hidden nil
   "Non-nil while cursor is hidden during streaming.")
@@ -197,60 +200,144 @@ Unless ALLOW-OBSERVE is non-nil, returns nil in read-only observe mode."
 (defconst herdrel-vt--contrast-tail-chars 16384
   "Trailing character span scanned pre-redisplay when no dirty region exists.")
 
-(defun herdrel-vt--apply-contrast (buffer &optional start end)
+(defun herdrel-vt--contrast-clamp-intervals (intervals pmin pmax)
+  "Clamp sorted INTERVALS to [PMIN, PMAX] and drop empty spans."
+  (let (out)
+    (dolist (iv intervals)
+      (let ((a (max pmin (car iv)))
+            (b (min pmax (cdr iv))))
+        (when (< a b)
+          (push (cons a b) out))))
+    (nreverse out)))
+
+(defun herdrel-vt--contrast-uncovered-gaps (intervals beg end)
+  "Return sub-ranges of [BEG, END] not covered by sorted INTERVALS."
+  (when (< beg end)
+    (let ((cur beg)
+          gaps)
+      (dolist (iv intervals)
+        (when (< cur end)
+          (let ((a (car iv))
+                (b (cdr iv)))
+            (when (> b cur)
+              (when (> a cur)
+                (push (cons cur (min a end)) gaps))
+              (setq cur (max cur b))))))
+      (when (< cur end)
+        (push (cons cur end) gaps))
+      (nreverse gaps))))
+
+(defun herdrel-vt--contrast-add-interval (intervals beg end)
+  "Merge [BEG, END] into sorted disjoint INTERVALS."
+  (if (>= beg end)
+      intervals
+    (let ((merged nil)
+          (new-a beg)
+          (new-b end)
+          (inserted nil))
+      (dolist (iv intervals)
+        (let ((a (car iv))
+              (b (cdr iv)))
+          (cond
+           ((< b new-a) (push iv merged))
+           ((> a new-b)
+            (unless inserted
+              (push (cons new-a new-b) merged)
+              (setq inserted t))
+            (push iv merged))
+           (t
+            (setq new-a (min new-a a)
+                  new-b (max new-b b))))))
+      (unless inserted
+        (push (cons new-a new-b) merged))
+      (nreverse merged))))
+
+(defun herdrel-vt--apply-contrast (buffer &optional start end incremental window)
   "Enforce `herdrel-vt-minimum-contrast' across face runs in BUFFER.
-Optional START and END restrict the region; when omitted, prefers
-`ghostel--repainted-region' on incremental redraws and falls back to the
-trailing viewport span up to `point-max' without forcing a nested redisplay."
+Optional START and END restrict the region; when omitted, targets the trailing
+viewport span up to `point-max'.  When INCREMENTAL is non-nil (from
+`ghostel-inhibit-anchor-functions'), scans only `ghostel--repainted-region'
+provided earlier redraws were not missed.  Optional WINDOW supplies the frame."
   (when (and (numberp herdrel-vt-minimum-contrast)
              (> herdrel-vt-minimum-contrast 1.0)
              (buffer-live-p buffer))
     (with-current-buffer buffer
-      (unless (and (null start) (eql (buffer-modified-tick) herdrel-vt--contrast-tick))
-        (let* ((win (get-buffer-window buffer t))
-               (fr (if (window-live-p win) (window-frame win) (selected-frame)))
-               (dirty (and (null start) herdrel-vt--contrast-tick
-                           (bound-and-true-p ghostel--repainted-region)))
-               (beg (max (point-min)
-                         (or start (and (consp dirty) (car dirty))
-                             (- (point-max) herdrel-vt--contrast-tail-chars))))
-               (lim (min (point-max)
-                         (or end (and (consp dirty) (cdr dirty)) (point-max))))
-               (defs (herdrel-vt--default-colors fr)))
+      (let* ((win (or (and (window-live-p window) window)
+                      (get-buffer-window buffer t)))
+             (fr (if (window-live-p win) (window-frame win) (selected-frame)))
+             (defs (herdrel-vt--default-colors fr))
+             (key (list (car defs) (cdr defs) herdrel-vt-minimum-contrast))
+             (pmin (point-min))
+             (pmax (point-max))
+             (beg (max pmin (min pmax (or start (- pmax herdrel-vt--contrast-tail-chars)))))
+             (lim (max beg (min pmax (or end pmax))))
+             (tick (buffer-modified-tick))
+             (same-key (equal key herdrel-vt--contrast-key)))
+        (cond
+         ;; Unchanged buffer & theme: scan only newly exposed gaps (O(1) no-op if covered).
+         ((and same-key (eql tick herdrel-vt--contrast-tick))
+          (let* ((covered (herdrel-vt--contrast-clamp-intervals
+                           herdrel-vt--contrast-covered pmin pmax))
+                 (gaps (herdrel-vt--contrast-uncovered-gaps covered beg lim)))
+            (setq herdrel-vt--contrast-covered covered)
+            (when gaps
+              (dolist (g gaps)
+                (herdrel-color-apply-region-contrast
+                 (car g) (cdr g) (car defs) (cdr defs) herdrel-vt-minimum-contrast fr))
+              (setq herdrel-vt--contrast-covered
+                    (herdrel-vt--contrast-add-interval covered beg lim)
+                    herdrel-vt--contrast-tick (buffer-modified-tick)))))
+         ;; Anchored incremental redraw with intact tail coverage: scan only dirty region.
+         ((let* ((dirty (and incremental (null start) same-key herdrel-vt--contrast-tick
+                             (bound-and-true-p ghostel--repainted-region)))
+                 (covered (and (consp dirty)
+                               (herdrel-vt--contrast-clamp-intervals
+                                herdrel-vt--contrast-covered pmin pmax)))
+                 (d-beg (and (consp dirty) (max pmin (min pmax (car dirty)))))
+                 (d-end (and (consp dirty) (max d-beg (min pmax (cdr dirty)))))
+                 (tail-beg (max pmin (- pmax herdrel-vt--contrast-tail-chars))))
+            (when (and (consp dirty)
+                       (null (herdrel-vt--contrast-uncovered-gaps covered tail-beg d-beg))
+                       (null (herdrel-vt--contrast-uncovered-gaps covered d-end pmax)))
+              (herdrel-color-apply-region-contrast
+               d-beg d-end (car defs) (cdr defs) herdrel-vt-minimum-contrast fr)
+              (setq herdrel-vt--contrast-covered
+                    (herdrel-vt--contrast-add-interval covered d-beg d-end)
+                    herdrel-vt--contrast-tick (buffer-modified-tick))
+              t)))
+         ;; Cold start, theme change, or external/un-anchored redraw: reset coverage.
+         (t
           (herdrel-color-apply-region-contrast
-           beg lim (car defs) (cdr defs) herdrel-vt-minimum-contrast fr))
-        (when (null start)
-          (setq herdrel-vt--contrast-tick (buffer-modified-tick)))))))
+           beg lim (car defs) (cdr defs) herdrel-vt-minimum-contrast fr)
+          (setq herdrel-vt--contrast-key key
+                herdrel-vt--contrast-covered (when (< beg lim) (list (cons beg lim)))
+                herdrel-vt--contrast-tick (buffer-modified-tick))))))))
 
 (defun herdrel-vt--post-redraw-contrast (window _force)
   "Buffer-local `ghostel-inhibit-anchor-functions' hook enforcing contrast.
 Adjusts low-contrast foregrounds in WINDOW's buffer inside `ghostel''s
 `inhibit-redisplay' pass and returns nil so anchoring proceeds normally."
   (when (window-live-p window)
-    (herdrel-vt--apply-contrast (window-buffer window)))
+    (herdrel-vt--apply-contrast (window-buffer window) nil nil t window))
   nil)
 
-(defun herdrel-vt--on-window-scroll (window display-start)
-  "Schedule deferred contrast pass when WINDOW scrolls into deep scrollback.
-DISPLAY-START is the new top buffer position."
+(defun herdrel-vt--pre-redisplay-contrast (window)
+  "Buffer-local `pre-redisplay-functions' hook enforcing contrast before paint.
+Ensures visible text in WINDOW always meets `herdrel-vt-minimum-contrast',
+including after mouse-wheel scrolling, un-anchored redraws, observe mode,
+or theme changes, without calling `(window-end WINDOW t)'."
   (when (and (numberp herdrel-vt-minimum-contrast)
              (> herdrel-vt-minimum-contrast 1.0)
              (window-live-p window))
     (let ((buf (window-buffer window)))
       (when (buffer-live-p buf)
         (with-current-buffer buf
-          (when (< display-start (- (point-max) herdrel-vt--contrast-tail-chars))
-            (herdrel-vt--cancel-timer herdrel-vt--contrast-scroll-timer)
-            (setq herdrel-vt--contrast-scroll-timer
-                  (run-with-timer
-                   0.05 nil
-                   (lambda (b s)
-                     (when (buffer-live-p b)
-                       (with-current-buffer b (setq herdrel-vt--contrast-scroll-timer nil))
-                       (herdrel-vt--apply-contrast
-                        b s (min (with-current-buffer b (point-max))
-                                 (+ s herdrel-vt--contrast-tail-chars)))))
-                   buf display-start))))))))
+          (let* ((ws (window-start window))
+                 (we (window-end window nil))
+                 (lim (min (point-max)
+                           (max (if (integerp we) we ws)
+                                (+ ws herdrel-vt--contrast-tail-chars)))))
+            (herdrel-vt--apply-contrast buf ws lim nil window)))))))
 
 (defun herdrel-vt-collect-facts (&optional frame cols rows)
   "Collect Core `Display' FACTS plist from FRAME (defaults to selected frame).
@@ -659,7 +746,10 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
   "Sync display FACTS and re-apply contrast across live `herdrel-vt' buffers."
   (herdrel-vt--map-attached-buffers
    (lambda (buf)
-     (with-current-buffer buf (setq herdrel-vt--contrast-tick nil))
+     (with-current-buffer buf
+       (setq herdrel-vt--contrast-tick nil
+             herdrel-vt--contrast-covered nil
+             herdrel-vt--contrast-key nil))
      (run-at-time 0 nil #'herdrel-vt--apply-contrast buf)
      (unless (buffer-local-value 'herdrel-vt--observe-p buf)
        (herdrel-vt-send-facts buf)))))
@@ -757,7 +847,6 @@ REMOTE-MACHINE is listed in `herdrel-machine-tramp-alist'."
       (with-current-buffer buf
         (herdrel-vt--cancel-timer herdrel-vt--drain-timer)
         (herdrel-vt--cancel-timer herdrel-vt--resize-timer)
-        (herdrel-vt--cancel-timer herdrel-vt--contrast-scroll-timer)
         (herdrel-vt--restore-stream-cursor buf nil)
         (setq herdrel-vt--attach-id nil
               herdrel-vt--passive-focus-pending nil
@@ -822,7 +911,8 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
                        (sz (herdrel-vt-window-grid-size leader)))
              (herdrel-vt-request-resize buffer leader (car sz) (cdr sz)))))
        herdrel-vt--contrast-tick nil
-       herdrel-vt--contrast-scroll-timer nil
+       herdrel-vt--contrast-covered nil
+       herdrel-vt--contrast-key nil
        herdrel-vt--last-alt-screen-p nil
        herdrel-vt--streaming-cursor-hidden nil
        herdrel-vt--cursor-restore-timer nil
@@ -837,7 +927,7 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
       (dolist (pair '((ghostel-readonly-enter-hook . herdrel-vt--on-readonly-enter)
                       (ghostel-readonly-exit-hook . herdrel-vt--on-readonly-exit)
                       (ghostel-inhibit-anchor-functions . herdrel-vt--post-redraw-contrast)
-                      (window-scroll-functions . herdrel-vt--on-window-scroll)))
+                      (pre-redisplay-functions . herdrel-vt--pre-redisplay-contrast)))
         (add-hook (car pair) (cdr pair) nil t))
       (add-function :after after-focus-change-function #'herdrel-vt--sync-all-focus)
       (dolist (h '(window-selection-change-functions window-buffer-change-functions))
