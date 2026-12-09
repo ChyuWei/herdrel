@@ -194,9 +194,10 @@ With prefix arg, also prompt for an accompanying INSTRUCTION."
 
 (defun herdrel-compose--update-header ()
   "Update `header-line-format' in the current compose buffer."
-  (setq-local header-line-format
-              (format " Herdr Compose -> %s  |  C-c C-c: send  |  C-c C-k: cancel  |  C-c C-t: target"
-                      (or herdrel-compose--target "(none)"))))
+  (setq-local
+   header-line-format
+   (format " Herdr Compose -> %s  |  C-c C-c: send  |  C-c C-k: cancel  |  C-c C-t: target"
+           (or herdrel-compose--target "(none)"))))
 
 (defun herdrel-compose-change-target (address)
   "Switch the target Core terminal of the current compose buffer to ADDRESS."
@@ -414,25 +415,35 @@ Delegates FILE-NAME, BUFFER-NAME, and MISC-DATA to
 
 (defun herdrel-mode-line-format (&optional state)
   "Build the mode-line status summary string for STATE."
-  (if (not (herdrel-connected-p))
-      ""
-    (let* ((c (herdrel-mode-line-counts state))
-           (parts (delq nil
-                        (list (when (> (plist-get c :urgent) 0)
-                                (propertize (format "%d!" (plist-get c :urgent)) 'face 'herdrel-status-blocked))
-                              (when (> (plist-get c :done) 0)
-                                (propertize (format "%d✓" (plist-get c :done)) 'face 'herdrel-status-done))
-                              (when (> (plist-get c :working) 0)
-                                (propertize (format "%d…" (plist-get c :working)) 'face 'herdrel-status-working))))))
-      (cond
-       (parts (propertize (format " [H:%s]" (string-join parts " "))
-                          'mouse-face 'mode-line-highlight
-                          'help-echo "Herdr: mouse-1 next attention, mouse-3 list"
-                          'local-map herdrel--mode-line-keymap))
-       (herdrel-mode-line-show-when-idle
-        (propertize " [H:0]" 'face 'shadow 'mouse-face 'mode-line-highlight
-                    'help-echo "Herdr: idle (mouse-3 list)" 'local-map herdrel--mode-line-keymap))
-       (t "")))))
+  (if (herdrel-connected-p)
+      (let* ((c (herdrel-mode-line-counts state))
+             (urgent (plist-get c :urgent))
+             (done (plist-get c :done))
+             (working (plist-get c :working))
+             (parts
+              (delq nil
+                    (list (when (> urgent 0)
+                            (propertize (format "%d!" urgent)
+                                        'face 'herdrel-status-blocked))
+                          (when (> done 0)
+                            (propertize (format "%d✓" done)
+                                        'face 'herdrel-status-done))
+                          (when (> working 0)
+                            (propertize (format "%d…" working)
+                                        'face 'herdrel-status-working))))))
+        (cond
+         (parts (propertize (format " [H:%s]" (string-join parts " "))
+                            'mouse-face 'mode-line-highlight
+                            'help-echo "Herdr: mouse-1 next attention, mouse-3 list"
+                            'local-map herdrel--mode-line-keymap))
+         (herdrel-mode-line-show-when-idle
+          (propertize " [H:0]"
+                      'face 'shadow
+                      'mouse-face 'mode-line-highlight
+                      'help-echo "Herdr: idle (mouse-3 list)"
+                      'local-map herdrel--mode-line-keymap))
+         (t "")))
+    ""))
 
 (defun herdrel--update-mode-line ()
   "Refresh `herdrel-mode-line-string' and request mode-line redisplay."
@@ -472,13 +483,16 @@ Returns `bell', a readable audio file path, or nil."
 (defun herdrel--play-sound-file (file)
   "Play audio FILE asynchronously without blocking Emacs."
   (when (and (stringp file) (file-readable-p file))
-    (if-let* ((player (cl-find-if (lambda (e) (executable-find (car e)))
-                                  herdrel-notify-sound-players)))
+    (if-let* ((player (seq-find (lambda (e) (executable-find (car e)))
+                                herdrel-notify-sound-players)))
         (ignore-errors
           (make-process :name "herdrel-sound"
-                        :command (append (list (executable-find (car player))) (cdr player) (list file))
+                        :command (append (list (executable-find (car player)))
+                                         (cdr player)
+                                         (list file))
                         :buffer nil :stderr nil :noquery t :connection-type 'pipe))
-      (when (and (fboundp 'play-sound-file) (not (string-suffix-p ".mp3" (downcase file))))
+      (when (and (fboundp 'play-sound-file)
+                 (not (string-suffix-p ".mp3" (downcase file))))
         (ignore-errors (play-sound-file file))))))
 
 ;;;###autoload
@@ -567,31 +581,34 @@ Uses chunked `terminal.put_begin/chunk/finish' for local terminals when
                           (> total 0))))
     (when (> total (* 8 1024 1024))
       (user-error "File %s (%d bytes) exceeds Core 8 MiB upload limit" filename total))
-    (if (not use-chunks)
-        (herdrel--rpc 'terminal.put
-                      (list :terminal address :name filename
-                            :data (base64-encode-string raw t))
-                      30)
-      (let ((transfer (herdrel--random-hex-id))
-            (chunk-sz (min (* 1024 1024) (max 1024 herdrel-put-chunk-size)))
-            (offset 0)
-            (finished nil))
-        (herdrel--rpc 'terminal.put_begin
-                      (list :terminal address :name filename
-                            :bytes total :transfer transfer))
-        (unwind-protect
-            (progn
-              (while (< offset total)
-                (let ((end (min total (+ offset chunk-sz))))
-                  (herdrel--rpc 'terminal.put_chunk
-                                (list :transfer transfer :offset offset
-                                      :data (base64-encode-string (substring raw offset end) t))
-                                30)
-                  (setq offset end)))
-              (prog1 (herdrel--rpc 'terminal.put_finish (list :transfer transfer) 30)
-                (setq finished t)))
-          (unless finished
-            (ignore-errors (herdrel--rpc 'terminal.put_abort (list :transfer transfer)))))))))
+    (if use-chunks
+        (let ((transfer (herdrel--random-hex-id))
+              (chunk-sz (min (* 1024 1024) (max 1024 herdrel-put-chunk-size)))
+              (offset 0)
+              (finished nil))
+          (herdrel--rpc 'terminal.put_begin
+                        (list :terminal address :name filename
+                              :bytes total :transfer transfer))
+          (unwind-protect
+              (progn
+                (while (< offset total)
+                  (let ((end (min total (+ offset chunk-sz))))
+                    (herdrel--rpc 'terminal.put_chunk
+                                  (list :transfer transfer :offset offset
+                                        :data (base64-encode-string
+                                               (substring raw offset end) t))
+                                  30)
+                    (setq offset end)))
+                (prog1 (herdrel--rpc 'terminal.put_finish
+                                     (list :transfer transfer) 30)
+                  (setq finished t)))
+            (unless finished
+              (ignore-errors
+                (herdrel--rpc 'terminal.put_abort (list :transfer transfer))))))
+      (herdrel--rpc 'terminal.put
+                    (list :terminal address :name filename
+                          :data (base64-encode-string raw t))
+                    30))))
 
 (defun herdrel-put-local-file (address local-file)
   "Upload LOCAL-FILE to Core terminal ADDRESS and return `PutResult' plist."
@@ -668,7 +685,10 @@ terminals reads via Core `file.read'."
                           (match-string 1 raw) raw)))
            (line-num (cond ((string-match "\\`[^:\n]+:\\([0-9]+\\)" raw)
                             (string-to-number (match-string 1 raw)))
-                           ((and file (string-match (concat (regexp-quote file) ":\\([0-9]+\\)") line-str))
+                           ((and file
+                                 (string-match
+                                  (concat (regexp-quote file) ":\\([0-9]+\\)")
+                                  line-str))
                             (string-to-number (match-string 1 line-str))))))
       (unless file (user-error "No URL or file reference at point"))
       (let* ((addr (and (boundp 'herdrel-vt--address) herdrel-vt--address))

@@ -77,8 +77,10 @@ User rules in `display-buffer-alist' always take precedence.
 (defvar herdrel--conn nil "Active global `herdrel-rpc-connection'.")
 (defvar herdrel--state nil "Active global `herdrel-state'.")
 (defvar herdrel--core-id nil "Core instance ID (`hello.core.id') of the active session.")
-(defvar herdrel--connect-command nil "Explicit command list used for the active/last `herdrel-connect'.")
-(defvar herdrel--connect-env nil "Snapshot of Core-targeting env vars from the last `herdrel-connect'.")
+(defvar herdrel--connect-command nil
+  "Explicit command list used for the active/last `herdrel-connect'.")
+(defvar herdrel--connect-env nil
+  "Snapshot of Core-targeting env vars from the last `herdrel-connect'.")
 (defvar herdrel--machines nil "Cached list of `MachineView' plists from Core.")
 (defvar herdrel--doc nil "Cached `herdrel' document value plist.")
 (defvar herdrel--doc-version 0 "Version of cached `herdrel' document.")
@@ -113,6 +115,10 @@ User rules in `display-buffer-alist' always take precedence.
                          (run-hooks 'herdrel-ui-refresh-hook))))))
 
 ;;; Pure helpers: address, status, seen, pinned, groups
+
+(defun herdrel--nonempty (str)
+  "Return STR if it is a non-empty string, otherwise nil."
+  (and (stringp str) (not (string-empty-p str)) str))
 
 (defun herdrel-address-machine (address)
   "Return the remote machine prefix of ADDRESS (`box/t7' -> `box'), or nil."
@@ -171,10 +177,10 @@ Strictly uses Core's OSC 7501 status and turn counter; never infers from screen.
 
 (defun herdrel-terminal-display-name (record)
   "Return human-readable label for terminal RECORD."
-  (or (cl-find-if (lambda (s) (and (stringp s) (not (string-empty-p s))))
-                  (list (herdrel-state-label record "herdrel.name")
-                        (plist-get record :name)
-                        (plist-get record :title)))
+  (or (seq-find #'herdrel--nonempty
+                (list (herdrel-state-label record "herdrel.name")
+                      (plist-get record :name)
+                      (plist-get record :title)))
       (plist-get record :address)
       ""))
 
@@ -229,24 +235,31 @@ the directory basename of RECORD's CWD."
 
 (defun herdrel-normalize-parent (parent)
   "Normalize PARENT terminal address to match viewing Core's address space."
-  (when (and (stringp parent) (not (string-empty-p parent)))
-    (if (not (string-match "\\`\\([^/]+\\)/\\(.+\\)\\'" parent))
-        parent
-      (let* ((prefix (match-string 1 parent))
-             (id (match-string 2 parent))
-             (core (plist-get (and herdrel--conn (herdrel-rpc-hello-result herdrel--conn)) :core)))
-        (if (or (equal prefix (plist-get core :id)) (equal prefix (plist-get core :name)))
-            id
-          (let ((match (or (seq-find (lambda (m)
-                                       (or (equal (plist-get m :name) prefix)
-                                           (equal (plist-get m :id) prefix)))
-                                     herdrel--machines)
-                           (let ((by-host (seq-filter (lambda (m) (equal (plist-get m :host) prefix))
-                                                      herdrel--machines)))
-                             (when (= (length by-host) 1) (car by-host))))))
-            (if-let* ((mname (and match (plist-get match :name))))
-                (concat mname "/" id)
-              parent)))))))
+  (when (herdrel--nonempty parent)
+    (if (string-match "\\`\\([^/]+\\)/\\(.+\\)\\'" parent)
+        (let* ((prefix (match-string 1 parent))
+               (id (match-string 2 parent))
+               (core (plist-get (and herdrel--conn
+                                     (herdrel-rpc-hello-result herdrel--conn))
+                                :core)))
+          (if (or (equal prefix (plist-get core :id))
+                  (equal prefix (plist-get core :name)))
+              id
+            (let ((match
+                   (or (seq-find (lambda (m)
+                                   (or (equal (plist-get m :name) prefix)
+                                       (equal (plist-get m :id) prefix)))
+                                 herdrel--machines)
+                       (let ((by-host (seq-filter
+                                       (lambda (m)
+                                         (equal (plist-get m :host) prefix))
+                                       herdrel--machines)))
+                         (when (= (length by-host) 1)
+                           (car by-host))))))
+              (if-let* ((mname (and match (plist-get match :name))))
+                  (concat mname "/" id)
+                parent))))
+      parent)))
 
 ;;; Connection lifecycle & automatic recovery
 
@@ -337,17 +350,24 @@ attach buffers whose `herdrel-vt--core-id' belongs to a different Core."
                (not (member (plist-get rec :reason) '("signaled" "spawn_pending"))))
           (condition-case err
               (herdrel--reattach-buffer addr buf 'auto)
-            (error (message "herdrel: reattach %s failed: %s" addr (error-message-string err))))))))))
+            (error
+             (message "herdrel: reattach %s failed: %s"
+                      addr (error-message-string err))))))))))
 
 (defun herdrel--on-vt-close (buffer reason)
   "Handle Core CLOSING an attach stream for BUFFER with REASON."
   (let ((addr (buffer-local-value 'herdrel-vt--address buffer))
         (conn (buffer-local-value 'herdrel-vt--conn buffer)))
     (when (and (equal (and (listp reason) (plist-get reason :reason)) "size_control_lost")
-               (herdrel-connected-p) (eq conn herdrel--conn) (buffer-live-p buffer) addr)
+               (herdrel-connected-p)
+               (eq conn herdrel--conn)
+               (buffer-live-p buffer)
+               addr)
       (run-at-time 0 nil
                    (lambda ()
-                     (when (and (buffer-live-p buffer) (herdrel-connected-p) (eq conn herdrel--conn))
+                     (when (and (buffer-live-p buffer)
+                                (herdrel-connected-p)
+                                (eq conn herdrel--conn))
                        (ignore-errors (herdrel--reattach-buffer addr buffer nil))))))))
 
 (defun herdrel--on-disconnect (conn event)
@@ -479,11 +499,11 @@ Signals `user-error' if the buffer belongs to a different Core instance."
 (defun herdrel--buffer-visible-in-focused-frame-p (buffer)
   "Return non-nil if BUFFER is visibly displayed in an actively focused frame."
   (when (buffer-live-p buffer)
-    (cl-some (lambda (win)
-               (let ((fr (window-frame win)))
-                 (and (frame-live-p fr)
-                      (not (eq (frame-focus-state fr) nil)))))
-             (get-buffer-window-list buffer nil t))))
+    (seq-some (lambda (win)
+                (let ((fr (window-frame win)))
+                  (and (frame-live-p fr)
+                       (not (eq (frame-focus-state fr) nil)))))
+              (get-buffer-window-list buffer nil t))))
 
 (defun herdrel-maybe-mark-seen (address &optional force)
   "Write `herdr.seen=<turn>' for ADDRESS if visibly shown in a focused frame.
@@ -546,9 +566,13 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
     (let ((core-id (plist-get (plist-get (herdrel-rpc-hello-result conn) :core) :id)))
       (unless (equal core-id herdrel--core-id)
         (clrhash herdrel--seen-written)
-        (setq herdrel--doc nil herdrel--doc-version 0 herdrel--machines nil))
-      (setq herdrel--conn conn herdrel--state st
-            herdrel--core-id core-id herdrel--reconnect-attempt 0))
+        (setq herdrel--doc nil
+              herdrel--doc-version 0
+              herdrel--machines nil))
+      (setq herdrel--conn conn
+            herdrel--state st
+            herdrel--core-id core-id
+            herdrel--reconnect-attempt 0))
     (herdrel--on-state-change st 'snapshot (herdrel-state-seq st))
     (ignore-errors (herdrel-refresh-machines))
     (ignore-errors (herdrel-refresh-doc))
@@ -562,11 +586,16 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
   (interactive)
   (setq herdrel--manual-disconnect t)
   (herdrel--cancel-reconnect)
-  (when herdrel--state (ignore-errors (herdrel-state-unsubscribe herdrel--state)))
+  (when herdrel--state
+    (ignore-errors (herdrel-state-unsubscribe herdrel--state)))
   (herdrel--shutdown-conn)
-  (setq herdrel--state nil herdrel--core-id nil
-        herdrel--connect-command nil herdrel--connect-env nil
-        herdrel--doc nil herdrel--doc-version 0 herdrel--machines nil)
+  (setq herdrel--state nil
+        herdrel--core-id nil
+        herdrel--connect-command nil
+        herdrel--connect-env nil
+        herdrel--doc nil
+        herdrel--doc-version 0
+        herdrel--machines nil)
   (run-hooks 'herdrel-ui-refresh-hook))
 
 (defun herdrel-ensure-connected ()
@@ -734,7 +763,9 @@ Returns the terminal buffer."
                           display-buffer-same-window
                           display-buffer-use-some-window)
                          (reusable-frames . visible)))))
-         (win (progn (pop-to-buffer buf action) (selected-window))))
+         (win (progn
+                (pop-to-buffer buf action)
+                (selected-window))))
     (when (and (eq herdrel-open-terminal-display 'fullscreen)
                (not already-visible) (null display-action)
                (window-live-p win) (eq (window-buffer win) buf)
@@ -834,7 +865,8 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
       (user-error "Terminal %s has no completed turn to mark unread" address))
     (puthash address (1- turn) herdrel--seen-written)
     (herdrel--rpc 'terminal.label
-                  (list :terminal address :labels (list :herdr.seen (number-to-string (1- turn)))))))
+                  (list :terminal address
+                        :labels (list :herdr.seen (number-to-string (1- turn)))))))
 
 (defun herdrel-set-pinned (address pinned)
   "Pin (PINNED non-nil -> `herdr.pinned=1') or unpin (`herdr.pinned=') ADDRESS."
@@ -894,8 +926,12 @@ directory, and TIMEOUT sets execution timeout in seconds (default 15)."
     (let ((res (herdrel--rpc 'machine.exec params (or timeout 15))))
       (list :code (plist-get res :code)
             :signal (plist-get res :signal)
-            :stdout (decode-coding-string (base64-decode-string (or (plist-get res :stdout) "")) 'utf-8)
-            :stderr (decode-coding-string (base64-decode-string (or (plist-get res :stderr) "")) 'utf-8)
+            :stdout (decode-coding-string
+                     (base64-decode-string (or (plist-get res :stdout) ""))
+                     'utf-8)
+            :stderr (decode-coding-string
+                     (base64-decode-string (or (plist-get res :stderr) ""))
+                     'utf-8)
             :truncated (plist-get res :truncated)
             :timed_out (plist-get res :timed_out)))))
 

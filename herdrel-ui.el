@@ -70,10 +70,6 @@
 
 ;;; Formatting & Ordering helpers (pure, unit-testable)
 
-(defun herdrel-ui--nonempty (str)
-  "Return STR if it is a non-empty string, otherwise nil."
-  (and (stringp str) (not (string-empty-p str)) str))
-
 (defun herdrel-ui--prompt-group (prompt &optional require-match)
   "Prompt for a logical group name with PROMPT.
 When REQUIRE-MATCH is nil, includes empty string to clear/skip."
@@ -110,7 +106,7 @@ runs in the buffer after display."
                   ((member word '("blocked" "error")) (cons word 'herdrel-status-blocked))
                   ((equal word "working") (cons "working" 'herdrel-status-working))
                   ((equal word "done") (cons (format "done#%d" turn) 'herdrel-status-done))
-                  ((herdrel-ui--nonempty word) (cons word 'herdrel-status-idle))
+                  ((herdrel--nonempty word) (cons word 'herdrel-status-idle))
                   (t (cons "live" 'herdrel-status-idle)))))
       (propertize txt 'face face))))
 
@@ -126,11 +122,14 @@ runs in the buffer after display."
 When LIVE-ONLY is non-nil, include only live terminals.  Optional
 GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
   (let* ((all (and herdrel--state (herdrel-state-terminals-list herdrel--state live-only)))
-         (filtered (seq-filter
-                    (lambda (r)
-                      (and (or (null group-filter) (equal (herdrel-terminal-group r) group-filter))
-                           (or (null status-filter) (equal (herdrel-terminal-status-word r) status-filter))))
-                    all))
+         (filtered
+          (seq-filter
+           (lambda (r)
+             (and (or (null group-filter)
+                      (equal (herdrel-terminal-group r) group-filter))
+                  (or (null status-filter)
+                      (equal (herdrel-terminal-status-word r) status-filter))))
+           all))
          (by-addr (make-hash-table :test 'equal))
          (children (make-hash-table :test 'equal))
          (sort-recs (lambda (xs)
@@ -187,7 +186,10 @@ GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
                                    "  "))
                             (st (if rec (herdrel-ui--format-status rec) ""))
                             (name (if rec (herdrel-terminal-display-name rec) ""))
-                            (cwd (if rec (abbreviate-file-name (or (herdrel-terminal-cwd rec) "")) ""))
+                            (cwd (if rec
+                                     (abbreviate-file-name
+                                      (or (herdrel-terminal-cwd rec) ""))
+                                   ""))
                             (suffix (format "  %-10s  %-22s  %s"
                                             st
                                             (if (equal name cand) "" name)
@@ -255,7 +257,7 @@ Used when `herdrel-ui-popup-child-frame' is non-nil."
 
 (defun herdrel-ui--find-popup-frame ()
   "Return an existing live `herdrel' popup child-frame, or nil."
-  (cl-find-if #'herdrel-ui--popup-frame-p (frame-list)))
+  (seq-find #'herdrel-ui--popup-frame-p (frame-list)))
 
 (defun herdrel-ui--display-buffer (buf)
   "Display overview BUF via `pop-to-buffer' or an optional child-frame.
@@ -506,7 +508,7 @@ Press `?' for an interactive keybinding menu.
 (defun herdrel-list-filter-group (group)
   "Filter `*herdrel-list*' by logical GROUP (empty clears filter)."
   (interactive (list (herdrel-ui--prompt-group "Filter group (empty for all): ")))
-  (setq herdrel-list--group-filter (herdrel-ui--nonempty group))
+  (setq herdrel-list--group-filter (herdrel--nonempty group))
   (herdrel-list-refresh))
 
 (defun herdrel-list-filter-status (status)
@@ -514,7 +516,7 @@ Press `?' for an interactive keybinding menu.
   (interactive
    (list (completing-read "Filter status (empty for all): "
                           '("" "blocked" "error" "done" "working" "idle") nil t)))
-  (setq herdrel-list--status-filter (herdrel-ui--nonempty status))
+  (setq herdrel-list--status-filter (herdrel--nonempty status))
   (herdrel-list-refresh))
 
 ;;;###autoload
@@ -623,30 +625,32 @@ When INCLUDE-ALL is non-nil, includes non-agent live terminals as well."
 
 (defun herdrel-agents--clean-title (str)
   "Strip leading status glyphs and whitespace from terminal title STR."
-  (if (not (stringp str))
-      ""
-    (string-trim
-     (replace-regexp-in-string
-      "\\`\\(?:\\[ [!.] \\]\\|[✋⏳●○◐◆✓★•·─│├└]+\\|[[:space:]]+\\)+" "" str))))
+  (if (stringp str)
+      (string-trim
+       (replace-regexp-in-string
+        "\\`\\(?:\\[ [!.] \\]\\|[✋⏳●○◐◆✓★•·─│├└]+\\|[[:space:]]+\\)+"
+        ""
+        str))
+    ""))
 
 (defun herdrel-agents--agent-name (record &optional allow-nil)
   "Return short agent or program identifier for RECORD.
 When ALLOW-NIL is non-nil, returns nil instead of \"term\" if unknown."
   (let ((st (plist-get record :status)))
-    (or (herdrel-ui--nonempty (and (listp st) (plist-get st :app)))
-        (herdrel-ui--nonempty (plist-get record :template))
-        (herdrel-ui--nonempty (plist-get (plist-get record :foreground) :name))
+    (or (herdrel--nonempty (and (listp st) (plist-get st :app)))
+        (herdrel--nonempty (plist-get record :template))
+        (herdrel--nonempty (plist-get (plist-get record :foreground) :name))
         (unless allow-nil "term"))))
 
 (defun herdrel-agents--detail-label (record)
   "Return clean detail/tab label for RECORD, or nil if redundant/noisy."
   (let* ((addr (plist-get record :address))
          (prog (downcase (herdrel-agents--agent-name record)))
-         (tab (herdrel-ui--nonempty (herdrel-terminal-tab-name record)))
-         (name (herdrel-ui--nonempty (plist-get record :name)))
+         (tab (herdrel--nonempty (herdrel-terminal-tab-name record)))
+         (name (herdrel--nonempty (plist-get record :name)))
          (live (herdrel-agents--clean-title (plist-get record :title))))
     (cond
-     ((herdrel-ui--nonempty (herdrel-state-label record "herdrel.name")))
+     ((herdrel--nonempty (herdrel-state-label record "herdrel.name")))
      ((and tab (not (equal (downcase tab) prog)) (not (string-match-p "\\`[0-9]+\\'" tab))) tab)
      ((and (not (string-empty-p live))
            (not (equal live addr))
@@ -693,29 +697,37 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
 
 (defun herdrel-agents--max-urgency (items status-fn &optional initial)
   "Return highest-urgency status across ITEMS via STATUS-FN, starting from INITIAL."
-  (cl-reduce (lambda (best item)
-               (let ((st (funcall status-fn item)))
-                 (if (> (herdrel-agents--urgency st) (herdrel-agents--urgency best))
-                     st best)))
-             items :initial-value initial))
+  (seq-reduce (lambda (best item)
+                (let ((st (funcall status-fn item)))
+                  (if (> (herdrel-agents--urgency st) (herdrel-agents--urgency best))
+                      st
+                    best)))
+              items
+              initial))
 
 (defun herdrel-agents--align-line (left right width)
   "Combine LEFT and RIGHT strings padded with spaces to WIDTH."
-  (concat left (make-string (max 2 (- width (string-width left) (string-width right))) ?\s) right))
+  (concat left
+          (make-string (max 2 (- width (string-width left) (string-width right))) ?\s)
+          right))
 
 (defun herdrel-agents--section-label (section-id)
   "Return human-readable section heading for priority SECTION-ID."
-  (or (cdr (assoc section-id '(("blocked" . "Needs you") ("done" . "Done")
-                               ("working" . "Working") ("idle" . "Idle"))))
-      section-id))
+  (pcase section-id
+    ("blocked" "Needs you")
+    ("done" "Done")
+    ("working" "Working")
+    ("idle" "Idle")
+    (_ section-id)))
 
 (defun herdrel-agents--section-face (state)
   "Return face for section header with priority STATE."
-  (or (cdr (assoc state '(("blocked" . herdrel-status-blocked)
-                          ("done" . herdrel-status-done)
-                          ("working" . herdrel-status-working)
-                          ("idle" . herdrel-status-idle))))
-      'herdrel-agents-section))
+  (pcase state
+    ("blocked" 'herdrel-status-blocked)
+    ("done" 'herdrel-status-done)
+    ("working" 'herdrel-status-working)
+    ("idle" 'herdrel-status-idle)
+    (_ 'herdrel-agents-section)))
 
 (defun herdrel-agents--truncate (str max-width)
   "Truncate STR cleanly to MAX-WIDTH display columns with `…'."
@@ -748,7 +760,9 @@ FOLDED and FORCED control the helper fold badge; WIDTH is target line width."
                 (list (when machine (propertize machine 'face 'shadow))
                       (when (> helper-count 0)
                         (propertize (if folded (format "▸%d" helper-count) "▾")
-                                    'face (if (and folded helper-top (not (equal helper-top "idle")))
+                                    'face (if (and folded
+                                                   helper-top
+                                                   (not (equal helper-top "idle")))
                                               (herdrel-agents--section-face helper-top)
                                             'shadow)))
                       (propertize age-str 'face 'shadow)
@@ -777,10 +791,10 @@ FOLDED and FORCED control the helper fold badge; WIDTH is target line width."
 BY-PRIORITY controls compact status mark formatting."
   (pcase-let* ((`(,rec ,status ,tree) helper)
                (addr (plist-get rec :address))
-               (label (or (cl-find-if (lambda (s) (and (stringp s) (not (string-empty-p s))))
-                                      (list (herdrel-state-label rec "herdrel.name")
-                                            (plist-get rec :name)
-                                            (plist-get rec :template)))
+               (label (or (seq-find #'herdrel--nonempty
+                                    (list (herdrel-state-label rec "herdrel.name")
+                                          (plist-get rec :name)
+                                          (plist-get rec :template)))
                           (herdrel-agents--agent-name rec)
                           addr))
                (prefix (concat "    " (propertize tree 'face 'shadow)))
@@ -847,13 +861,16 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
                                     (or (cdr (gethash ay herdrel-agents--changed)) 0.0))
                                 (> (or (cdr (gethash ax herdrel-agents--changed)) 0.0)
                                    (or (cdr (gethash ay herdrel-agents--changed)) 0.0)))
-                               (t (< (or (gethash ax order-pos) 0) (or (gethash ay order-pos) 0)))))))
+                               (t (< (or (gethash ax order-pos) 0)
+                                     (or (gethash ay order-pos) 0)))))))
                   top))
            (pinned (seq-filter (lambda (x) (herdrel-terminal-pinned-p (car x))) top))
            (rest (seq-filter (lambda (x) (not (herdrel-terminal-pinned-p (car x)))) top))
-           (groups (when pinned (list (list :id "pinned" :label "Pinned" :state nil :members pinned))))
-           (needs (cl-count-if (lambda (a) (equal (gethash (plist-get a :address) listed) "blocked"))
-                               agents)))
+           (groups (when pinned
+                     (list (list :id "pinned" :label "Pinned" :state nil :members pinned))))
+           (needs (seq-count (lambda (a)
+                               (equal (gethash (plist-get a :address) listed) "blocked"))
+                             agents)))
       (if by-priority
           (let (buckets)
             (dolist (item rest)
@@ -938,7 +955,8 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
                 (propertize
                  (if herdrel-agents--show-all
                      "No live Herdr Core terminals. Press `n' to run one."
-                   "Agents show up here once they report their status. Press `a' to show all terminals.")
+                   (concat "Agents show up here once they report their status. "
+                           "Press `a' to show all terminals."))
                  'face 'shadow)
                 "\n")
       (let ((first-sec t))
@@ -976,7 +994,7 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
                        (eff-st (cdr item))
                        (addr (plist-get rec :address))
                        (kids (gethash addr helpers-ht))
-                       (forced (cl-some (lambda (h) (equal (nth 1 h) "blocked")) kids))
+                       (forced (seq-some (lambda (h) (equal (nth 1 h) "blocked")) kids))
                        (choice (gethash addr herdrel-agents--helper-folds 'unset))
                        (folded (and (if (eq choice 'unset)
                                         herdrel-agents-fold-helpers
@@ -991,9 +1009,13 @@ Returns plist `(:total N :needs N :groups GROUPS :helpers HELPERS-HT)'."
                               "\n"))))))))))
     ;; Restore point to the same agent or section header when possible.
     (goto-char (point-min))
-    (if-let* ((pos (or (and prev-addr (herdrel-agents--find-prop 'herdrel-address prev-addr))
-                       (and prev-sec (herdrel-agents--find-prop 'herdrel-agents-section prev-sec)))))
-        (progn (goto-char pos) (beginning-of-line))
+    (if-let* ((pos (or (and prev-addr
+                            (herdrel-agents--find-prop 'herdrel-address prev-addr))
+                       (and prev-sec
+                            (herdrel-agents--find-prop 'herdrel-agents-section prev-sec)))))
+        (progn
+          (goto-char pos)
+          (beginning-of-line))
       (forward-line (max 0 (1- prev-line))))))
 
 (defun herdrel-agents-refresh ()
@@ -1146,8 +1168,8 @@ Press `?' for an interactive keybinding menu.
   "Start a new terminal on the machine at point."
   (interactive)
   (when-let* ((m (tabulated-list-get-id)))
-    (herdrel-create-terminal
-     :on m :line (herdrel-ui--nonempty (read-string (format "Command on %s (empty for shell): " m))))))
+    (let ((line (read-string (format "Command on %s (empty for shell): " m))))
+      (herdrel-create-terminal :on m :line (herdrel--nonempty line)))))
 
 ;;;###autoload
 (defun herdrel-machines ()
@@ -1228,7 +1250,7 @@ Press `?' for an interactive keybinding menu.
    (list (when current-prefix-arg
            (herdrel-ensure-connected)
            (herdrel-refresh-machines)
-           (herdrel-ui--nonempty
+           (herdrel--nonempty
             (completing-read "Machine (empty for local): "
                              (cons "" (mapcar (lambda (m) (plist-get m :name)) herdrel--machines))
                              nil t)))))
@@ -1236,8 +1258,8 @@ Press `?' for an interactive keybinding menu.
   (herdrel-create-terminal
    :on machine
    :cwd (unless machine (read-directory-name "Working directory: " default-directory nil t))
-   :line (herdrel-ui--nonempty (read-string "Command (empty for default shell): "))
-   :group (herdrel-ui--nonempty (herdrel-ui--prompt-group "Group (optional): "))))
+   :line (herdrel--nonempty (read-string "Command (empty for default shell): "))
+   :group (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): "))))
 
 ;;;###autoload
 (defun herdrel-run-template ()
@@ -1247,7 +1269,11 @@ Press `?' for an interactive keybinding menu.
   (let ((valid (seq-filter (lambda (tpl) (not (plist-get tpl :error))) (herdrel-list-templates))))
     (unless valid (user-error "No valid Herdr Core templates found"))
     (let* ((by-name (make-hash-table :test 'equal))
-           (names (mapcar (lambda (tpl) (let ((n (plist-get tpl :name))) (puthash n tpl by-name) n)) valid))
+           (names (mapcar (lambda (tpl)
+                            (let ((n (plist-get tpl :name)))
+                              (puthash n tpl by-name)
+                              n))
+                          valid))
            (completion-extra-properties
             (list :annotation-function
                   (lambda (cand)
@@ -1260,8 +1286,8 @@ Press `?' for an interactive keybinding menu.
        :line (when (stringp cmd) cmd)
        :cwd (read-directory-name "Working directory: " default-directory nil t)
        :name chosen
-       :task (herdrel-ui--nonempty (read-string "Initial message/task (optional): "))
-       :group (herdrel-ui--nonempty (herdrel-ui--prompt-group "Group (optional): "))))))
+       :task (herdrel--nonempty (read-string "Initial message/task (optional): "))
+       :group (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): "))))))
 
 ;;;###autoload
 (defun herdrel-send (address text)
@@ -1367,7 +1393,7 @@ Press `?' for an interactive keybinding menu.
    (let ((addr (herdrel-ui--current-or-prompt-address "Assign group for terminal: " t)))
      (list addr (herdrel-ui--prompt-group (format "Group for %s (empty clears): " addr)))))
   (herdrel-terminal-set-group address group)
-  (message "herdrel: assigned %s -> %s" address (or (herdrel-ui--nonempty group) "(none)")))
+  (message "herdrel: assigned %s -> %s" address (or (herdrel--nonempty group) "(none)")))
 
 ;;;###autoload
 (defun herdrel-restore-group (group)
@@ -1387,7 +1413,9 @@ Press `?' for an interactive keybinding menu.
       (progn
         (herdrel-ensure-connected)
         (herdrel-refresh-machines)
-        (completing-read prompt (mapcar (lambda (m) (plist-get m :name)) herdrel--machines) nil t))))
+        (completing-read prompt
+                         (mapcar (lambda (m) (plist-get m :name)) herdrel--machines)
+                         nil t))))
 
 (defun herdrel-ui--maybe-refresh-machines ()
   "Refresh `*herdrel-machines*' buffer if open."
@@ -1399,8 +1427,8 @@ Press `?' for an interactive keybinding menu.
 Optional NAME sets the display alias and VIA specifies a jump host."
   (interactive
    (list (read-string "Machine target (SSH host): ")
-         (herdrel-ui--nonempty (read-string "Display name (optional): "))
-         (herdrel-ui--nonempty (read-string "Via command (optional): "))))
+         (herdrel--nonempty (read-string "Display name (optional): "))
+         (herdrel--nonempty (read-string "Via command (optional): "))))
   (herdrel-add-machine target :name name :via via)
   (herdrel-ui--maybe-refresh-machines)
   (message "herdrel: added machine %s" (or name target)))
@@ -1439,7 +1467,9 @@ Optional NAME sets the display alias and VIA specifies a jump host."
 When LINE-NUM is a positive integer, jump to that line."
   (let ((buf (get-buffer-create buf-name)))
     (with-current-buffer buf
-      (let ((inhibit-read-only t)) (erase-buffer) (insert (or text "")))
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (or text "")))
       (funcall setup-fn)
       (setq buffer-read-only t)
       (goto-char (point-min)))

@@ -47,39 +47,43 @@
   "Return FG-HEX adjusted against BG-HEX to meet at least MIN-RATIO contrast.
 Blends toward black on light backgrounds or white on dark backgrounds while
 preserving hue.  Returns FG-HEX unchanged when already sufficient."
-  (if (not (and (stringp fg-hex) (stringp bg-hex)
-                (numberp min-ratio) (> min-ratio 1.0)))
-      fg-hex
-    (let ((key (list fg-hex bg-hex min-ratio)))
-      (or (gethash key herdrel-color--contrast-cache)
-          (let* ((fg (herdrel-color-hex-to-rgb fg-hex))
-                 (bg (herdrel-color-hex-to-rgb bg-hex))
-                 (res fg-hex))
-            (when (and fg bg)
-              (let ((bg-lum (herdrel-color-relative-luminance bg)))
-                (when (< (herdrel-color-contrast-ratio
-                          (herdrel-color-relative-luminance fg) bg-lum)
-                         min-ratio)
-                  (let* ((pole (if (>= (herdrel-color-contrast-ratio 0.0 bg-lum)
-                                       (herdrel-color-contrast-ratio 1.0 bg-lum))
-                                   0.0 1.0))
-                         (lo 0.0) (hi 1.0))
-                    (dotimes (_ 12)
-                      (let* ((mid (* 0.5 (+ lo hi)))
-                             (cand (apply #'color-rgb-to-hex
-                                          (append (mapcar (lambda (c) (+ c (* mid (- pole c)))) fg)
-                                                  '(2))))
-                             (lum (herdrel-color-relative-luminance
-                                   (herdrel-color-hex-to-rgb cand))))
-                        (if (>= (herdrel-color-contrast-ratio lum bg-lum) min-ratio)
-                            (setq hi mid res cand)
-                          (setq lo mid))))
-                    (when (equal res fg-hex)
-                      (setq res (if (= pole 0.0) "#000000" "#ffffff")))))))
-            (when (> (hash-table-count herdrel-color--contrast-cache) 4096)
-              (clrhash herdrel-color--contrast-cache))
-            (puthash key res herdrel-color--contrast-cache)
-            res)))))
+  (if (and (stringp fg-hex)
+           (stringp bg-hex)
+           (numberp min-ratio)
+           (> min-ratio 1.0))
+      (let ((key (list fg-hex bg-hex min-ratio)))
+        (or (gethash key herdrel-color--contrast-cache)
+            (let* ((fg (herdrel-color-hex-to-rgb fg-hex))
+                   (bg (herdrel-color-hex-to-rgb bg-hex))
+                   (res fg-hex))
+              (when (and fg bg)
+                (let ((bg-lum (herdrel-color-relative-luminance bg)))
+                  (when (< (herdrel-color-contrast-ratio
+                            (herdrel-color-relative-luminance fg) bg-lum)
+                           min-ratio)
+                    (let ((pole (if (>= (herdrel-color-contrast-ratio 0.0 bg-lum)
+                                        (herdrel-color-contrast-ratio 1.0 bg-lum))
+                                    0.0
+                                  1.0))
+                          (lo 0.0)
+                          (hi 1.0))
+                      (dotimes (_ 12)
+                        (let* ((mid (* 0.5 (+ lo hi)))
+                               (mixed (mapcar (lambda (c) (+ c (* mid (- pole c)))) fg))
+                               (cand (apply #'color-rgb-to-hex (append mixed '(2))))
+                               (lum (herdrel-color-relative-luminance
+                                     (herdrel-color-hex-to-rgb cand))))
+                          (if (>= (herdrel-color-contrast-ratio lum bg-lum) min-ratio)
+                              (setq hi mid
+                                    res cand)
+                            (setq lo mid))))
+                      (when (equal res fg-hex)
+                        (setq res (if (= pole 0.0) "#000000" "#ffffff")))))))
+              (when (> (hash-table-count herdrel-color--contrast-cache) 4096)
+                (clrhash herdrel-color--contrast-cache))
+              (puthash key res herdrel-color--contrast-cache)
+              res)))
+    fg-hex))
 
 (defun herdrel-color-extract-face-colors (face &optional frame)
   "Extract (FG-HEX . BG-HEX) from text property FACE on optional FRAME."
@@ -122,7 +126,8 @@ DEF-FG and DEF-BG are fallback \"#rrggbb\" buffer colors when a run omits
                  (face (get-text-property pos 'face)))
             (when face
               (let* ((c (herdrel-color-extract-face-colors face frame))
-                     (fg (car c)) (bg (cdr c)))
+                     (fg (car c))
+                     (bg (cdr c)))
                 (when (or fg bg)
                   (let* ((eff-fg (or fg def-fg))
                          (new-fg (herdrel-color-ensure-contrast

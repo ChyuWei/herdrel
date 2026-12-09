@@ -111,26 +111,43 @@ when the user types, or upon entering copy/Emacs read-only mode."
 (defvar-local herdrel-vt--contrast-tick nil "Last `buffer-modified-tick' contrast-checked.")
 (defvar-local herdrel-vt--contrast-scroll-timer nil "Debounced scrollback contrast timer.")
 (defvar-local herdrel-vt--last-alt-screen-p nil "Last observed `ghostel--alt-screen-p' state.")
-(defvar-local herdrel-vt--streaming-cursor-hidden nil "Non-nil while cursor is hidden during streaming.")
-(defvar-local herdrel-vt--saved-ignore-cursor-change nil "Saved `ghostel-ignore-cursor-change'.")
-(defvar-local herdrel-vt--cursor-restore-timer nil "Timer restoring cursor after streaming pauses.")
-(defvar-local herdrel-vt--last-user-input-time nil "Float time of last user input sent to Core.")
+(defvar-local herdrel-vt--streaming-cursor-hidden nil
+  "Non-nil while cursor is hidden during streaming.")
+(defvar-local herdrel-vt--saved-ignore-cursor-change nil
+  "Saved `ghostel-ignore-cursor-change'.")
+(defvar-local herdrel-vt--cursor-restore-timer nil
+  "Timer restoring cursor after streaming pauses.")
+(defvar-local herdrel-vt--last-user-input-time nil
+  "Float time of last user input sent to Core.")
 (defvar-local herdrel-vt--conn nil "Active `herdrel-rpc-connection'.")
-(defvar-local herdrel-vt--core-id nil "Core instance ID (`hello.core.id') owning this buffer.")
-(defvar-local herdrel-vt--address nil "Core terminal address (e.g. \"t1\" or \"box/t7\").")
-(defvar-local herdrel-vt--channel nil "Active attach stream channel u32, or nil if detached.")
-(defvar-local herdrel-vt--attach-id nil "Monotonic integer ID of the active attach stream.")
-(defvar-local herdrel-vt--observe-p nil "Non-nil when attached in read-only observe mode.")
-(defvar-local herdrel-vt--automatic-input-p nil "Non-nil when path negotiated `automatic_input'.")
-(defvar-local herdrel-vt--size-control-p nil "Non-nil when path negotiated `size_control'.")
-(defvar-local herdrel-vt--resize-notifications-p nil "Non-nil when observer negotiated `resize_notifications'.")
-(defvar-local herdrel-vt--leads-p nil "Non-nil when Core reports this viewer leads size control.")
-(defvar-local herdrel-vt--leader-window nil "Single Emacs window currently owning size requests.")
-(defvar-local herdrel-vt--last-sent-size nil "Last (COLS . ROWS) sent via RESIZE or FACTS.size.")
+(defvar-local herdrel-vt--core-id nil
+  "Core instance ID (`hello.core.id') owning this buffer.")
+(defvar-local herdrel-vt--address nil
+  "Core terminal address (e.g. \"t1\" or \"box/t7\").")
+(defvar-local herdrel-vt--channel nil
+  "Active attach stream channel u32, or nil if detached.")
+(defvar-local herdrel-vt--attach-id nil
+  "Monotonic integer ID of the active attach stream.")
+(defvar-local herdrel-vt--observe-p nil
+  "Non-nil when attached in read-only observe mode.")
+(defvar-local herdrel-vt--automatic-input-p nil
+  "Non-nil when path negotiated `automatic_input'.")
+(defvar-local herdrel-vt--size-control-p nil
+  "Non-nil when path negotiated `size_control'.")
+(defvar-local herdrel-vt--resize-notifications-p nil
+  "Non-nil when observer negotiated `resize_notifications'.")
+(defvar-local herdrel-vt--leads-p nil
+  "Non-nil when Core reports this viewer leads size control.")
+(defvar-local herdrel-vt--leader-window nil
+  "Single Emacs window currently owning size requests.")
+(defvar-local herdrel-vt--last-sent-size nil
+  "Last (COLS . ROWS) sent via RESIZE or FACTS.size.")
 (defvar-local herdrel-vt--last-facts nil "Last FACTS plist sent to Core.")
 (defvar-local herdrel-vt--focus-state nil "Last FOCUS boolean sent to Core.")
-(defvar-local herdrel-vt--passive-focus-pending nil "Non-nil until `:resumed t' initial focus is recorded.")
-(defvar-local herdrel-vt--managed-buffer-name nil "Last auto-generated name so manual renames stick.")
+(defvar-local herdrel-vt--passive-focus-pending nil
+  "Non-nil until `:resumed t' initial focus is recorded.")
+(defvar-local herdrel-vt--managed-buffer-name nil
+  "Last auto-generated name so manual renames stick.")
 (defvar-local herdrel-vt--rx-queue nil "FIFO queue of stream items awaiting VT consumption.")
 (defvar-local herdrel-vt--rx-tail nil "Last cons cell of `herdrel-vt--rx-queue' for O(1) append.")
 (defvar-local herdrel-vt--rx-bytes 0 "Total queued DATA bytes awaiting VT consumption.")
@@ -154,11 +171,11 @@ when the user types, or upon entering copy/Emacs read-only mode."
 
 ;;; Color & FACTS helpers
 
-(defun herdrel-vt--cancel-timer (sym)
-  "Cancel buffer-local timer stored in symbol SYM and clear it."
-  (when-let* ((tm (symbol-value sym)))
-    (cancel-timer tm)
-    (set sym nil)))
+(defmacro herdrel-vt--cancel-timer (var)
+  "Cancel timer stored in variable VAR and set VAR to nil."
+  `(when ,var
+     (cancel-timer ,var)
+     (setq ,var nil)))
 
 (defun herdrel-vt--active-transport (&optional allow-observe)
   "Return live `herdrel-transport' for current buffer's attach stream, or nil.
@@ -223,7 +240,7 @@ DISPLAY-START is the new top buffer position."
       (when (buffer-live-p buf)
         (with-current-buffer buf
           (when (< display-start (- (point-max) herdrel-vt--contrast-tail-chars))
-            (herdrel-vt--cancel-timer 'herdrel-vt--contrast-scroll-timer)
+            (herdrel-vt--cancel-timer herdrel-vt--contrast-scroll-timer)
             (setq herdrel-vt--contrast-scroll-timer
                   (run-with-timer
                    0.05 nil
@@ -342,7 +359,7 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
   (with-current-buffer buffer
     (if (equal (cons cols rows) herdrel-vt--last-sent-size)
         (progn
-          (herdrel-vt--cancel-timer 'herdrel-vt--resize-timer)
+          (herdrel-vt--cancel-timer herdrel-vt--resize-timer)
           (setq herdrel-vt--pending-resize nil))
       (when (herdrel-vt-should-request-resize-p buffer window cols rows)
         (let ((delay (cond
@@ -353,7 +370,7 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
                        (max herdrel-vt-resize-debounce herdrel-vt-main-screen-rows-resize))
                       (t herdrel-vt-resize-debounce))))
           (setq herdrel-vt--pending-resize (cons cols rows))
-          (herdrel-vt--cancel-timer 'herdrel-vt--resize-timer)
+          (herdrel-vt--cancel-timer herdrel-vt--resize-timer)
           (if (<= delay 0)
               (herdrel-vt--flush-debounced-resize buffer)
             (setq herdrel-vt--resize-timer
@@ -429,7 +446,7 @@ When APPLY-STYLE is non-nil and BUFFER is in a terminal input mode,
 reapplies `ghostel--apply-cursor-style'."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (herdrel-vt--cancel-timer 'herdrel-vt--cursor-restore-timer)
+      (herdrel-vt--cancel-timer herdrel-vt--cursor-restore-timer)
       (when herdrel-vt--streaming-cursor-hidden
         (setq herdrel-vt--streaming-cursor-hidden nil
               ghostel-ignore-cursor-change herdrel-vt--saved-ignore-cursor-change)
@@ -457,7 +474,7 @@ reapplies `ghostel--apply-cursor-style'."
           (setq-local ghostel-ignore-cursor-change t)
           (when (fboundp 'ghostel--cursor-blink-stop) (ghostel--cursor-blink-stop))
           (setq cursor-type nil))
-        (herdrel-vt--cancel-timer 'herdrel-vt--cursor-restore-timer)
+        (herdrel-vt--cancel-timer herdrel-vt--cursor-restore-timer)
         (setq herdrel-vt--cursor-restore-timer
               (run-with-timer herdrel-vt-hide-cursor-while-streaming nil
                               #'herdrel-vt--restore-stream-cursor buffer t))))))
@@ -555,49 +572,53 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
             (stop nil))
         (while (and herdrel-vt--rx-queue (not stop))
           (pcase-let* ((`(,item-id ,tag ,val) (herdrel-vt--pop-queue)))
-            (if (not (eql item-id herdrel-vt--attach-id))
-                (when (eq tag :data)
-                  (setq herdrel-vt--rx-bytes (max 0 (- herdrel-vt--rx-bytes (string-bytes val)))))
-              (pcase tag
-                (:data
-                 (let* ((len (string-bytes val))
-                        (take (min len budget))
-                        (chunk (if (<= len budget) val (substring val 0 take))))
-                   (when (> len budget)
-                     (herdrel-vt--push-front (list item-id :data (substring val take)))
-                     (setq stop t))
-                   (setq herdrel-vt--rx-bytes (max 0 (- herdrel-vt--rx-bytes take))
-                         budget (- budget take)
-                         consumed (+ consumed take))
-                   (herdrel-vt--feed-vt-chunk chunk)))
-                (:size-control
-                 (let ((cols (plist-get val :cols))
-                       (rows (plist-get val :rows))
-                       (leads (plist-get val :leads)))
-                   (setq herdrel-vt--leads-p leads
-                         herdrel-vt--last-sent-size (cons cols rows))
-                   (herdrel-vt--apply-local-size rows cols)
-                   (run-hook-with-args 'herdrel-vt-size-control-hook buffer cols rows leads)))
-                (:resize
-                 (herdrel-vt--apply-local-size (cdr val) (car val)))
-                ((or :close :lost)
-                 (let ((cb (if (eq tag :close) herdrel-vt--on-close-fn herdrel-vt--on-lost-fn))
-                       (hook (if (eq tag :close) 'herdrel-vt-close-hook 'herdrel-vt-lost-hook)))
-                   (setq herdrel-vt--channel nil herdrel-vt--attach-id nil)
-                   (when (functionp cb) (funcall cb buffer val))
-                   (run-hook-with-args hook buffer val)))))))
+            (if (eql item-id herdrel-vt--attach-id)
+                (pcase tag
+                  (:data
+                   (let* ((len (string-bytes val))
+                          (take (min len budget))
+                          (chunk (if (<= len budget) val (substring val 0 take))))
+                     (when (> len budget)
+                       (herdrel-vt--push-front (list item-id :data (substring val take)))
+                       (setq stop t))
+                     (setq herdrel-vt--rx-bytes (max 0 (- herdrel-vt--rx-bytes take))
+                           budget (- budget take)
+                           consumed (+ consumed take))
+                     (herdrel-vt--feed-vt-chunk chunk)))
+                  (:size-control
+                   (let ((cols (plist-get val :cols))
+                         (rows (plist-get val :rows))
+                         (leads (plist-get val :leads)))
+                     (setq herdrel-vt--leads-p leads
+                           herdrel-vt--last-sent-size (cons cols rows))
+                     (herdrel-vt--apply-local-size rows cols)
+                     (run-hook-with-args 'herdrel-vt-size-control-hook buffer cols rows leads)))
+                  (:resize
+                   (herdrel-vt--apply-local-size (cdr val) (car val)))
+                  ((or :close :lost)
+                   (let ((cb (if (eq tag :close) herdrel-vt--on-close-fn herdrel-vt--on-lost-fn))
+                         (hook (if (eq tag :close) 'herdrel-vt-close-hook 'herdrel-vt-lost-hook)))
+                     (setq herdrel-vt--channel nil
+                           herdrel-vt--attach-id nil)
+                     (when (functionp cb)
+                       (funcall cb buffer val))
+                     (run-hook-with-args hook buffer val))))
+              (when (eq tag :data)
+                (setq herdrel-vt--rx-bytes
+                      (max 0 (- herdrel-vt--rx-bytes (string-bytes val))))))))
         (herdrel-vt--return-credit consumed (null herdrel-vt--rx-queue))
         (when herdrel-vt--rx-queue
-          (setq herdrel-vt--drain-timer (run-at-time 0 nil #'herdrel-vt--drain-step buffer)))))))
+          (setq herdrel-vt--drain-timer
+                (run-at-time 0 nil #'herdrel-vt--drain-step buffer)))))))
 
 (defun herdrel-vt--flush-queue (buffer)
   "Synchronously drain all currently queued items in BUFFER (for tests/shutdown)."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (herdrel-vt--cancel-timer 'herdrel-vt--drain-timer)
+      (herdrel-vt--cancel-timer herdrel-vt--drain-timer)
       (while herdrel-vt--rx-queue
         (herdrel-vt--drain-step buffer)
-        (herdrel-vt--cancel-timer 'herdrel-vt--drain-timer)))))
+        (herdrel-vt--cancel-timer herdrel-vt--drain-timer)))))
 
 ;;; Focus & foreground CWD synchronization
 
@@ -658,11 +679,13 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
   "Format buffer name for Core terminal ADDRESS using metadata from RECORD.
 Includes custom/Core name and agent (`status.app'/`template'/`foreground.name')."
   (let* ((status (plist-get record :status))
-         (title (or (herdrel-vt--sanitize-name-part (plist-get (plist-get record :labels) :herdrel.name))
+         (labels (plist-get record :labels))
+         (fg (plist-get record :foreground))
+         (title (or (herdrel-vt--sanitize-name-part (plist-get labels :herdrel.name))
                     (herdrel-vt--sanitize-name-part (plist-get record :name))))
          (agent (or (herdrel-vt--sanitize-name-part (and (listp status) (plist-get status :app)))
                     (herdrel-vt--sanitize-name-part (plist-get record :template))
-                    (herdrel-vt--sanitize-name-part (plist-get (plist-get record :foreground) :name))))
+                    (herdrel-vt--sanitize-name-part (plist-get fg :name))))
          (title (and title (not (equal title address)) title))
          (agent (and agent (not (equal agent address))
                      (not (and title (equal (downcase title) (downcase agent))))
@@ -732,9 +755,9 @@ REMOTE-MACHINE is listed in `herdrel-machine-tramp-alist'."
   (let ((buf (or buffer (current-buffer))))
     (when (buffer-live-p buf)
       (with-current-buffer buf
-        (dolist (sym '(herdrel-vt--drain-timer herdrel-vt--resize-timer
-                       herdrel-vt--contrast-scroll-timer))
-          (herdrel-vt--cancel-timer sym))
+        (herdrel-vt--cancel-timer herdrel-vt--drain-timer)
+        (herdrel-vt--cancel-timer herdrel-vt--resize-timer)
+        (herdrel-vt--cancel-timer herdrel-vt--contrast-scroll-timer)
         (herdrel-vt--restore-stream-cursor buf nil)
         (setq herdrel-vt--attach-id nil
               herdrel-vt--passive-focus-pending nil
@@ -805,9 +828,11 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
        herdrel-vt--cursor-restore-timer nil
        herdrel-vt--last-user-input-time nil)
       (when observe
-        (let ((inhibit-message t) (ghostel-readonly-fast-exit nil))
+        (let ((inhibit-message t)
+              (ghostel-readonly-fast-exit nil))
           (ghostel-emacs-mode))
-        (setq-local ghostel--readonly-fast-exit nil buffer-read-only t))
+        (setq-local ghostel--readonly-fast-exit nil
+                    buffer-read-only t))
       (herdrel-vt--install-evil-cursor-guard)
       (dolist (pair '((ghostel-readonly-enter-hook . herdrel-vt--on-readonly-enter)
                       (ghostel-readonly-exit-hook . herdrel-vt--on-readonly-exit)
