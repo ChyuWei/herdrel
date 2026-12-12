@@ -21,7 +21,7 @@ for ownership and verification gaps, and the [README](../README.md) for current 
 | Agents list, status, turns, sub-agent nesting | `herdrel-list` (`tabulated-list-mode`) + `herdrel-switch` (`completion-metadata`) | P1 (MVP) |
 | Seen/unread (`herdr.seen`) and pin (`herdr.pinned`) | Foreground visibility seen tracking, `herdrel-mark-unread`, `herdrel-toggle-pin` | P1 (MVP) |
 | Jump to next agent needing attention | `herdrel-next-attention`, `herdrel-next` / `herdrel-prev` | P1 (MVP) |
-| Logical grouping (replacing Spaces/Tabs) & restart recovery | Core `herdrel` document (CAS) + `herdrel.*` labels | P1 (MVP) |
+| Logical grouping & restart recovery | Core `herdrel` document (CAS) + `herdrel.*` labels | P1 (MVP) |
 | Remote machines & cross-machine terminals | `herdrel-machines`, `machine.add/connect/rename/rm`, remote `run`/`attach` | P1 (MVP) |
 | Inspect code files & git diffs | Local `default-directory` sync + `herdrel-diff` / `herdrel-find-file` (remote `file.read` & `machine.exec`) | P1 (MVP) |
 | Disconnect / Core restart / keep recovery | Exponential-backoff reconnect, `missed` resync, `lost`/`restarted` auto-reattach | P1 (MVP) |
@@ -58,7 +58,7 @@ Delivered [herdrel.el](../herdrel.el), [herdrel-ui.el](../herdrel-ui.el), and [t
 
 - **P1.1 Terminal Lifecycle & Observe Mode**: `herdrel-run` (default `TERM=xterm-256color`), `herdrel-run-template`, `herdrel-attach`, `herdrel-observe`, silent detach on `kill-buffer`, `herdrel-interrupt`, confirmed `herdrel-kill` (noting live sub-agents), `herdrel-rm`, `herdrel-rename`, `herdrel-send`.
 - **P1.2 Monitoring, Switching & Cross-Client `seen`/`pinned`**: `herdrel-list` (`tabulated-list-mode` with `└─ ` sub-agent nesting, filters, single-key actions, and `?` `transient` menu), `herdrel-switch` (`herdrel-terminal` `completion-metadata`), `herdrel-next-attention`, `herdrel-next`/`prev`, foreground-visibility `herdr.seen`, `herdr.pinned`, `herdrel-command-map`, and `herdrel-menu`.
-- **P1.3 Logical Groups & Persistence**: CAS-managed `herdrel` Core document + `herdrel.group` labels (`herdrel-group-new/rename-command/remove`, `herdrel-set-group`, `herdrel-restore-group`); never writes `herdr-app` or `herdr.space`/`herdr.tab`.
+- **P1.3 Logical Groups & Persistence**: CAS-managed `herdrel` Core document + `herdrel.group` labels (`herdrel-group-new/rename-command/remove`, `herdrel-set-group`, `herdrel-restore-group`).
 - **P1.4 Remote Machines**: `herdrel-machines` (`tabulated-list-mode` + `?` `transient` menu), `machine.add/connect/rename/rm`, remote terminal launch/attach, parent address normalization.
 - **P1.5 Files & Diffs**: Automatic local `default-directory` sync from `foreground.cwd`; `herdrel-diff` via Core `machine.exec` + `diff-mode`; `herdrel-find-file` (local native, remote `file.read`).
 - **P1.6 Reconnect & Recovery**: Exponential-backoff auto-reconnect, `missed` resync, `lost`/`restarted` auto-reattach, and `size_control_lost` fallback.

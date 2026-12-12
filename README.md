@@ -13,13 +13,13 @@ With Herdrel, you can follow agents and their sub-agents in one Emacs buffer,
 jump to a terminal that needs your input, and take over at any time.
 Send the active region to an agent or review its changes in `diff-mode`.
 
-![Herdrel groups four live terminals by workspace above search.js, with Pi's suggested fix on the right](docs/showcase/agent-workspace.jpg)
+![Four live terminals grouped under Atlas API and Orbit Web, with search.js and its Git diff open in Emacs](docs/showcase/agent-groups.jpg)
 
-*In Orbit Web, one Pi session suggests a fix for a search bug while another works on regression tests.*
+*Press `m` to assign a terminal to a group, `s` to switch to By Group, and `d` to review the selected terminal’s Git diff.*
 
 ## Features
 
-- **Agent dashboard** — Group sessions by priority or workspace, fold sub-agents, and jump to the next agent waiting for input.
+- **Agent dashboard** — View sessions by priority or Herdrel group, fold sub-agents, and jump to the next agent waiting for input.
 - **Persistent sessions** — Close a buffer or quit Emacs, then reattach to the same running terminal later.
 - **Code and prompts** — Send a region with its file name and line numbers, draft a prompt in a Compose buffer, and review changes in `diff-mode`.
 - **Remote work** — Start terminals on remote machines, upload files, and edit remote files through TRAMP.
@@ -90,7 +90,7 @@ status. To close the buffer regardless of exit status, use
 `(setq herdrel-kill-buffer-on-exit t)`. Exiting an agent started inside a
 shell leaves the buffer open until the shell itself exits.
 
-- **No `tab-bar` dependency** — Logical groups are stored in Core's `herdrel` document (never modifying Herdr App's private `herdr-app` document or `herdr.space`/`herdr.tab` labels; Herdr App's public `where` label is read read-only to display workspace names). Window layout stays 100% under Emacs's native windows and `display-buffer-alist`.
+- **No `tab-bar` dependency** — Herdrel stores logical groups in Core’s `herdrel` document. Emacs manages window placement through `display-buffer-alist`.
 - **Status from Core only** — Agent status (`blocked`, `error`, `working`, `done`, `idle`) comes exclusively from Core's OSC 7501 reports and turn counter; `herdrel` never scrapes terminal text.
 
 ## Usage Examples
@@ -110,7 +110,7 @@ C-c h a   -> herdrel-next-attention  Jump to next blocked/error or unread-done a
 ```
 
 Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
-- **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → `Idle`, plus `Finished` when shown) and **By Workspace** (read-only `where` space label / CWD basename).
+- **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → `Idle`, plus `Finished` when shown) and **By Group** (Herdrel groups, with unassigned terminals under `Ungrouped`). Pinned terminals stay at the top in both views.
 - Sections and sub-agent trees start expanded. **`TAB`** toggles the section or tree at point. Blocked helpers raise their parent’s priority and force the tree open.
 - **`a`** toggles between agents-only and all terminals (including terminal addresses); **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
 - **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
@@ -196,8 +196,8 @@ All optional features are opt-in and built on Emacs's own extension points.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority` or `'space` (Workspace) |
-| `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in both Priority and Workspace views. |
+| `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority` or `'group` (Herdrel group) |
+| `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in both Priority and Group views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
 | `herdrel-ui-popup-child-frame` | `nil` | Display `herdrel-agents` and `herdrel-list` in a centered built-in `child-frame` on GUI frames |
 | `herdrel-ui-child-frame-parameters` | `((width . 0.72) (height . 0.60) ...)` | Frame parameters for `herdrel-ui-popup-child-frame` |

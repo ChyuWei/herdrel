@@ -288,9 +288,9 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
 (defcustom herdrel-agents-default-sort 'priority
   "Default grouping/sorting mode for `herdrel-agents' / `herdrel-list'.
 - `priority': Pinned, Needs you, Done, Working, Idle, and optionally Finished.
-- `space': Pinned, then grouped by read-only Workspace (`where' label or CWD)."
+- `group': Pinned, then Herdrel groups and unassigned terminals."
   :type '(choice (const :tag "Priority (Needs you / Done / Working / Idle)" priority)
-                 (const :tag "Grouped by Workspace (Space)" space))
+                 (const :tag "By Herdrel group" group))
   :group 'herdrel)
 
 (defcustom herdrel-agents-fold nil
@@ -309,7 +309,7 @@ their parent when the section is open."
   "Map terminal address to `(STATUS . FLOAT-TIME)' of last status change.")
 
 (defvar-local herdrel-agents--sort 'priority
-  "Active sort/group mode in `*herdrel-agents*': `priority' or `space'.")
+  "Active sort/group mode in `*herdrel-agents*': `priority' or `group'.")
 (defvar-local herdrel-agents--show-all nil
   "When non-nil, include all terminals (not just agents) in `*herdrel-agents*'.")
 (defvar-local herdrel-agents--show-finished nil
@@ -404,15 +404,13 @@ When ALLOW-NIL is non-nil, returns nil instead of \"term\" if unknown."
         (unless allow-nil "term"))))
 
 (defun herdrel-agents--detail-label (record)
-  "Return clean detail/tab label for RECORD, or nil if redundant/noisy."
+  "Return clean terminal label for RECORD, or nil if redundant/noisy."
   (let* ((addr (plist-get record :address))
          (prog (downcase (herdrel-agents--agent-name record)))
-         (tab (herdrel--nonempty (herdrel-terminal-tab-name record)))
          (name (herdrel--nonempty (plist-get record :name)))
          (live (herdrel-agents--clean-title (plist-get record :title))))
     (cond
      ((herdrel--nonempty (herdrel-state-label record "herdrel.name")))
-     ((and tab (not (equal (downcase tab) prog)) (not (string-match-p "\\`[0-9]+\\'" tab))) tab)
      ((and (not (string-empty-p live))
            (not (equal live addr))
            (not (equal (downcase live) prog))
@@ -505,7 +503,7 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
                                           &key now by-priority folded forced
                                           width show-addr)
   "Render a single top-level row for REC with STATUS and HELPERS.
-NOW is current float time; BY-PRIORITY selects priority vs workspace mode;
+NOW is current float time; BY-PRIORITY selects priority vs group mode;
 FOLDED and FORCED control the helper fold badge; WIDTH is target line width.
 When SHOW-ADDR is non-nil, include the terminal address in the right metadata."
   (let* ((addr (plist-get rec :address))
@@ -513,10 +511,15 @@ When SHOW-ADDR is non-nil, include the terminal address in the right metadata."
          (full (or by-priority pinned))
          (dim-p (member status '("idle" "finished")))
          (agent-name (herdrel-agents--agent-name rec))
-         (space (herdrel-terminal-workspace rec))
+         (group (herdrel-terminal-group rec))
          (detail (herdrel-agents--detail-label rec))
-         (title (if full (or space detail agent-name) (or detail agent-name)))
-         (subtitle (and full space detail (not (equal space detail)) (concat " · " detail)))
+         (label (if group
+                    (and full group)
+                  (when-let* ((cwd (herdrel--nonempty (herdrel-terminal-cwd rec))))
+                    (or (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))
+                        cwd))))
+         (title (or label detail agent-name))
+         (subtitle (and label detail (not (equal label detail)) (concat " · " detail)))
          (machine (herdrel-address-machine addr))
          (changed (cdr (gethash addr herdrel-agents--changed)))
          (age-str (herdrel-agents--format-age (if changed (- now changed) 0)))
@@ -554,7 +557,7 @@ When SHOW-ADDR is non-nil, include the terminal address in the right metadata."
     (propertize (herdrel-agents--align-line left right width)
                 'herdrel-address addr
                 'herdrel-agents-parent (when (and (> helper-count 0) (not forced)) addr)
-                'help-echo (string-join (delq nil (list space detail machine addr)) " · "))))
+                'help-echo (string-join (delq nil (list group detail machine addr)) " · "))))
 
 (defun herdrel-agents--format-helper-row (helper by-priority width)
   "Render a nested HELPER `(REC STATUS PREFIX)' sub-row for WIDTH.
@@ -582,7 +585,7 @@ BY-PRIORITY controls compact status mark formatting."
                                                  &optional include-finished group-filter)
   "Compute ordered sections for `*herdrel-agents*' from ALL-RECORDS.
 INCLUDE-ALL keeps non-agent terminals; BY-PRIORITY selects priority vs
-workspace grouping; NOW is current float time for age tracking.  Optional
+logical grouping; NOW is current float time for age tracking.  Optional
 INCLUDE-FINISHED keeps finished terminals and GROUP-FILTER restricts to a
 logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
   (let* ((scoped (seq-filter
@@ -667,17 +670,18 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
             (dolist (b buckets)
               (plist-put b :members (nreverse (plist-get b :members))))
             (setq groups (append groups (nreverse buckets))))
-        (let ((by-space (make-hash-table :test 'equal)) space-order)
+        (let ((buckets (make-hash-table :test 'equal)) order)
           (dolist (item rest)
-            (let ((sp (or (herdrel-terminal-workspace (car item)) "Other")))
-              (unless (gethash sp by-space) (push sp space-order))
-              (push item (gethash sp by-space))))
+            (let ((name (herdrel-terminal-group (car item))))
+              (unless (gethash name buckets) (push name order))
+              (push item (gethash name buckets))))
           (setq groups
                 (append groups
-                        (mapcar (lambda (sp)
-                                  (list :id (concat "space-" sp) :label sp :state nil
-                                        :members (nreverse (gethash sp by-space))))
-                                (nreverse space-order))))))
+                        (mapcar (lambda (name)
+                                  (list :id (if name (concat "group-" name) "ungrouped")
+                                        :label (or name "Ungrouped")
+                                        :members (nreverse (gethash name buckets))))
+                                (nreverse order))))))
       (list :total (length agents) :needs needs :groups groups :helpers helpers-ht))))
 
 (defun herdrel-agents--find-prop (prop val)
@@ -726,7 +730,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
              "")
            (propertize
             (format "   [%s%s%s%s]   s:sort  a:%s  f:fin  G:grp  ?:menu"
-                    (if by-priority "Priority" "By Workspace")
+                    (if by-priority "Priority" "By Group")
                     (if herdrel-agents--show-all " · all" "")
                     (if herdrel-agents--show-finished " · +fin" "")
                     (if herdrel-agents--group-filter
@@ -737,7 +741,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
     (setq mode-name
           (format "Herdr[%s%s]"
                   (if (herdrel-connected-p)
-                      (if by-priority "prio" "space")
+                      (if by-priority "prio" "group")
                     "off")
                   (if herdrel-agents--group-filter
                       (concat " g:" herdrel-agents--group-filter)
@@ -867,10 +871,10 @@ visible window, marks it dirty and defers rendering until next display."
     (herdrel-open-terminal addr :observe t)))
 
 (defun herdrel-agents-toggle-sort ()
-  "Toggle `*herdrel-agents*' between Priority and Workspace (Space) grouping."
+  "Toggle `*herdrel-agents*' between priority and logical groups."
   (interactive)
   (setq herdrel-agents--sort
-        (if (eq herdrel-agents--sort 'priority) 'space 'priority))
+        (if (eq herdrel-agents--sort 'priority) 'group 'priority))
   (herdrel-agents--render))
 
 (defun herdrel-agents-toggle-all ()
@@ -923,7 +927,7 @@ visible window, marks it dirty and defers rendering until next display."
 ;;;###autoload
 (define-derived-mode herdrel-agents-mode special-mode "Herdr"
   "Major mode displaying Herdr Core agents and terminals in a grouped view.
-Supports Priority and Workspace grouping, foldable sub-agents, group and
+Supports priority and logical groups, foldable sub-agents, group and
 finished-terminal filtering, and right-aligned status marks and durations.
 Press `?' for a menu.
 
@@ -947,7 +951,7 @@ Press `?' for a menu.
 (cl-defun herdrel-ui--open-overview (&key (all nil all-p) finished group sort)
   "Open the unified `*herdrel-agents*' overview with optional view parameters.
 ALL toggles showing non-agent terminals, FINISHED includes finished records,
-GROUP filters by logical group, and SORT overrides `priority'/`space'."
+GROUP filters by logical group, and SORT overrides `priority'/`group'."
   (herdrel-ensure-connected)
   (let ((buf (get-buffer-create "*herdrel-agents*")))
     (with-current-buffer buf
@@ -967,7 +971,7 @@ GROUP filters by logical group, and SORT overrides `priority'/`space'."
 
 ;;;###autoload
 (cl-defun herdrel-agents (&key (all herdrel-agents-include-non-agents) finished group sort)
-  "Display the Herdr Core Agents & Workspace overview.
+  "Display the Herdr Core agent overview.
 Defaults to showing agents (`ALL' from `herdrel-agents-include-non-agents').
 Optional FINISHED, GROUP, and SORT customize the initial view."
   (interactive)
@@ -1431,7 +1435,7 @@ Bind it to your preferred prefix, e.g.:
     ("RET" "Open / toggle section" herdrel-agents-open)
     ("TAB" "Toggle fold (section/helpers)" herdrel-agents-toggle-fold)
     ("o"   "Observe (read-only)" herdrel-agents-observe)
-    ("s"   "Toggle Priority / Workspace" herdrel-agents-toggle-sort)
+    ("s"   "Toggle Priority / Group" herdrel-agents-toggle-sort)
     ("a"   "Toggle Agents-only / All" herdrel-agents-toggle-all)
     ("f"   "Toggle finished" herdrel-agents-toggle-finished)
     ("G"   "Filter by group" herdrel-agents-filter-group)]

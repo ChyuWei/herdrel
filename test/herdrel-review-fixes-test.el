@@ -373,18 +373,27 @@
       (should-error (herdrel-terminal-set-group "t1" "new-grp"))
       (should (equal calls '(doc-fail))))
 
-    ;; Case 2: doc CAS succeeds -> doc update happens strictly before label write.
+    ;; Case 2: Group an App terminal without writing its layout or labels.
     (setq calls nil)
     (cl-letf (((symbol-function 'herdrel-ensure-connected) (lambda () herdrel--conn))
               ((symbol-function 'herdrel-state-doc-cas-update)
-               (lambda (_c _name fn &rest _)
-                 (push 'doc-ok calls)
+               (lambda (_c name fn &rest _)
+                 (push name calls)
                  (list :value (funcall fn herdrel--doc) :version 2)))
               ((symbol-function 'herdrel-rpc-async-request)
-               (lambda (_c method &rest _) (push method calls))))
-      (herdrel-terminal-set-group "t1" "new-grp")
-      (should (equal (nreverse calls) '(doc-ok terminal.label)))
-      (should (equal (herdrel-terminal-group '(:address "t1" :labels nil)) "new-grp")))))
+               (lambda (_c method params &rest _) (push (list method params) calls))))
+      (let ((herdrel-document-name "herdr-app"))
+        (should-error (herdrel-terminal-set-group "t1" "new-grp") :type 'user-error)
+        (should-not calls))
+      (let ((herdrel-document-name "herdrel")
+            (rec '(:address "t1" :labels (:where "Backend / API" :herdr.space "s1"
+                                          :herdr.tab "tb1"))))
+        (should-not (herdrel-terminal-group rec))
+        (herdrel-terminal-set-group "t1" "new-grp")
+        (should (equal (nreverse calls)
+                       '("herdrel" (terminal.label (:terminal "t1" :labels
+                                                    (:herdrel.group "new-grp"))))))
+        (should (equal (herdrel-terminal-group rec) "new-grp"))))))
 
 ;;; =====================================================================
 ;;; Follow-up Fixes: Per-event snapshots, channel CLOSE recovery,
@@ -803,7 +812,8 @@
             (should-not herdrel-agents--show-finished)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "agy" txt))
-              (should (string-match-p "MySpace" txt))
+              (should (string-match-p "ops · api" txt))
+              (should-not (string-match-p "MySpace\\|Tab1" txt))
               (should (string-match-p "plain-cli" txt))
               (should (string-match-p "\\bt1\\b" txt))
               (should (string-match-p "\\bt2\\b" txt))
@@ -874,11 +884,11 @@
         (should (herdrel-agents--find-prop 'herdrel-address "b"))
         (should-not (herdrel-agents--find-prop 'herdrel-address "c"))
         (herdrel-agents-toggle-sort)
-        (should (herdrel-agents--find-prop 'herdrel-agents-section "space-Other"))
+        (should (herdrel-agents--find-prop 'herdrel-agents-section "ungrouped"))
         (should-not (herdrel-agents--find-prop 'herdrel-address "a"))))))
 
-(ert-deftest herdrel-fix-17-agents-view-priority-space-folding-and-bubbling ()
-  "`herdrel-agents' mirrors Herdr App: Priority vs Workspace grouping and helper bubbling."
+(ert-deftest herdrel-fix-17-agents-view-priority-group-folding-and-bubbling ()
+  "Check priority, logical groups and helper bubbling."
   (let* ((st (herdrel-state-create))
          (herdrel--state st)
          (herdrel--doc nil)
@@ -890,35 +900,36 @@
          (buf (get-buffer-create "*herdrel-agents*")))
     (unwind-protect
         (progn
-          ;; t1: pinned idle agent in SpaceA
+          ;; t1: pinned idle agent in group Alpha
           (puthash "t1"
                    (list :address "t1" :state "live" :turn 2
                          :status (list :state "idle" :app "claude")
                          :labels (list :herdr.pinned "1" :herdr.seen "2"
-                                       :where "SpaceA / Main"))
+                                       :herdrel.group "Alpha"))
                    (herdrel-state-terminals st))
-          ;; t2: working parent agent in SpaceB with blocked helper t2b
+          ;; t2: working parent agent in group Beta with blocked helper t2b
           (puthash "t2"
                    (list :address "t2" :state "live" :turn 1
                          :status (list :state "working" :app "agy")
-                         :labels (list :herdr.seen "0" :where "SpaceB / Refactor"))
+                         :labels (list :herdr.seen "0" :herdrel.group "Beta"
+                                       :herdrel.name "Refactor" :where "Other / AppTab"))
                    (herdrel-state-terminals st))
           (puthash "t2b"
                    (list :address "t2b" :state "live" :parent "t2" :turn 1
                          :name "helper-blocked"
                          :status (list :state "blocked" :app "codex")
-                         :labels (list :where "SpaceB / Refactor"))
+                         :labels (list :herdrel.group "Beta"))
                    (herdrel-state-terminals st))
-          ;; t3: idle agent in SpaceA
+          ;; t3: idle agent in group Alpha
           (puthash "t3"
                    (list :address "t3" :state "live" :turn 1
                          :status (list :state "idle" :app "gemini")
-                         :labels (list :herdr.seen "1" :where "SpaceA / Docs"))
+                         :labels (list :herdr.seen "1" :herdrel.group "Alpha"))
                    (herdrel-state-terminals st))
           ;; t4: plain shell (no status/template) -> hidden until `a' toggle
           (puthash "t4"
                    (list :address "t4" :state "live" :turn 0
-                         :cwd "/tmp/plain-shell"
+                         :cwd "/tmp/plain-shell" :labels (list :where "Other / Shell")
                          :foreground (list :name "zsh"))
                    (herdrel-state-terminals st))
           (setf (herdrel-state-order st) '("t1" "t2" "t2b" "t3" "t4"))
@@ -933,7 +944,7 @@
               ;; blocked helper t2b is forced expanded; Idle starts open; plain shell hidden.
               (should (string-match-p "Pinned" txt))
               (should (string-match-p "Needs you" txt))
-              (should (string-match-p "SpaceB · Refactor" txt))
+              (should (string-match-p "Beta · Refactor" txt))
               (should (string-match-p "helper-blocked" txt))
               (should (string-match-p "▾ Idle (1)" txt))
               (should (string-match-p "gemini" txt))
@@ -944,14 +955,19 @@
             (herdrel-agents-toggle-fold)
             (should-not (string-match-p "gemini" (buffer-string)))
 
-            ;; Toggle to Workspace (Space) grouping -> sections named SpaceA and SpaceB.
+            ;; Group by Herdrel membership even when the App supplied a different label.
             (herdrel-agents-toggle-sort)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
-              (should (string-match-p "▾ SpaceB" txt))
-              (should (string-match-p "▾ SpaceA" txt)))
+              (should (string-match-p "▾ Beta" txt))
+              (should-not (string-match-p "AppTab" txt))
+              (should-not (string-match-p "▾ Other" txt))
+              (should (string-match-p "▾ Alpha" txt)))
 
-            ;; Toggle show-all (`a') -> plain shell appears under its CWD basename workspace.
+            ;; The directory is a row hint, never a group.
             (herdrel-agents-toggle-all)
+            (should (string-match-p "▾ Ungrouped" (buffer-string)))
+            (should-not (string-match-p "▾ Other" (buffer-string)))
+            (should-not (string-match-p "▾ plain-shell" (buffer-string)))
             (should (string-match-p "plain-shell"
                                     (buffer-substring-no-properties (point-min) (point-max))))
 
@@ -1358,12 +1374,12 @@
       (let* ((addr (format "t%03d" i))
              (rec (list :address addr :state "live" :turn 1
                         :status (list :state "working" :app "agy")
-                        :labels (list :where "MonoSpace / Main"))))
+                        :labels (list :herdrel.group "Mono"))))
         (puthash addr rec (herdrel-state-terminals st))
         (push rec recs)))
     (setq recs (nreverse recs))
     (setf (herdrel-state-order st) (mapcar (lambda (r) (plist-get r :address)) recs))
-    ;; Workspace grouping preserves exact insertion order across 100 items.
+    ;; Logical grouping preserves exact insertion order across 100 items.
     (let* ((model (herdrel-agents--build-groups recs t nil 1000.0))
            (members (plist-get (car (plist-get model :groups)) :members)))
       (should (= (length members) 100))
