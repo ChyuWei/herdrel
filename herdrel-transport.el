@@ -312,7 +312,7 @@ are parsed immediately as binary frames."
           (gethash channel (herdrel-transport-early transport)))))
 
 (defsubst herdrel-transport--dispatch (transport channel kind payload)
-  "Deliver a complete frame from TRANSPORT to the RPC or stream handler."
+  "Route TRANSPORT's frame on CHANNEL according to KIND and deliver PAYLOAD."
   (if (zerop channel)
       (when (and (= kind herdrel-frame-data)
                  (herdrel-transport-on-channel0 transport))
@@ -386,6 +386,15 @@ are parsed immediately as binary frames."
                   (funcall (herdrel-transport-on-channel0 transport) line))
                 (setq continue (> (herdrel-transport-rx-bytes transport) 0))))))))))
 
+(defsubst herdrel-transport--direct-frame-p (transport chunk)
+  "Return non-nil if TRANSPORT can dispatch CHUNK as one complete frame."
+  (let ((size (- (length chunk) herdrel-frame-header-size)))
+    (and (herdrel-transport-framed transport)
+         (zerop (herdrel-transport-rx-bytes transport))
+         (not (herdrel-transport-closed transport))
+         (<= 0 size herdrel-frame-max-payload)
+         (= size (herdrel-transport-decode-u32-le chunk 5)))))
+
 (defun herdrel-transport-feed-bytes (transport chunk)
   "Feed raw unibyte CHUNK into TRANSPORT safely (reentrancy-guarded)."
   (let* ((raw (herdrel-transport--as-unibyte chunk))
@@ -401,18 +410,13 @@ are parsed immediately as binary frames."
             (let ((next (pop (herdrel-transport-pending-chunks transport))))
               (unless (herdrel-transport-pending-chunks transport)
                 (setf (herdrel-transport-pending-tail transport) nil))
-              ;; Only the FIFO head can bypass accumulation, never a partial frame.
-              (let ((size (- (length next) herdrel-frame-header-size)))
-                (if (and (herdrel-transport-framed transport)
-                         (zerop (herdrel-transport-rx-bytes transport))
-                         (not (herdrel-transport-closed transport))
-                         (<= 0 size herdrel-frame-max-payload)
-                         (= size (herdrel-transport-decode-u32-le next 5)))
-                    (herdrel-transport--dispatch
-                     transport (herdrel-transport-decode-u32-le next 0)
-                     (aref next 4) (substring next herdrel-frame-header-size))
-                  (herdrel-transport--rx-push transport next)
-                  (herdrel-transport--drain transport)))))
+              ;; Only the FIFO head can bypass accumulation.
+              (if (herdrel-transport--direct-frame-p transport next)
+                  (herdrel-transport--dispatch
+                   transport (herdrel-transport-decode-u32-le next 0)
+                   (aref next 4) (substring next herdrel-frame-header-size))
+                (herdrel-transport--rx-push transport next)
+                (herdrel-transport--drain transport))))
         (setf (herdrel-transport-in-filter transport) nil)))))
 
 ;;; Lifecycle: start & disconnect

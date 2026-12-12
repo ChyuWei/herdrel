@@ -198,6 +198,7 @@ When nil, leaves `ghostel-enable-osc52' untouched."
 
 (defmacro herdrel-vt--cancel-timer (var)
   "Cancel timer stored in variable VAR and set VAR to nil."
+  (declare (debug (symbolp)))
   `(when ,var
      (cancel-timer ,var)
      (setq ,var nil)))

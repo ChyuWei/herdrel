@@ -500,8 +500,9 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
    ((<= max-width 1) "…")
    (t (concat (truncate-string-to-width str (1- max-width)) "…"))))
 
-(defun herdrel-agents--format-row (rec status helpers now by-priority folded forced width
-                                       &optional show-addr)
+(cl-defun herdrel-agents--format-row (rec status helpers
+                                          &key now by-priority folded forced
+                                          width show-addr)
   "Render a single top-level row for REC with STATUS and HELPERS.
 NOW is current float time; BY-PRIORITY selects priority vs workspace mode;
 FOLDED and FORCED control the helper fold badge; WIDTH is target line width.
@@ -797,8 +798,10 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                                       choice)
                                     (not forced))))
                   (insert (herdrel-agents--format-row
-                           rec eff-st kids now by-priority folded forced width
-                           herdrel-agents--show-all)
+                           rec eff-st kids
+                           :now now :by-priority by-priority
+                           :folded folded :forced forced
+                           :width width :show-addr herdrel-agents--show-all)
                           "\n")
                   (unless folded
                     (dolist (h kids)
