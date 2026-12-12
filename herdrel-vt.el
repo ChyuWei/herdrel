@@ -505,15 +505,23 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
 
 ;;; Ghostel bridged terminal callbacks
 
+(defun herdrel-vt--accepts-args-p (function count)
+  "Return non-nil if FUNCTION is defined and accepts COUNT arguments."
+  ;; An around advice can expose a wider signature than the wrapped function.
+  (and (fboundp function)
+       (pcase-let ((`(,minimum . ,maximum) (func-arity function)))
+         (and (<= minimum count)
+              (or (eq maximum 'many)
+                  (and (integerp maximum) (<= count maximum)))))))
+
 (defun herdrel-vt-ensure-ghostel ()
   "Check the Ghostel bridge before creating or attaching a Core terminal."
   ;; MELPA uses date-based versions even for builds with the positional API.
   (unless (and (fboundp 'ghostel-end-terminal)
                (fboundp 'ghostel-ensure-module)
-               (fboundp 'ghostel-make-terminal)
-               (equal (func-arity #'ghostel-make-terminal) '(1 . many))
-               (fboundp 'ghostel-set-size)
-               (equal (func-arity #'ghostel-set-size) '(1 . 1)))
+               ;; One target and four keyword/value pairs, then one size cons.
+               (herdrel-vt--accepts-args-p #'ghostel-make-terminal 9)
+               (herdrel-vt--accepts-args-p #'ghostel-set-size 1))
     (user-error "Herdrel requires Ghostel 0.65.0+ with the keyword bridge.  Upgrade Ghostel and restart Emacs"))
   (ghostel-ensure-module))
 

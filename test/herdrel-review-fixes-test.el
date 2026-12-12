@@ -1428,8 +1428,29 @@
             (should buffer-read-only)))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-ghostel-accept-advised-bridge ()
+  "Allow transparent advice on both Ghostel bridge entry points."
+  (let ((wrapper (lambda (original &rest args) (apply original args)))
+        buf)
+    (unwind-protect
+        (progn
+          (advice-add 'ghostel-make-terminal :around wrapper)
+          (advice-add 'ghostel-set-size :around wrapper)
+          (herdrel-vt-ensure-ghostel)
+          (setq buf (herdrel-vt--make-terminal "*rf-advised*" 13 144))
+          (with-current-buffer buf
+            (should (equal (ghostel-terminal-size) '(144 . 13)))
+            (herdrel-vt--apply-local-size 30 120)
+            (should (equal (ghostel-terminal-size) '(120 . 30)))))
+      (advice-remove 'ghostel-make-terminal wrapper)
+      (advice-remove 'ghostel-set-size wrapper)
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (ert-deftest herdrel-ghostel-reject-positional-api-before-core ()
   "Reject an old bridge before Core opens a channel or starts a process."
+  (cl-letf (((symbol-function 'ghostel-make-terminal)
+             (lambda (_target &optional _rows _cols))))
+    (should-error (herdrel-vt-ensure-ghostel) :type 'user-error))
   (cl-letf (((symbol-function 'ghostel-set-size) (lambda (_rows _cols)))
             ((symbol-function 'herdrel-ensure-connected)
              (lambda () (ert-fail "Unexpected connection")))
