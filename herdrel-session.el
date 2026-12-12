@@ -845,7 +845,13 @@ process retention, and DISPLAY-ACTION placement.  Returns (ADDRESS . BUF)."
            (addr (or (and (stringp (plist-get res :address)) (plist-get res :address))
                      (error "Herdrel: terminal.run returned no address: %S" res))))
       (when (and (stringp group) (not (string-empty-p (string-trim group))))
-        (ignore-errors (herdrel-terminal-set-group addr group)))
+        (condition-case err
+            (herdrel-terminal-set-group addr group)
+          (error
+           (display-warning
+            'herdrel
+            (format "Created terminal %s, but could not confirm group %S: %s"
+                    addr group (error-message-string err))))))
       (let ((buf (herdrel-open-terminal addr :display-action display-action)))
         (when (and (stringp task) (not (string-empty-p task)))
           (herdrel-send-text addr task))

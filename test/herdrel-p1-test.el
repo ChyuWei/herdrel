@@ -74,9 +74,30 @@
             (should-not (plist-get args :on))
             (should-not (file-remote-p (plist-get args :cwd)))))))))
 
+(ert-deftest herdrel-create-terminal-group-warning ()
+  "Report a failed group write and still open the new terminal."
+  (let ((herdrel--conn nil) warning)
+    (cl-letf (((symbol-function 'herdrel-vt-ensure-ghostel) #'ignore)
+              ((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel-vt-window-grid-size) #'ignore)
+              ((symbol-function 'herdrel-vt-collect-facts) #'ignore)
+              ((symbol-function 'herdrel-rpc-request)
+               (lambda (&rest _) '(:address "box/t9")))
+              ((symbol-function 'herdrel-terminal-set-group)
+               (lambda (&rest _) (error "Document write failed")))
+              ((symbol-function 'display-warning)
+               (lambda (source text &rest _) (setq warning (cons source text))))
+              ((symbol-function 'herdrel-open-terminal)
+               (lambda (&rest _) (current-buffer))))
+      (should (equal (herdrel-create-terminal :group "backend")
+                     (cons "box/t9" (current-buffer))))
+      (should (eq (car warning) 'herdrel))
+      (should (string-match-p "box/t9.*backend.*Document write failed" (cdr warning))))))
+
 (ert-deftest herdrel-duplicate-context ()
   "Copy launch context from a row or VT without replaying the command."
   (let ((herdrel--state (herdrel-state-create))
+        (herdrel--doc nil)
         (herdrel-run-inherit-machine nil)
         (prompts nil))
     (dolist (rec '((:address "box/t2" :cwd "/start" :foreground (:cwd "/app")
@@ -105,6 +126,20 @@
           (setq-local herdrel-vt--address address)
           (should-error (herdrel-duplicate) :type 'user-error)))
       (should (length= prompts 2)))))
+
+(ert-deftest herdrel-overview-stable-priority ()
+  "Prefer urgency, then recent changes, then the original Core order."
+  (let ((herdrel-agents--changed (make-hash-table :test 'equal))
+        (items (list '((:address "z") . "idle")
+                     '((:address "a") . "idle")
+                     '((:address "b") . "idle")
+                     '((:address "c") . "blocked"))))
+    (puthash "z" '("idle" . 2.0) herdrel-agents--changed)
+    (puthash "a" '("idle" . 2.0) herdrel-agents--changed)
+    (puthash "b" '("idle" . 3.0) herdrel-agents--changed)
+    (should (equal (mapcar (lambda (item) (plist-get (car item) :address))
+                           (herdrel-agents--sort-by-priority items))
+                   '("c" "b" "z" "a")))))
 
 (ert-deftest herdrel-overview-run-at-point ()
   "Select a single launch default from a heading or terminal in each view."

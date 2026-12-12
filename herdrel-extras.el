@@ -537,7 +537,7 @@ Returns `bell', a readable audio file path, or nil."
       ('bell (ding t))
       ((and (pred stringp) target) (herdrel--play-sound-file target)))))
 
-(defun herdrel--notify-event (address kind title body urgency)
+(cl-defun herdrel--notify-event (address kind &key title body urgency)
   "Send desktop notification and optional KIND sound for ADDRESS.
 TITLE, BODY, and URGENCY are forwarded to `notifications-notify'."
   (let* ((buf (gethash address herdrel--buffers))
@@ -554,9 +554,9 @@ RECORD provides display metadata for the notification title."
   (when (member new '("blocked" "error"))
     (herdrel--notify-event
      address 'blocked
-     (format "Herdr: %s (%s)" (or (plist-get record :name) address) new)
-     (format "Terminal %s needs attention (%s)" address new)
-     'critical)))
+     :title (format "Herdr: %s (%s)" (or (plist-get record :name) address) new)
+     :body (format "Terminal %s needs attention (%s)" address new)
+     :urgency 'critical)))
 
 (defun herdrel--notify-on-turn (address turn record)
   "Notify user when background terminal ADDRESS completes TURN.
@@ -564,9 +564,9 @@ RECORD provides display metadata for the notification title."
   (when (and (integerp turn) (> turn 0))
     (herdrel--notify-event
      address 'done
-     (format "Herdr: %s done" (or (plist-get record :name) address))
-     (format "Terminal %s completed turn %d" address turn)
-     'normal)))
+     :title (format "Herdr: %s done" (or (plist-get record :name) address))
+     :body (format "Terminal %s completed turn %d" address turn)
+     :urgency 'normal)))
 
 ;;;###autoload
 (define-minor-mode herdrel-notify-mode

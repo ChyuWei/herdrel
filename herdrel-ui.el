@@ -576,8 +576,54 @@ BY-PRIORITY controls compact status mark formatting."
                 'herdrel-address addr
                 'help-echo (format "Sub-agent %s (%s)" label addr))))
 
-(defun herdrel-agents--build-groups (all-records include-all grouping now
-                                                 &optional include-finished group-filter)
+(defun herdrel-agents--sort-by-priority (items)
+  "Sort ITEMS in place by urgency, then by most recent status change.
+Stable sorting keeps Core order when both keys match."
+  (sort items
+        (lambda (x y)
+          (let ((ux (herdrel-agents--urgency (cdr x)))
+                (uy (herdrel-agents--urgency (cdr y))))
+            (if (/= ux uy)
+                (> ux uy)
+              (let ((ax (plist-get (car x) :address))
+                    (ay (plist-get (car y) :address)))
+                (> (or (cdr (gethash ax herdrel-agents--changed)) 0.0)
+                   (or (cdr (gethash ay herdrel-agents--changed)) 0.0))))))))
+
+(defun herdrel-agents--priority-sections (items)
+  "Group priority-sorted ITEMS into consecutive status sections."
+  (let (sections)
+    (dolist (item items)
+      (let ((status (or (cdr item) "idle")))
+        (unless (equal status (plist-get (car sections) :state))
+          (push (list :id (concat "status-" status)
+                      :label (herdrel-agents--section-label status)
+                      :state status :members nil)
+                sections))
+        (push item (plist-get (car sections) :members))))
+    (dolist (section sections)
+      (plist-put section :members (nreverse (plist-get section :members))))
+    (nreverse sections)))
+
+(defun herdrel-agents--field-sections (items field)
+  "Group ITEMS by FIELD (group or machine) in first-seen order."
+  (let ((by-machine (eq field 'machine))
+        (buckets (make-hash-table :test 'equal))
+        order)
+    (dolist (item items)
+      (let ((name (herdrel-terminal-field (car item) field)))
+        (unless (gethash name buckets) (push name order))
+        (push item (gethash name buckets))))
+    (mapcar (lambda (name)
+              (list :id (if name (format "%s-%s" field name)
+                          (if by-machine "local" "ungrouped"))
+                    :label (or name (if by-machine "Local" "Ungrouped"))
+                    :target (or name (and by-machine 'local))
+                    :members (nreverse (gethash name buckets))))
+            (nreverse order))))
+
+(cl-defun herdrel-agents--build-groups
+    (all-records now &key (grouping 'priority) include-all include-finished group-filter)
   "Compute ordered sections for `*herdrel-agents*' from ALL-RECORDS.
 INCLUDE-ALL keeps non-agent terminals.  GROUPING selects priority, group
 or machine.  NOW is current float time for duration tracking.  Optional
@@ -599,15 +645,10 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
          (listed (make-hash-table :test 'equal))
          (families (make-hash-table :test 'equal))
          (helpers-ht (make-hash-table :test 'equal))
-         (nested (make-hash-table :test 'equal))
-         (order-pos (make-hash-table :test 'equal))
-         (idx 0))
+         (nested (make-hash-table :test 'equal)))
     (herdrel-agents--track-changes agents now)
     (dolist (a agents)
-      (let ((addr (plist-get a :address)))
-        (puthash addr (herdrel-agents--canonical-status a) listed)
-        (puthash addr idx order-pos)
-        (setq idx (1+ idx))))
+      (puthash (plist-get a :address) (herdrel-agents--canonical-status a) listed))
     (dolist (k scoped)
       (when-let* ((p (herdrel-normalize-parent (plist-get k :parent))))
         ;; Keep remote children on their own machine in this view.
@@ -633,58 +674,23 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                            (or (herdrel-terminal-pinned-p a)
                                (not (gethash (plist-get a :address) nested))))
                          agents)))
-           (top (if by-priority
-                    (sort (copy-sequence top)
-                          (lambda (x y)
-                            (let ((ux (herdrel-agents--urgency (cdr x)))
-                                  (uy (herdrel-agents--urgency (cdr y)))
-                                  (ax (plist-get (car x) :address))
-                                  (ay (plist-get (car y) :address)))
-                              (cond
-                               ((/= ux uy) (> ux uy))
-                               ((/= (or (cdr (gethash ax herdrel-agents--changed)) 0.0)
-                                    (or (cdr (gethash ay herdrel-agents--changed)) 0.0))
-                                (> (or (cdr (gethash ax herdrel-agents--changed)) 0.0)
-                                   (or (cdr (gethash ay herdrel-agents--changed)) 0.0)))
-                               (t (< (or (gethash ax order-pos) 0)
-                                     (or (gethash ay order-pos) 0)))))))
-                  top))
-           (pinned (seq-filter (lambda (x) (herdrel-terminal-pinned-p (car x))) top))
-           (rest (seq-filter (lambda (x) (not (herdrel-terminal-pinned-p (car x)))) top))
-           (groups (when pinned
-                     (list (list :id "pinned" :label "Pinned" :state nil :members pinned))))
+           (ordered (if by-priority (herdrel-agents--sort-by-priority top) top))
            (needs (seq-count (lambda (a)
                                (equal (gethash (plist-get a :address) listed) "blocked"))
-                             agents)))
-      (if by-priority
-          (let (buckets)
-            (dolist (item rest)
-              (let* ((sec (or (cdr item) "idle"))
-                     (id (concat "status-" sec))
-                     (cur (car buckets)))
-                (if (and cur (equal (plist-get cur :id) id))
-                    (plist-put cur :members (cons item (plist-get cur :members)))
-                  (push (list :id id :label (herdrel-agents--section-label sec)
-                              :state sec :members (list item))
-                        buckets))))
-            (dolist (b buckets)
-              (plist-put b :members (nreverse (plist-get b :members))))
-            (setq groups (append groups (nreverse buckets))))
-        (let ((buckets (make-hash-table :test 'equal)) order)
-          (dolist (item rest)
-            (let ((name (herdrel-terminal-field (car item) grouping)))
-              (unless (gethash name buckets) (push name order))
-              (push item (gethash name buckets))))
-          (setq groups
-                (append groups
-                        (mapcar (lambda (name)
-                                  (list :id (if name (format "%s-%s" grouping name)
-                                              (if by-machine "local" "ungrouped"))
-                                        :label (or name (if by-machine "Local" "Ungrouped"))
-                                        :target (or name (and by-machine 'local))
-                                        :members (nreverse (gethash name buckets))))
-                                (nreverse order))))))
-      (list :total (length agents) :needs needs :groups groups :helpers helpers-ht))))
+                             agents))
+           pinned rest)
+      (dolist (item ordered)
+        (if (herdrel-terminal-pinned-p (car item))
+            (push item pinned)
+          (push item rest)))
+      (setq rest (nreverse rest))
+      (let ((groups (if by-priority
+                        (herdrel-agents--priority-sections rest)
+                      (herdrel-agents--field-sections rest grouping))))
+        (when pinned
+          (push (list :id "pinned" :label "Pinned" :state nil :members (nreverse pinned))
+                groups))
+        (list :total (length agents) :needs needs :groups groups :helpers helpers-ht)))))
 
 (defun herdrel-agents--find-prop (prop val)
   "Return first buffer position where text property PROP equals VAL, or nil."
@@ -710,8 +716,10 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
          (all (when herdrel--state
                 (herdrel-state-terminals-list herdrel--state (not herdrel-agents--show-finished))))
          (model (herdrel-agents--build-groups
-                 all herdrel-agents--show-all herdrel-agents--sort now
-                 herdrel-agents--show-finished herdrel-agents--group-filter))
+                 all now :grouping herdrel-agents--sort
+                 :include-all herdrel-agents--show-all
+                 :include-finished herdrel-agents--show-finished
+                 :group-filter herdrel-agents--group-filter))
          (total (plist-get model :total))
          (needs (plist-get model :needs))
          (groups (plist-get model :groups))

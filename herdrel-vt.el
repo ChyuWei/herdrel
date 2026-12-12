@@ -295,7 +295,7 @@ Unless ALLOW-OBSERVE is non-nil, returns nil in read-only observe mode."
         (push (cons new-a new-b) merged))
       (nreverse merged))))
 
-(defun herdrel-vt--apply-contrast (buffer &optional start end incremental window)
+(cl-defun herdrel-vt--apply-contrast (buffer &key start end incremental window)
   "Enforce `herdrel-vt-minimum-contrast' on text in BUFFER.
 Optional START and END restrict the region; when omitted, targets the trailing
 viewport span up to `point-max'.  When INCREMENTAL is non-nil (from
@@ -361,7 +361,7 @@ provided earlier redraws were not missed.  Optional WINDOW supplies the frame."
 Adjusts low-contrast foregrounds in WINDOW's buffer inside `ghostel''s
 `inhibit-redisplay' pass and returns nil so anchoring proceeds normally."
   (when (window-live-p window)
-    (herdrel-vt--apply-contrast (window-buffer window) nil nil t window))
+    (herdrel-vt--apply-contrast (window-buffer window) :incremental t :window window))
   nil)
 
 (defun herdrel-vt--pre-redisplay-contrast (window)
@@ -380,7 +380,7 @@ or theme changes, without calling `(window-end WINDOW t)'."
                  (lim (min (point-max)
                            (max (if (integerp we) we ws)
                                 (+ ws herdrel-vt--contrast-tail-chars)))))
-            (herdrel-vt--apply-contrast buf ws lim nil window)))))))
+            (herdrel-vt--apply-contrast buf :start ws :end lim :window window)))))))
 
 (defun herdrel-vt-collect-facts (&optional frame cols rows)
   "Collect Core `Display' FACTS plist from FRAME (defaults to selected frame).
