@@ -34,9 +34,9 @@ jobs:
           fetch_source compat emacs-compat/compat 90880f81419577e1d3f68424d2a3adf31e6d663e
           fetch_source evil emacs-evil/evil 008a6cdb12f15e748979a7d1c2f26c34c84dedbf
           fetch_source ghostel dakra/ghostel c6f24788b5e114ad6569b3943702bd1609617a5e
-          curl -fsSL --retry 3 -o ghostel/lisp/ghostel-module.so \
+          curl -fsSL --retry 3 -o ghostel/ghostel-module.so \
             https://github.com/dakra/ghostel/releases/download/v0.63.0/ghostel-module-x86_64-linux.so
-          echo '5358338014ec6d949f33dacee6ecf7392a06ff02634f7f8aaa3060da58c5c3de  ghostel/lisp/ghostel-module.so' | sha256sum -c -
+          echo '5358338014ec6d949f33dacee6ecf7392a06ff02634f7f8aaa3060da58c5c3de  ghostel/ghostel-module.so' | sha256sum -c -
           curl -fsSL --retry 3 -o hc.tar.gz \
             https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz
           echo 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  hc.tar.gz' | sha256sum -c -
