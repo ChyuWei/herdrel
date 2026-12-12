@@ -110,8 +110,8 @@ C-c h a   -> herdrel-next-attention  Jump to next blocked/error or unread-done a
 ```
 
 Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
-- **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → collapsed `Idle`, plus `Finished` when shown) and **By Workspace** (read-only `where` space label / CWD basename).
-- **`TAB`** folds/unfolds sections or sub-agent helper trees (blocked helpers bubble urgency to their parent and force-expand).
+- **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → `Idle`, plus `Finished` when shown) and **By Workspace** (read-only `where` space label / CWD basename).
+- Sections and sub-agent trees start expanded. **`TAB`** toggles the section or tree at point. Blocked helpers raise their parent’s priority and force the tree open.
 - **`a`** toggles between agents-only and all terminals (including terminal addresses); **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
 - **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
 - **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
@@ -197,7 +197,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority` or `'space` (Workspace) |
-| `herdrel-agents-fold-helpers` | `t` | Fold sub-agent helpers under their parent by default (`blocked` helpers force-expand) |
+| `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in both Priority and Workspace views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
 | `herdrel-ui-popup-child-frame` | `nil` | Display `herdrel-agents` and `herdrel-list` in a centered built-in `child-frame` on GUI frames |
 | `herdrel-ui-child-frame-parameters` | `((width . 0.72) (height . 0.60) ...)` | Frame parameters for `herdrel-ui-popup-child-frame` |

@@ -769,6 +769,7 @@
          (herdrel--doc nil)
          (herdrel--conn nil)
          (herdrel-agents-default-sort 'priority)
+         (herdrel-agents-fold nil)
          (herdrel-agents-include-non-agents nil)
          (herdrel-agents--changed (make-hash-table :test 'equal)))
     (unwind-protect
@@ -800,9 +801,6 @@
           (with-current-buffer "*herdrel-agents*"
             (should herdrel-agents--show-all)
             (should-not herdrel-agents--show-finished)
-            ;; Expand Idle section so plain shell t2 is visible in Priority view.
-            (goto-char (herdrel-agents--find-prop 'herdrel-agents-section "status-idle"))
-            (herdrel-agents-toggle-fold)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "agy" txt))
               (should (string-match-p "MySpace" txt))
@@ -839,14 +837,54 @@
               (should-not (string-match-p "\\bt1\\b" txt)))))
       (when (get-buffer "*herdrel-agents*") (kill-buffer "*herdrel-agents*")))))
 
+(ert-deftest herdrel-agents-expanded-trees-and-section-defaults ()
+  "Keep manual folds across refreshes and apply defaults to new overviews."
+  (let* ((herdrel--state (herdrel-state-create))
+         (herdrel--doc nil)
+         (herdrel-agents--changed (make-hash-table :test 'equal))
+         (herdrel-agents-default-sort 'priority)
+         (herdrel-agents-fold nil))
+    (dolist (rec '((:address "a" :state "live" :status (:state "idle" :app "claude"))
+                   (:address "b" :state "live" :parent "a" :status (:state "idle" :app "codex"))
+                   (:address "c" :state "live" :turn 1 :labels (:herdr.seen "0")
+                    :status (:state "done" :app "codex"))))
+      (puthash (plist-get rec :address) rec (herdrel-state-terminals herdrel--state)))
+    (setf (herdrel-state-order herdrel--state) '("a" "b" "c"))
+    (with-temp-buffer
+      (herdrel-agents-mode)
+      (herdrel-agents--render)
+      (should (herdrel-agents--find-prop 'herdrel-agents-section "status-done"))
+      (should (herdrel-agents--find-prop 'herdrel-address "b"))
+      (goto-char (herdrel-agents--find-prop 'herdrel-address "a"))
+      (herdrel-agents-toggle-fold)
+      (herdrel-agents--render)
+      (should-not (herdrel-agents--find-prop 'herdrel-address "b")))
+    (let ((herdrel-agents-fold t))
+      (with-temp-buffer
+        (herdrel-agents-mode)
+        (herdrel-agents--render)
+        (should-not (herdrel-agents--find-prop 'herdrel-address "a"))
+        (should-not (herdrel-agents--find-prop 'herdrel-address "c"))
+        (goto-char (herdrel-agents--find-prop 'herdrel-agents-section "status-idle"))
+        (herdrel-agents-toggle-fold)
+        (herdrel-agents--render)
+        (should-not (herdrel-agents--find-prop 'herdrel-address "b"))
+        (goto-char (herdrel-agents--find-prop 'herdrel-address "a"))
+        (herdrel-agents-toggle-fold)
+        (should (herdrel-agents--find-prop 'herdrel-address "b"))
+        (should-not (herdrel-agents--find-prop 'herdrel-address "c"))
+        (herdrel-agents-toggle-sort)
+        (should (herdrel-agents--find-prop 'herdrel-agents-section "space-Other"))
+        (should-not (herdrel-agents--find-prop 'herdrel-address "a"))))))
+
 (ert-deftest herdrel-fix-17-agents-view-priority-space-folding-and-bubbling ()
-  "`herdrel-agents' mirrors Herdr App: Priority vs Workspace grouping, folded Idle, helper bubbling."
+  "`herdrel-agents' mirrors Herdr App: Priority vs Workspace grouping and helper bubbling."
   (let* ((st (herdrel-state-create))
          (herdrel--state st)
          (herdrel--doc nil)
          (herdrel--conn nil)
          (herdrel-agents-default-sort 'priority)
-         (herdrel-agents-fold-helpers t)
+         (herdrel-agents-fold nil)
          (herdrel-agents-include-non-agents nil)
          (herdrel-agents--changed (make-hash-table :test 'equal))
          (buf (get-buffer-create "*herdrel-agents*")))
@@ -871,7 +909,7 @@
                          :status (list :state "blocked" :app "codex")
                          :labels (list :where "SpaceB / Refactor"))
                    (herdrel-state-terminals st))
-          ;; t3: idle agent in SpaceA (collapsed under Idle by default)
+          ;; t3: idle agent in SpaceA
           (puthash "t3"
                    (list :address "t3" :state "live" :turn 1
                          :status (list :state "idle" :app "gemini")
@@ -887,23 +925,24 @@
 
           (with-current-buffer buf
             (herdrel-agents-mode)
+            ;; A blocked helper must override a previous manual fold.
+            (puthash "t2" t herdrel-agents--helper-folds)
             (herdrel-agents--render)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               ;; Pinned section on top; t2 bubbled up to "Needs you" because helper t2b is blocked;
-              ;; blocked helper t2b is forced expanded; Idle is collapsed by default; plain shell hidden.
+              ;; blocked helper t2b is forced expanded; Idle starts open; plain shell hidden.
               (should (string-match-p "Pinned" txt))
               (should (string-match-p "Needs you" txt))
               (should (string-match-p "SpaceB · Refactor" txt))
               (should (string-match-p "helper-blocked" txt))
-              (should (string-match-p "▸ Idle (1)" txt))
-              (should-not (string-match-p "gemini" txt))
+              (should (string-match-p "▾ Idle (1)" txt))
+              (should (string-match-p "gemini" txt))
               (should-not (string-match-p "plain-shell" txt)))
 
-            ;; Toggle Idle section open -> gemini appears.
+            ;; Fold Idle to hide gemini.
             (goto-char (herdrel-agents--find-prop 'herdrel-agents-section "status-idle"))
             (herdrel-agents-toggle-fold)
-            (should (string-match-p "gemini"
-                                    (buffer-substring-no-properties (point-min) (point-max))))
+            (should-not (string-match-p "gemini" (buffer-string)))
 
             ;; Toggle to Workspace (Space) grouping -> sections named SpaceA and SpaceB.
             (herdrel-agents-toggle-sort)

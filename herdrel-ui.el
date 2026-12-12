@@ -287,15 +287,16 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
 
 (defcustom herdrel-agents-default-sort 'priority
   "Default grouping/sorting mode for `herdrel-agents' / `herdrel-list'.
-- `priority': Pinned, Needs you, Done, Working, Idle (Idle collapsed).
+- `priority': Pinned, Needs you, Done, Working, Idle, and optionally Finished.
 - `space': Pinned, then grouped by read-only Workspace (`where' label or CWD)."
   :type '(choice (const :tag "Priority (Needs you / Done / Working / Idle)" priority)
                  (const :tag "Grouped by Workspace (Space)" space))
   :group 'herdrel)
 
-(defcustom herdrel-agents-fold-helpers t
-  "When non-nil, fold sub-agent helpers under their parent by default.
-Helpers with `blocked' status always force their parent's helpers open."
+(defcustom herdrel-agents-fold nil
+  "When non-nil, initially fold all sections and sub-agent trees.
+Manual folds take precedence.  Blocked helpers remain visible under
+their parent when the section is open."
   :type 'boolean
   :group 'herdrel)
 
@@ -315,10 +316,8 @@ Helpers with `blocked' status always force their parent's helpers open."
   "When non-nil, include finished terminals in `*herdrel-agents*'.")
 (defvar-local herdrel-agents--group-filter nil
   "Active logical group filter in `*herdrel-agents*', or nil.")
-(defvar-local herdrel-agents--idle-open nil
-  "Non-nil when the `Idle' section is expanded in `*herdrel-agents*'.")
 (defvar-local herdrel-agents--folded-sections nil
-  "Hash table of collapsed section IDs in `*herdrel-agents*'.")
+  "Hash table of explicit section fold choices in `*herdrel-agents*'.")
 (defvar-local herdrel-agents--helper-folds nil
   "Hash table mapping parent address to explicit helper fold boolean.")
 (defvar-local herdrel-agents--age-timer nil
@@ -766,10 +765,8 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                  (label (plist-get grp :label))
                  (state (plist-get grp :state))
                  (members (plist-get grp :members))
-                 (idle-p (equal state "idle"))
-                 (open (if idle-p
-                           herdrel-agents--idle-open
-                         (not (gethash id herdrel-agents--folded-sections))))
+                 (open (not (gethash id herdrel-agents--folded-sections
+                                     herdrel-agents-fold)))
                  (top-st (herdrel-agents--max-urgency members #'cdr))
                  (chev (if open "▾" "▸"))
                  (hdr-left
@@ -794,11 +791,9 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                        (addr (plist-get rec :address))
                        (kids (gethash addr helpers-ht))
                        (forced (seq-some (lambda (h) (equal (nth 1 h) "blocked")) kids))
-                       (choice (gethash addr herdrel-agents--helper-folds 'unset))
-                       (folded (and (if (eq choice 'unset)
-                                        herdrel-agents-fold-helpers
-                                      choice)
-                                    (not forced))))
+                       (folded (and (not forced)
+                                    (gethash addr herdrel-agents--helper-folds
+                                             herdrel-agents-fold))))
                   (insert (herdrel-agents--format-row
                            rec eff-st kids
                            :now now :by-priority by-priority
@@ -847,21 +842,13 @@ visible window, marks it dirty and defers rendering until next display."
 (defun herdrel-agents-toggle-fold ()
   "Toggle collapse state of the section or parent agent's helpers at point."
   (interactive)
-  (let ((sec (get-text-property (line-beginning-position) 'herdrel-agents-section))
-        (parent (get-text-property (line-beginning-position) 'herdrel-agents-parent)))
-    (cond
-     (sec
-      (if (equal sec "status-idle")
-          (setq herdrel-agents--idle-open (not herdrel-agents--idle-open))
-        (if (gethash sec herdrel-agents--folded-sections)
-            (remhash sec herdrel-agents--folded-sections)
-          (puthash sec t herdrel-agents--folded-sections)))
-      (herdrel-agents--render))
-     (parent
-      (let* ((cur (gethash parent herdrel-agents--helper-folds 'unset))
-             (folded (if (eq cur 'unset) herdrel-agents-fold-helpers cur)))
-        (puthash parent (not folded) herdrel-agents--helper-folds))
-      (herdrel-agents--render)))))
+  (let* ((pos (line-beginning-position))
+         (sec (get-text-property pos 'herdrel-agents-section))
+         (key (or sec (get-text-property pos 'herdrel-agents-parent)))
+         (folds (if sec herdrel-agents--folded-sections herdrel-agents--helper-folds)))
+    (when key
+      (puthash key (not (gethash key folds herdrel-agents-fold)) folds)
+      (herdrel-agents--render))))
 
 (defun herdrel-agents-open ()
   "Open/attach the terminal at point, or toggle fold when on a section header."
@@ -946,7 +933,6 @@ Press `?' for a menu.
               herdrel-agents--show-all herdrel-agents-include-non-agents
               herdrel-agents--show-finished nil
               herdrel-agents--group-filter nil
-              herdrel-agents--idle-open nil
               herdrel-agents--folded-sections (make-hash-table :test 'equal)
               herdrel-agents--helper-folds (make-hash-table :test 'equal))
   (hl-line-mode 1)
