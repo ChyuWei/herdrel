@@ -293,6 +293,21 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
                  (const :tag "By Herdrel group" group))
   :group 'herdrel)
 
+(defcustom herdrel-agents-columns
+  '(pin program group name cwd-name address status-duration status)
+  "Ordered fields for top-level rows in `herdrel-agents' and `herdrel-list'.
+List fields from left to right.  Missing values are skipped.
+Sub-agent trees stay compact.
+Use `cwd' for the full working directory or `cwd-name' for its last
+component.  The `status-duration' field measures time in the terminal's
+current status, using Core timestamps when available."
+  :type `(repeat :tag "Ordered fields"
+                 (choice ,@herdrel-terminal-field-choices
+                         (const :tag "Pinned star" pin)
+                         (const :tag "Time in current status" status-duration)
+                         (const :tag "Status indicator" status)))
+  :group 'herdrel)
+
 (defcustom herdrel-agents-fold nil
   "When non-nil, initially fold all sections and sub-agent trees.
 Manual folds take precedence.  Blocked helpers remain visible under
@@ -375,48 +390,20 @@ INCLUDE-ALL keeps non-agent terminals; INCLUDE-FINISHED keeps finished ones."
                herdrel-agents--changed)
       (dolist (a stale) (remhash a herdrel-agents--changed)))))
 
-(defun herdrel-agents--format-age (seconds)
-  "Format elapsed SECONDS compactly as `<1m', `5m', `2h', or `3d'."
-  (let ((mins (floor (max 0 seconds) 60)))
+(defun herdrel-agents--status-duration (rec now)
+  "Format time in REC's own status at NOW, in seconds since the epoch.
+Fall back to the locally observed transition for older Core versions."
+  (let* ((stamp (plist-get rec (if (equal (plist-get rec :state) "finished")
+                                 :finished_ms :status_ms)))
+         (since (if (and (numberp stamp) (> stamp 0))
+                    (/ stamp 1000.0)
+                  (cdr (gethash (plist-get rec :address) herdrel-agents--changed))))
+         (mins (floor (max 0 (- now (or since now))) 60)))
     (cond
      ((< mins 1) "<1m")
      ((< mins 60) (format "%dm" mins))
      ((< mins (* 24 60)) (format "%dh" (/ mins 60)))
      (t (format "%dd" (/ mins (* 24 60)))))))
-
-(defun herdrel-agents--clean-title (str)
-  "Strip leading status glyphs and whitespace from terminal title STR."
-  (if (stringp str)
-      (string-trim
-       (replace-regexp-in-string
-        "\\`\\(?:\\[ [!.] \\]\\|[✋⏳●○◐◆✓★•·─│├└]+\\|[[:space:]]+\\)+"
-        ""
-        str))
-    ""))
-
-(defun herdrel-agents--agent-name (record &optional allow-nil)
-  "Return short agent or program identifier for RECORD.
-When ALLOW-NIL is non-nil, returns nil instead of \"term\" if unknown."
-  (let ((st (plist-get record :status)))
-    (or (herdrel--nonempty (and (listp st) (plist-get st :app)))
-        (herdrel--nonempty (plist-get record :template))
-        (herdrel--nonempty (plist-get (plist-get record :foreground) :name))
-        (unless allow-nil "term"))))
-
-(defun herdrel-agents--detail-label (record)
-  "Return clean terminal label for RECORD, or nil if redundant/noisy."
-  (let* ((addr (plist-get record :address))
-         (prog (downcase (herdrel-agents--agent-name record)))
-         (name (herdrel--nonempty (plist-get record :name)))
-         (live (herdrel-agents--clean-title (plist-get record :title))))
-    (cond
-     ((herdrel--nonempty (herdrel-state-label record "herdrel.name")))
-     ((and (not (string-empty-p live))
-           (not (equal live addr))
-           (not (equal (downcase live) prog))
-           (not (string-match-p "\\`[~/]\\|\\`[A-Za-z]:\\\\\\|@\\|\\`[0-9]+\\'" live)))
-      live)
-     ((and name (not (equal name addr)) (not (equal (downcase name) prog))) name))))
 
 (defun herdrel-agents--build-helpers (parent families listed &optional lead)
   "Recursively build helper list `(REC STATUS PREFIX)' under PARENT.
@@ -499,77 +486,83 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
    ((<= max-width 1) "…")
    (t (concat (truncate-string-to-width str (1- max-width)) "…"))))
 
+(defun herdrel-agents--fit-fields (fields width)
+  "Join FIELDS within WIDTH, shortening the widest values first."
+  (let ((excess (- (string-width (string-join fields "  ")) width)))
+    (while (and fields (> excess 0))
+      (let* ((longest (seq-reduce (lambda (a b)
+                                    (if (> (string-width b) (string-width a)) b a))
+                                  fields ""))
+             (size (string-width longest))
+             (cut (min excess (max 1 (/ size 2)))))
+        (if (<= size 1)
+            (setq excess 0)
+          (setcar (memq longest fields) (herdrel-agents--truncate longest (- size cut)))
+          (setq excess (- excess cut)))))
+    (herdrel-agents--truncate (string-join fields "  ") width)))
+
 (cl-defun herdrel-agents--format-row (rec status helpers
                                           &key now by-priority folded forced
-                                          width show-addr)
-  "Render a single top-level row for REC with STATUS and HELPERS.
-NOW is current float time; BY-PRIORITY selects priority vs group mode;
-FOLDED and FORCED control the helper fold badge; WIDTH is target line width.
-When SHOW-ADDR is non-nil, include the terminal address in the right metadata."
+                                          width)
+  "Render REC with effective STATUS and HELPERS at NOW within WIDTH.
+BY-PRIORITY selects compact status marks.
+FOLDED and FORCED control the helper fold badge."
   (let* ((addr (plist-get rec :address))
          (pinned (herdrel-terminal-pinned-p rec))
-         (full (or by-priority pinned))
          (dim-p (member status '("idle" "finished")))
-         (agent-name (herdrel-agents--agent-name rec))
-         (group (herdrel-terminal-group rec))
-         (detail (herdrel-agents--detail-label rec))
-         (label (if group
-                    (and full group)
-                  (when-let* ((cwd (herdrel--nonempty (herdrel-terminal-cwd rec))))
-                    (or (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))
-                        cwd))))
-         (title (or label detail agent-name))
-         (subtitle (and label detail (not (equal label detail)) (concat " · " detail)))
-         (machine (herdrel-address-machine addr))
-         (changed (cdr (gethash addr herdrel-agents--changed)))
-         (age-str (herdrel-agents--format-age (if changed (- now changed) 0)))
-         (helper-count (length helpers))
          (helper-top (herdrel-agents--max-urgency helpers #'cadr))
-         (mark (herdrel-agents--status-mark status (and by-priority (not pinned))))
-         (id-tag (cond
-                  (show-addr addr)
-                  (machine machine)))
-         (right-parts
-          (delq nil
-                (list (when id-tag (propertize id-tag 'face 'shadow))
-                      (when (> helper-count 0)
-                        (propertize (if folded (format "▸%d" helper-count) "▾")
-                                    'face (if (and folded
-                                                   helper-top
-                                                   (not (equal helper-top "idle")))
-                                              (herdrel-agents--section-face helper-top)
-                                            'shadow)))
-                      (propertize age-str 'face 'shadow)
-                      mark)))
-         (right (string-join right-parts "  "))
-         (prefix (concat (if pinned (propertize "★ " 'face 'herdrel-pinned) "  ")
-                         (propertize (format "%-8s" (herdrel-agents--truncate agent-name 8))
-                                     'face (if dim-p
-                                               'herdrel-status-idle
-                                             'font-lock-function-name-face))
-                         "  "))
-         (avail (max 10 (- width (string-width prefix) (string-width right) 2)))
-         (left (concat prefix
-                       (herdrel-agents--truncate
-                        (concat (propertize title 'face (if dim-p 'herdrel-status-idle 'default))
-                                (if subtitle (propertize subtitle 'face 'shadow) ""))
-                        avail))))
-    (propertize (herdrel-agents--align-line left right width)
-                'herdrel-address addr
-                'herdrel-agents-parent (when (and (> helper-count 0) (not forced)) addr)
-                'help-echo (string-join (delq nil (list group detail machine addr)) " · "))))
+         (badge (when helpers
+                  (propertize (if folded (format "▸%d" (length helpers)) "▾")
+                              'face (if (and folded helper-top (not (equal helper-top "idle")))
+                                        (herdrel-agents--section-face helper-top)
+                                      'shadow))))
+         (left nil)
+         (right nil))
+    ;; Keep trailing metadata right-aligned without reordering custom fields.
+    (dolist (field (reverse herdrel-agents-columns))
+      (let ((value
+             (pcase field
+               ('pin (if pinned (propertize "★" 'face 'herdrel-pinned) " "))
+               ('status-duration (propertize (herdrel-agents--status-duration rec now)
+                                             'face 'shadow))
+               ('status (herdrel-agents--status-mark status (and by-priority (not pinned))))
+               (_ (when-let* ((text (herdrel-terminal-field rec field)))
+                    (setq text (replace-regexp-in-string "[[:cntrl:]]+" " " text))
+                    (pcase field
+                      ((or 'program 'agent)
+                       (propertize (format "%-8s" text)
+                                   'face (if dim-p 'herdrel-status-idle
+                                           'font-lock-function-name-face)))
+                      ((or 'machine 'address 'title) (propertize text 'face 'shadow))
+                      (_ text)))))))
+        (when value
+          (if (and (null left) (memq field '(machine address status-duration status)))
+              (push value right)
+            (push value left)))))
+    (when badge (push badge right))
+    (unless (or left right)
+      (push addr left))
+    (let* ((tail (string-join right "  "))
+           (line (if (and left right (< (+ (string-width tail) 2) width))
+                     (herdrel-agents--align-line
+                      (herdrel-agents--fit-fields left (- width (string-width tail) 2))
+                      tail width)
+                   (herdrel-agents--fit-fields (append left right) width))))
+      (propertize line
+                  'herdrel-address addr
+                  'herdrel-agents-parent (when (and helpers (not forced)) addr)
+                  'help-echo (string-join
+                              (delq nil (mapcar (lambda (key) (herdrel-terminal-field rec key))
+                                                '(group name cwd address)))
+                              " · ")))))
 
 (defun herdrel-agents--format-helper-row (helper by-priority width)
   "Render a nested HELPER `(REC STATUS PREFIX)' sub-row for WIDTH.
 BY-PRIORITY controls compact status mark formatting."
   (pcase-let* ((`(,rec ,status ,tree) helper)
                (addr (plist-get rec :address))
-               (label (or (seq-find #'herdrel--nonempty
-                                    (list (herdrel-state-label rec "herdrel.name")
-                                          (plist-get rec :name)
-                                          (plist-get rec :template)))
-                          (herdrel-agents--agent-name rec)
-                          addr))
+               (label (or (herdrel-terminal-field rec 'name)
+                          (herdrel-terminal-field rec 'program)))
                (prefix (concat "    " (propertize tree 'face 'shadow)))
                (mark (herdrel-agents--status-mark status by-priority))
                (avail (max 10 (- width (string-width prefix) (string-width mark) 2)))
@@ -802,7 +795,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                            rec eff-st kids
                            :now now :by-priority by-priority
                            :folded folded :forced forced
-                           :width width :show-addr herdrel-agents--show-all)
+                           :width width)
                           "\n")
                   (unless folded
                     (dolist (h kids)

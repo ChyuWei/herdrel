@@ -29,6 +29,7 @@
 (require 'herdrel-color)
 (require 'herdrel-transport)
 (require 'herdrel-rpc)
+(require 'herdrel-state)
 
 (declare-function herdrel-bookmark-make-record "herdrel-extras" ())
 (declare-function herdrel-desktop-save-buffer "herdrel-extras" (desktop-dirname))
@@ -89,9 +90,27 @@ a transient menu, minibuffer, or bottom popup temporarily shrinks height.
   :type 'integer
   :group 'herdrel)
 
+(defcustom herdrel-vt-buffer-name-fields '(name program address)
+  "Ordered fields for the label in `herdrel-vt-buffer-name-format'.
+Missing values are skipped.  The address is used if the label is empty.
+Fields such as `title' and `cwd' can change while a terminal runs.
+Manual buffer renames take precedence."
+  :type `(repeat (choice ,@herdrel-terminal-field-choices))
+  :group 'herdrel)
+
 (defcustom herdrel-vt-buffer-name-format "*herdrel: %s*"
   "Format string for terminal buffer names (`%s' is the terminal label)."
   :type 'string
+  :group 'herdrel)
+
+(defcustom herdrel-vt-buffer-name-function nil
+  "Optional function that returns a complete terminal buffer name.
+Called with ADDRESS and RECORD, the Core terminal plist or nil.
+Use `herdrel-terminal-field' to read the shared display fields.
+Return nil to use `herdrel-vt-buffer-name-fields' and
+`herdrel-vt-buffer-name-format'.  The function may run repeatedly
+as metadata changes.  Manual buffer renames take precedence."
+  :type '(choice (const :tag "Use fields and format" nil) function)
   :group 'herdrel)
 
 (defcustom herdrel-vt-minimum-contrast 4.5
@@ -811,24 +830,41 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
             (concat (substring clean 0 (1- limit)) "…")
           clean)))))
 
-(defun herdrel-vt-format-buffer-name (address &optional record)
-  "Format buffer name for Core terminal ADDRESS using metadata from RECORD.
-Includes custom/Core name and agent (`status.app'/`template'/`foreground.name')."
-  (let* ((status (plist-get record :status))
-         (labels (plist-get record :labels))
-         (fg (plist-get record :foreground))
-         (title (or (herdrel-vt--sanitize-name-part (plist-get labels :herdrel.name))
-                    (herdrel-vt--sanitize-name-part (plist-get record :name))))
-         (agent (or (herdrel-vt--sanitize-name-part (and (listp status) (plist-get status :app)))
-                    (herdrel-vt--sanitize-name-part (plist-get record :template))
-                    (herdrel-vt--sanitize-name-part (plist-get fg :name))))
-         (title (and title (not (equal title address)) title))
-         (agent (and agent (not (equal agent address))
-                     (not (and title (equal (downcase title) (downcase agent))))
-                     agent))
-         (parts (delq nil (list title agent))))
+(defun herdrel-vt--default-buffer-name (address rec)
+  "Format a buffer name for ADDRESS using the configured fields of REC."
+  (let (parts)
+    (when rec
+      (dolist (field herdrel-vt-buffer-name-fields)
+        (when-let* ((raw (herdrel-terminal-field rec field))
+                    (text (if (eq field 'address) address
+                            (herdrel-vt--sanitize-name-part raw))))
+          (unless (and (memq field '(program agent name))
+                       (or (and (equal text address)
+                                (memq 'address herdrel-vt-buffer-name-fields))
+                           (and (memq field '(program agent))
+                                (memq 'name herdrel-vt-buffer-name-fields)
+                                (equal (downcase text)
+                                       (downcase (or (herdrel-terminal-field rec 'name) ""))))))
+            (push text parts)))))
     (format herdrel-vt-buffer-name-format
-            (if parts (format "%s (%s)" (string-join parts " · ") address) address))))
+            (cond
+             ((null parts) address)
+             ((and (cdr parts) (equal (car parts) address))
+              (format "%s (%s)" (string-join (nreverse (cdr parts)) " · ") address))
+             (t (string-join (nreverse parts) " · "))))))
+
+(defun herdrel-vt-format-buffer-name (address &optional record)
+  "Return the custom or default terminal buffer name for ADDRESS and RECORD."
+  (let ((rec (and record (cons :address (cons address record))))
+        (fn herdrel-vt-buffer-name-function))
+    (or (when fn
+          (condition-case err
+              (let ((herdrel-vt-buffer-name-function nil))
+                (herdrel--nonempty (funcall fn address rec)))
+            (error
+             (message "Herdrel buffer name function failed: %s" (error-message-string err))
+             nil)))
+        (herdrel-vt--default-buffer-name address rec))))
 
 (defun herdrel-vt-sync-buffer-name (buffer record)
   "Update BUFFER's name from Core terminal RECORD unless manually renamed."
@@ -837,9 +873,10 @@ Includes custom/Core name and agent (`status.app'/`template'/`foreground.name').
       (when (and herdrel-vt--address
                  (or (null herdrel-vt--managed-buffer-name)
                      (equal (buffer-name buffer) herdrel-vt--managed-buffer-name)))
-        (let ((desired (herdrel-vt-format-buffer-name herdrel-vt--address record)))
+        (let* ((label (herdrel-vt-format-buffer-name herdrel-vt--address record))
+               (desired (generate-new-buffer-name label (buffer-name buffer))))
           (unless (equal (buffer-name buffer) desired)
-            (rename-buffer desired t))
+            (rename-buffer desired))
           (setq herdrel-vt--managed-buffer-name (buffer-name buffer)))))))
 
 (defun herdrel-vt-sync-osc52 (buffer record)
@@ -1051,7 +1088,7 @@ RESUMED joins passively without claiming size ownership."
              (buf-name (herdrel-vt-format-buffer-name address term-rec))
              (buf (progn
                     (when (buffer-live-p buffer) (herdrel-vt-detach buffer))
-                    (herdrel-vt--make-terminal (or buffer buf-name)
+                    (herdrel-vt--make-terminal (or buffer (generate-new-buffer-name buf-name))
                                                (or (plist-get term-rec :rows) init-rows)
                                                (or (plist-get term-rec :cols) init-cols)
                                                observe))))

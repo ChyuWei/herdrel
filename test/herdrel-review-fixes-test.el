@@ -636,14 +636,14 @@
   (should (equal (herdrel-vt-format-buffer-name
                   "t1" '(:address "t1" :status (:state "working" :app "claude")
                                   :foreground (:name "node")))
-                 "*herdrel: claude (t1)*"))
+                 "*herdrel: Claude Code (t1)*"))
   (should (equal (herdrel-vt-format-buffer-name
-                  "t1" '(:address "t1" :template "codex" :labels (:herdrel.name "backend")))
-                 "*herdrel: backend · codex (t1)*"))
+                  "t1" '(:address "t1" :argv ["codex"] :labels (:herdrel.name "backend")))
+                 "*herdrel: backend · Codex (t1)*"))
   (should (equal (herdrel-vt-format-buffer-name
                   "t1" '(:address "t1" :status (:state "idle" :app "claude")
-                                  :labels (:herdrel.name "Claude")))
-                 "*herdrel: Claude (t1)*"))
+                                  :labels (:herdrel.name "Claude Code")))
+                 "*herdrel: Claude Code (t1)*"))
 
   ;; Dynamic rename + manual rename preservation:
   (let ((buf (generate-new-buffer "*herdrel: t9*")))
@@ -653,7 +653,7 @@
           (setq-local herdrel-vt--managed-buffer-name (buffer-name buf))
           (herdrel-vt-sync-buffer-name
            buf '(:address "t9" :status (:state "working" :app "agy")))
-          (should (equal (buffer-name buf) "*herdrel: agy (t9)*"))
+          (should (equal (buffer-name buf) "*herdrel: Antigravity (t9)*"))
           ;; User renames manually -> subsequent Core events must not clobber it.
           (rename-buffer "*my-custom-agent*" t)
           (herdrel-vt-sync-buffer-name
@@ -778,6 +778,7 @@
          (herdrel--doc nil)
          (herdrel--conn nil)
          (herdrel-agents-default-sort 'priority)
+         (herdrel-agents-columns '(agent group name address status))
          (herdrel-agents-fold nil)
          (herdrel-agents-include-non-agents nil)
          (herdrel-agents--changed (make-hash-table :test 'equal)))
@@ -805,14 +806,14 @@
                    (herdrel-state-terminals st))
           (setf (herdrel-state-order st) '("t1" "t2" "t3"))
 
-          ;; 1. `herdrel-list' enables `:all t' (agents + plain CLI + terminal addresses), hides finished.
+          ;; 1. Show addresses in both views.  List includes shells and hides finished rows.
           (herdrel-list)
           (with-current-buffer "*herdrel-agents*"
             (should herdrel-agents--show-all)
             (should-not herdrel-agents--show-finished)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "agy" txt))
-              (should (string-match-p "ops · api" txt))
+              (should (string-match-p "ops +api" txt))
               (should-not (string-match-p "MySpace\\|Tab1" txt))
               (should (string-match-p "plain-cli" txt))
               (should (string-match-p "\\bt1\\b" txt))
@@ -834,7 +835,7 @@
               (should (string-match-p "done-job" txt))
               (should-not (string-match-p "plain-cli" txt))))
 
-          ;; 4. `herdrel-agents' restores agents-only defaults (no plain CLI, no finished, no address tag).
+          ;; 4. Agents restores the filters and keeps the configured address field.
           (herdrel-agents)
           (with-current-buffer "*herdrel-agents*"
             (should-not herdrel-agents--show-all)
@@ -844,7 +845,7 @@
               (should (string-match-p "agy" txt))
               (should-not (string-match-p "plain-cli" txt))
               (should-not (string-match-p "done-job" txt))
-              (should-not (string-match-p "\\bt1\\b" txt)))))
+              (should (string-match-p "\\bt1\\b" txt)))))
       (when (get-buffer "*herdrel-agents*") (kill-buffer "*herdrel-agents*")))))
 
 (ert-deftest herdrel-agents-expanded-trees-and-section-defaults ()
@@ -944,7 +945,7 @@
               ;; blocked helper t2b is forced expanded; Idle starts open; plain shell hidden.
               (should (string-match-p "Pinned" txt))
               (should (string-match-p "Needs you" txt))
-              (should (string-match-p "Beta · Refactor" txt))
+              (should (string-match-p "Beta +Refactor" txt))
               (should (string-match-p "helper-blocked" txt))
               (should (string-match-p "▾ Idle (1)" txt))
               (should (string-match-p "gemini" txt))

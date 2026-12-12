@@ -112,7 +112,7 @@ C-c h a   -> herdrel-next-attention  Jump to next blocked/error or unread-done a
 Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
 - **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → `Idle`, plus `Finished` when shown) and **By Group** (Herdrel groups, with unassigned terminals under `Ungrouped`). Pinned terminals stay at the top in both views.
 - Sections and sub-agent trees start expanded. **`TAB`** toggles the section or tree at point. Blocked helpers raise their parent’s priority and force the tree open.
-- **`a`** toggles between agents-only and all terminals (including terminal addresses); **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
+- **`a`** toggles between agents-only and all terminals; **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
 - **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
 - **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
 
@@ -181,7 +181,9 @@ All optional features are opt-in and built on Emacs's own extension points.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `herdrel-vt-buffer-name-format` | `"*herdrel: %s*"` | Format string for dynamic terminal buffer names (includes agent/custom name and address; preserves manual `rename-buffer`) |
+| `herdrel-vt-buffer-name-fields` | `'(name program address)` | Ordered [terminal fields](#terminal-fields) in the buffer name |
+| `herdrel-vt-buffer-name-function` | `nil` | Optional [custom naming function](#custom-buffer-names) returning the complete buffer name |
+| `herdrel-vt-buffer-name-format` | `"*herdrel: %s*"` | Outer format string. `%s` expands to the label built from the selected fields. |
 | `herdrel-vt-attach-history` | `2000` | Scrollback history lines requested on `terminal.attach` |
 | `herdrel-vt-chunk-budget` | `32768` (32 KiB) | Max bytes fed to VT per event-loop slice before yielding to Emacs |
 | `herdrel-vt-credit-batch` | `32768` (32 KiB) | Consumed bytes threshold for returning batched `CREDIT` frames |
@@ -197,6 +199,8 @@ All optional features are opt-in and built on Emacs's own extension points.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority` or `'group` (Herdrel group) |
+| `herdrel-programs-file` | `nil` | Optional local [program name overrides](#program-recognition) in Herdr App JSON format |
+| `herdrel-agents-columns` | `'(pin program group name cwd-name address status-duration status)` | [Terminal fields](#terminal-fields) in display order |
 | `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in both Priority and Group views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
 | `herdrel-ui-popup-child-frame` | `nil` | Display `herdrel-agents` and `herdrel-list` in a centered built-in `child-frame` on GUI frames |
@@ -212,6 +216,108 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-machine-tramp-alist` | `nil` | Optional `(MACHINE . "/ssh:host:")` mapping for remote TRAMP cwd & editing |
 | `herdrel-put-chunk-size` | `524288` (512 KiB) | Chunk size for `terminal.put_chunk` uploads (Core max 1 MiB) |
 | `herdrel-evil-setup` | `t` | Install non-conflicting Evil bindings when `evil` is loaded |
+
+### Terminal fields
+
+`herdrel-agents` and `herdrel-list` share the same columns. The commands
+differ in which terminals they include. Each option below takes a list of
+symbols in display order. These are the defaults.
+
+```elisp
+(setq herdrel-agents-columns
+      '(pin program group name cwd-name address status-duration status)
+      herdrel-vt-buffer-name-fields
+      '(name program address))
+```
+
+For full working directories, replace `cwd-name` with `cwd`. To show a live
+title alongside a name, add `title` after `name`. Press `g` to refresh the
+overview. Sub-agent rows keep their compact tree layout.
+
+The overview supports all 13 fields. Buffer names support the 10 marked
+**Both**. Arrows show the order in which Herdrel tries nonempty values.
+Missing fields are skipped. An empty label falls back to the terminal address.
+
+| Field | Where | Meaning and source |
+| --- | --- | --- |
+| `address` | Both | Core terminal address, such as `t7` or `box/t7`. Use this with `hc send` on the same Core. |
+| `machine` | Both | Prefix of a remote address (`box` in `box/t7`). Empty for local terminals. |
+| `group` | Both | Group in the `herdrel` document. The `herdrel.group` label is used only when the document is unavailable. |
+| `name` | Both | User-assigned name. Herdrel alias (`r`, stored in `herdrel.name`) → Core `name`. |
+| `title` | Both | Live terminal title set by the running program (Core `title`). |
+| `program` | Both | [Recognized application](#program-recognition) with a display name such as `Claude Code`. |
+| `agent` | Both | Exact identity reported via OSC 7501 (`status.app`) → `program`. A shell can therefore show `zsh`. |
+| `process` | Both | OS name of the foreground process (`foreground.name`), such as `node`. |
+| `cwd` | Both | Full directory on the terminal's machine. Foreground directory (`foreground.cwd`) → launch directory (Core `cwd`). |
+| `cwd-name` | Both | Last component of the resolved `cwd`. |
+| `pin` | Overview | Star when the shared `herdr.pinned` label is nonempty. |
+| `status` | Overview | Finished on exit. Otherwise Needs you (blocked or error), Working, Done (unread turn when `turn > herdr.seen`), or Idle. A parent can reflect a child's urgency. |
+| `status-duration` | Overview | Time since the terminal's own status change (`status_ms`) or exit (`finished_ms`). Falls back to when Emacs observed the change, treating Done and Idle as one state. |
+
+By default, an unnamed shell appears as `*herdrel: zsh (box/t7)*`. To show
+its Herdrel group as well, add `group` to the field list.
+
+```elisp
+(setq herdrel-vt-buffer-name-fields '(group name program address))
+```
+
+A shell in the `backend` group now appears as `*herdrel: backend · zsh (box/t7)*`.
+Ungrouped shells keep their original names. A trailing address
+goes in parentheses. A program or agent matching the name appears only once.
+Emacs adds a suffix such as `<2>` for duplicate names. Fields update as the
+terminal changes, so including `cwd-name` can rename a buffer after `cd`.
+A manual `rename-buffer` takes precedence.
+
+### Custom buffer names
+
+For custom separators or conditional fields, set `herdrel-vt-buffer-name-function`.
+It receives the terminal address and a Core record (a plist, or `nil` if
+unavailable). Return a complete name to override both the field list and
+the outer format. Return `nil` to use them for that terminal.
+
+```elisp
+(defun my-herdrel-buffer-name (address record)
+  (when-let* ((group (herdrel-terminal-field record 'group)))
+    (format "[%s] %s (%s)" group (herdrel-terminal-field record 'program) address)))
+
+(setq herdrel-vt-buffer-name-function #'my-herdrel-buffer-name)
+```
+
+This produces `[backend] zsh (box/t7)` for a grouped shell. Ungrouped terminals
+keep the default format. Keep the function fast because Herdrel calls it
+again when terminal metadata changes. Manual renames still take precedence.
+
+### Program recognition
+
+Choose `program` for a readable application name, `agent` to prefer the
+reported identity, or `process` to see the executable. For example, when
+launching Pi from a shell, the values depend on what Core can see.
+
+| Foreground command | Reported `status.app` | `program` | `agent` | `process` |
+| --- | --- | --- | --- | --- |
+| `zsh` | — | zsh | zsh | zsh |
+| `node /bin/pi` | — | Pi | Pi | node |
+| `node /pkg/pi-coding-agent/dist/cli.js` | — | Node | Node | node |
+| `node /pkg/pi-coding-agent/dist/cli.js` | `pi` | Pi | pi | node |
+
+Herdrel looks up `status.app` in the [program table](assets/programs.json).
+An unknown reported identity is shown as supplied. Without a report,
+Herdrel checks the foreground command (`foreground.argv`) → launch command
+(`argv`) → foreground process name → `Shell`. It recognizes Herdr App shell
+wrappers and known script names, including aliases. A generic script name
+like `cli.js` may only identify the interpreter. Matches affect display only.
+They never determine list membership, agent status or clipboard access.
+
+To customize names, set `herdrel-programs-file` to the absolute path of a local
+JSON file. You can reuse Herdr App's `programs.json` or write a small overlay.
+
+```json
+{"programs": {"claude": {"name": "Claude"}, "mycli": {"name": "My CLI", "match": ["my-cli"]}}}
+```
+
+Run `M-x herdrel-programs-reload` after editing the file. A nonempty `match`
+list replaces the built-in aliases for that entry. Top-level `shells` and
+`interpreters` arrays extend the defaults.
 
 ### Optional Configuration Examples
 

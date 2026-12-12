@@ -19,8 +19,11 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
 (require 'herdrel-transport)
 (require 'herdrel-rpc)
+(require 'herdrel-programs)
 
 (defconst herdrel-state-initial-credit (* 1024 1024)
   "Initial CREDIT bytes granted to the `events.subscribe' stream.")
@@ -123,6 +126,70 @@ Listeners should refetch watched documents after this fires.")
   (when-let* ((labels (plist-get record :labels)))
     (let ((sym (intern (concat ":" key))))
       (plist-get labels sym))))
+
+(defvar herdrel--doc nil "Cached `herdrel' document value plist.")
+
+(defun herdrel--nonempty (str)
+  "Return STR if it is a non-empty string, otherwise nil."
+  (and (stringp str) (not (string-empty-p str)) str))
+
+(defun herdrel-address-machine (address)
+  "Return the remote machine prefix of ADDRESS (`box/t7' -> `box'), or nil."
+  (when (and (stringp address) (string-match "\\`\\([^/]+\\)/" address))
+    (match-string 1 address)))
+
+(defun herdrel-terminal-group (record)
+  "Return logical group name for RECORD.
+When the `herdrel' Core document has been loaded, it is authoritative.
+Falls back to the derived `herdrel.group' label only if no document is loaded."
+  (let ((addr (plist-get record :address)))
+    (if herdrel--doc
+        (when-let* ((g (and addr
+                            (seq-find (lambda (g)
+                                        (seq-position (plist-get g :terminals) addr #'equal))
+                                      (plist-get herdrel--doc :groups)))))
+          (plist-get g :name))
+      (let ((lbl (herdrel-state-label record "herdrel.group")))
+        (and (stringp lbl) (not (string-empty-p lbl)) lbl)))))
+
+(defun herdrel-terminal-cwd (record)
+  "Return the foreground directory of RECORD or its launch directory."
+  (or (herdrel--nonempty (plist-get (plist-get record :foreground) :cwd))
+      (herdrel--nonempty (plist-get record :cwd))))
+
+(defconst herdrel-terminal-field-choices
+  '((const :tag "Terminal address" address)
+    (const :tag "Remote machine" machine)
+    (const :tag "Herdrel group" group)
+    (const :tag "Alias or Core name" name)
+    (const :tag "Recognized program" program)
+    (const :tag "Reported agent or program" agent)
+    (const :tag "Foreground process" process)
+    (const :tag "Terminal title" title)
+    (const :tag "Working directory" cwd)
+    (const :tag "Directory name" cwd-name))
+  "Custom choices shared by terminal buffer names and overview rows.")
+
+(defun herdrel-terminal-field (record field)
+  "Return the text of FIELD in terminal RECORD, or nil if unavailable."
+  (pcase field
+    ('address (plist-get record :address))
+    ('machine (herdrel-address-machine (plist-get record :address)))
+    ('group (herdrel--nonempty (herdrel-terminal-group record)))
+    ('name (or (herdrel--nonempty (herdrel-state-label record "herdrel.name"))
+               (herdrel--nonempty (plist-get record :name))))
+    ((or 'agent 'program)
+     (let* ((status (plist-get record :status))
+            (app (herdrel--nonempty (and (listp status) (plist-get status :app)))))
+       (if (and (eq field 'agent) app) app
+         (herdrel-programs-name record app))))
+    ('process (herdrel--nonempty (plist-get (plist-get record :foreground) :name)))
+    ('title (herdrel--nonempty (plist-get record :title)))
+    ('cwd (herdrel-terminal-cwd record))
+    ('cwd-name
+     (when-let* ((cwd (herdrel-terminal-cwd record)))
+       (or (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))
+           cwd)))))
 
 (defun herdrel-state-terminal (state address)
   "Return the terminal plist for ADDRESS in STATE, or nil."

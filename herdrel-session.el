@@ -93,7 +93,6 @@ User rules in `display-buffer-alist' always take precedence.
 (defvar herdrel--connect-env nil
   "Snapshot of Core-targeting env vars from the last `herdrel-connect'.")
 (defvar herdrel--machines nil "Cached list of `MachineView' plists from Core.")
-(defvar herdrel--doc nil "Cached `herdrel' document value plist.")
 (defvar herdrel--doc-version 0 "Version of cached `herdrel' document.")
 (defvar herdrel--buffers (make-hash-table :test 'equal)
   "Map Core terminal address (string) -> live Emacs VT buffer.")
@@ -126,15 +125,6 @@ User rules in `display-buffer-alist' always take precedence.
                          (run-hooks 'herdrel-ui-refresh-hook))))))
 
 ;;; Pure helpers: address, status, seen, pinned, groups
-
-(defun herdrel--nonempty (str)
-  "Return STR if it is a non-empty string, otherwise nil."
-  (and (stringp str) (not (string-empty-p str)) str))
-
-(defun herdrel-address-machine (address)
-  "Return the remote machine prefix of ADDRESS (`box/t7' -> `box'), or nil."
-  (when (and (stringp address) (string-match "\\`\\([^/]+\\)/" address))
-    (match-string 1 address)))
 
 (defun herdrel-terminal-pinned-p (record)
   "Return non-nil if terminal RECORD has shared label `herdr.pinned' set."
@@ -189,31 +179,10 @@ Use only Core's OSC 7501 status and turn counter."
 
 (defun herdrel-terminal-display-name (record)
   "Return human-readable label for terminal RECORD."
-  (or (seq-find #'herdrel--nonempty
-                (list (herdrel-state-label record "herdrel.name")
-                      (plist-get record :name)
-                      (plist-get record :title)))
+  (or (herdrel-terminal-field record 'name)
+      (herdrel-terminal-field record 'title)
       (plist-get record :address)
       ""))
-
-(defun herdrel-terminal-cwd (record)
-  "Return current working directory of RECORD (`foreground.cwd' or initial `cwd')."
-  (or (plist-get (plist-get record :foreground) :cwd)
-      (plist-get record :cwd)))
-
-(defun herdrel-terminal-group (record)
-  "Return logical group name for RECORD.
-When the `herdrel' Core document has been loaded, it is authoritative.
-Falls back to the derived `herdrel.group' label only if no document is loaded."
-  (let ((addr (plist-get record :address)))
-    (if herdrel--doc
-        (when-let* ((g (and addr
-                            (seq-find (lambda (g)
-                                        (seq-position (plist-get g :terminals) addr #'equal))
-                                      (plist-get herdrel--doc :groups)))))
-          (plist-get g :name))
-      (let ((lbl (herdrel-state-label record "herdrel.group")))
-        (and (stringp lbl) (not (string-empty-p lbl)) lbl)))))
 
 (defun herdrel-normalize-parent (parent)
   "Normalize PARENT terminal address to match viewing Core's address space."
@@ -453,6 +422,9 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                     (member type '("foreground" "status" "labels" "created" "restarted")))
            (herdrel-vt-sync-buffer-name buf rec)
            (herdrel-vt-sync-osc52 buf rec))
+         (when (and buf rec (equal type "title")
+                    (or herdrel-vt-buffer-name-function (memq 'title herdrel-vt-buffer-name-fields)))
+           (herdrel-vt-sync-buffer-name buf rec))
          ;; Status transition hook.
          (when (and addr rec (member type '("status" "turn" "labels" "created" "restarted")))
            (let ((prev (gethash addr herdrel--last-status))
@@ -488,6 +460,18 @@ Signals `user-error' if the buffer belongs to a different Core instance."
          (herdrel--schedule-reconnect))))
     (herdrel--schedule-ui-refresh)))
 
+(defun herdrel--cache-doc (result)
+  "Cache the group document RESULT and refresh managed group names."
+  (setq herdrel--doc (plist-get result :value)
+        herdrel--doc-version (or (plist-get result :version) 0))
+  (when (and herdrel--state
+             (or herdrel-vt-buffer-name-function (memq 'group herdrel-vt-buffer-name-fields)))
+    (maphash (lambda (addr _buf)
+               (when-let* ((buf (herdrel--live-buffer addr))
+                           (rec (herdrel-state-terminal herdrel--state addr)))
+                 (herdrel-vt-sync-buffer-name buf rec)))
+             herdrel--buffers)))
+
 (defun herdrel--on-doc-change (state name version _machine)
   "Reload cached `herdrel' document NAME at VERSION when STATE matches."
   (when (and (eq state herdrel--state)
@@ -498,8 +482,7 @@ Signals `user-error' if the buffer belongs to a different Core instance."
      herdrel--conn 'doc.get (list :name herdrel-document-name)
      :success-fn (lambda (res)
                    (when (eq state herdrel--state)
-                     (setq herdrel--doc (plist-get res :value)
-                           herdrel--doc-version (or (plist-get res :version) 0))
+                     (herdrel--cache-doc res)
                      (herdrel--schedule-ui-refresh))))))
 
 (defun herdrel--on-missed (state _seq)
@@ -658,8 +641,7 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
   "Fetch the latest `herdrel' logical-group document from Core."
   (when (herdrel-connected-p)
     (let ((res (herdrel-state-doc-get herdrel--conn herdrel-document-name)))
-      (setq herdrel--doc (plist-get res :value)
-            herdrel--doc-version (or (plist-get res :version) 0))
+      (herdrel--cache-doc res)
       (run-hooks 'herdrel-ui-refresh-hook)
       herdrel--doc)))
 
@@ -681,8 +663,7 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
               herdrel--conn herdrel-document-name
               (lambda (cur)
                 (funcall transform-fn (or cur '(:groups [])))))))
-    (setq herdrel--doc (plist-get res :value)
-          herdrel--doc-version (plist-get res :version))
+    (herdrel--cache-doc res)
     (run-hooks 'herdrel-ui-refresh-hook)
     herdrel--doc))
 
