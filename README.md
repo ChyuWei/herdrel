@@ -328,6 +328,16 @@ all ERT files against the compiled code. It uses temporary XDG directories and
 isolated Core sessions. The live dual-viewer test requires a Core that advertises
 `size_control`. Check the ERT summary for skipped tests.
 
+CI runs on pushes, pull requests, manual dispatch and Mondays at 04:23 UTC.
+Alongside the minimum and pinned configurations, it tests the latest Ghostel
+release, the published Ghostel MELPA package and the latest Herdr Core
+release one at a time. The run summary lists the resolved versions.
+
+A failed scheduled or manual run on the default branch opens a tracking
+issue. Further failures are posted to the same issue while it remains open.
+Check the failed step for download or runner errors before diagnosing a
+compatibility regression.
+
 ## License
 
 Herdrel is distributed under the [GNU General Public License, version 3 or later](LICENSE)

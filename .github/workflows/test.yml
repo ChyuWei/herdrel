@@ -41,3 +41,40 @@ jobs:
           emacs --version
           hc --version
           test/check.sh -L "$GHOSTEL_LISP" -L "$RUNNER_TEMP/compat" -L "$RUNNER_TEMP/evil"
+
+  report:
+    needs: test
+    if: >-
+      failure() && needs.test.result == 'failure' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: upstream-failure-report
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      # Never check out or run upstream code with a write token.
+      - name: Report failed jobs in one open issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=$GITHUB_REPOSITORY
+          title='Upstream compatibility checks failed'
+          url="$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID"
+          jobs=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs" |
+            jq -r '.jobs[] | select(.conclusion == "failure") |
+              "- [\(.name)](\(.html_url)) — " +
+              ([.steps[]? | select(.conclusion == "failure") | .name] | join(", "))')
+          body=$(printf '[Test run](%s) on `%.12s` failed. Check the resolved versions and logs before attributing the failure to an upstream change.\n\n%s' "$url" "$GITHUB_SHA" "$jobs")
+          issue=$(gh api --paginate "repos/$repo/issues?state=open&per_page=100" |
+            jq -rs --arg title "$title" '[.[][] | select(.pull_request == null and
+              .user.login == "github-actions[bot]" and .title == $title)][0].number // empty')
+          if [[ -n "$issue" ]]; then
+            gh api "repos/$repo/issues/$issue/comments" -f body="$body" --silent
+          else
+            gh api "repos/$repo/issues" -f title="$title" -f body="$body" --silent
+          fi
