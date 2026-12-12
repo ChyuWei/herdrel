@@ -17,7 +17,7 @@
 ;;   draining in bounded byte slices to keep single-threaded Emacs responsive.
 ;; - Batched `CREDIT' is returned strictly after bytes are consumed by VT.
 ;; - Source-level `AUTOMATIC_INPUT' (kind 6) vs user `DATA' (kind 0) split
-;;   via dynamic vs buffer-local binding of `ghostel-pty-out-function'.
+;;   by marking synchronous replies during output and resize.
 ;; - Single leader-window arbitration prevents multi-window resize ping-pong.
 
 ;;; Code:
@@ -503,37 +503,49 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
         (unless herdrel-vt--size-control-p
           (herdrel-vt--apply-local-size (cdr sz) (car sz)))))))
 
-;;; Local VT size application & mode-2048 suppression
+;;; Ghostel bridged terminal callbacks
+
+(defvar herdrel-vt--reply-buffer nil
+  "Buffer currently processing Core output or a resize, if any.")
+
+(defun herdrel-vt--send (bytes)
+  "Route BYTES from Ghostel according to the source of the callback.
+Only synchronous replies for this buffer are automatic input.  A nested
+callback in another terminal must still deliver normal user input."
+  (when (> (string-bytes bytes) 0)
+    (when-let* ((tr (herdrel-vt--active-transport)))
+      (if (eq herdrel-vt--reply-buffer (current-buffer))
+          ;; With size control, Core already sends mode-2048 reports.
+          (unless (and herdrel-vt--size-control-p
+                       (string-prefix-p "\e[48;" bytes)
+                       (string-suffix-p "t" bytes))
+            (funcall (if herdrel-vt--automatic-input-p
+                         #'herdrel-transport-send-automatic-input
+                       #'herdrel-transport-send-data)
+                     tr herdrel-vt--channel bytes))
+        (setq herdrel-vt--passive-focus-pending nil
+              herdrel-vt--last-user-input-time (float-time))
+        (herdrel-vt--restore-stream-cursor (current-buffer) t)
+        (herdrel-transport-send-data tr herdrel-vt--channel bytes)))))
+
+(defun herdrel-vt--resize (_size)
+  "Report the leader window's grid instead of Ghostel's aggregate size."
+  (when-let* ((leader (herdrel-vt-pick-leader-window (current-buffer)))
+              (sz (herdrel-vt-window-grid-size leader)))
+    (herdrel-vt-request-resize (current-buffer) leader (car sz) (cdr sz))))
+
+(defun herdrel-vt--make-terminal (target rows cols &optional observe)
+  "Initialize TARGET at ROWS by COLS, with no input callbacks for OBSERVE."
+  (ghostel-make-terminal target :size (cons cols rows)
+                         :send (unless observe #'herdrel-vt--send)
+                         :resize (unless observe #'herdrel-vt--resize)
+                         :send-files (unless observe #'herdrel--handle-dropped-files)))
 
 (defun herdrel-vt--apply-local-size (rows cols)
-  "Apply authoritative ROWS x COLS to the local `ghostel' terminal.
-Suppresses local mode-2048 replies when Core `size_control' is active or
-when attached as a read-only observer."
+  "Apply ROWS by COLS locally and handle any synchronous terminal replies."
   (when (and ghostel--term (> rows 0) (> cols 0))
-    (let ((ghostel-pty-out-function
-           (if (or herdrel-vt--observe-p herdrel-vt--size-control-p)
-               #'ignore
-             (herdrel-vt--make-auto-reply-fn))))
-      (ghostel-set-size rows cols))))
-
-;;; Source-level AUTOMATIC_INPUT vs user DATA routing
-
-(defun herdrel-vt--make-auto-reply-fn ()
-  "Return a `ghostel-pty-out-function' for terminal-generated automatic replies.
-Routes bytes to Core AUTOMATIC_INPUT (kind 6) when negotiated, or DATA (kind 0),
-and suppresses local mode-2048 reports when Core `size_control' is active."
-  (let ((buf (current-buffer)))
-    (lambda (reply-bytes)
-      (when (and (buffer-live-p buf) (> (string-bytes reply-bytes) 0))
-        (with-current-buffer buf
-          (unless (and herdrel-vt--size-control-p
-                       (string-prefix-p "\e[48;" reply-bytes)
-                       (string-suffix-p "t" reply-bytes))
-            (when-let* ((tr (herdrel-vt--active-transport)))
-              (funcall (if herdrel-vt--automatic-input-p
-                           #'herdrel-transport-send-automatic-input
-                         #'herdrel-transport-send-data)
-                       tr herdrel-vt--channel reply-bytes))))))))
+    (let ((herdrel-vt--reply-buffer (current-buffer)))
+      (ghostel-set-size (cons cols rows)))))
 
 (defun herdrel-vt--sync-evil-cursor ()
   "Sync `cursor-type' for Evil emacs-state without overriding terminal hiding."
@@ -596,21 +608,11 @@ reapplies `ghostel--apply-cursor-style'."
 
 (defun herdrel-vt--on-readonly-exit ()
   "Reapply terminal cursor style upon returning to live terminal input mode."
-  (when (and (not herdrel-vt--streaming-cursor-hidden)
+  (when (and (not buffer-read-only)
+             (not herdrel-vt--streaming-cursor-hidden)
+             (ghostel--terminal-input-mode-p)
              (fboundp 'ghostel--apply-cursor-style))
     (ghostel--apply-cursor-style)))
-
-(defun herdrel-vt--make-user-input-fn ()
-  "Return the buffer-local `ghostel-pty-out-function' for human DATA input."
-  (let ((buf (current-buffer)))
-    (lambda (bytes)
-      (when (and (buffer-live-p buf) (> (string-bytes bytes) 0))
-        (with-current-buffer buf
-          (when-let* ((tr (herdrel-vt--active-transport)))
-            (setq herdrel-vt--passive-focus-pending nil
-                  herdrel-vt--last-user-input-time (float-time))
-            (herdrel-vt--restore-stream-cursor buf t)
-            (herdrel-transport-send-data tr herdrel-vt--channel bytes)))))))
 
 ;;; FIFO Rx Queue, Chunked Drain & Batched CREDIT
 
@@ -659,10 +661,8 @@ Suppresses the Emacs cursor during active output bursts and, when entering
 alt-screen (e.g. `vim', `less', `htop'), immediately syncs the leader
 window's exact rows and cols so fullscreen TUIs never clip."
   (herdrel-vt--hide-cursor-for-stream (current-buffer))
-  (let ((ghostel-pty-out-function (if herdrel-vt--observe-p
-                                      #'ignore
-                                    (herdrel-vt--make-auto-reply-fn))))
-    (ghostel-write-output chunk))
+  (let ((herdrel-vt--reply-buffer (current-buffer)))
+    (ghostel-write-output chunk herdrel-vt--observe-p))
   (let ((alt (and (ghostel-alt-screen-p) t)))
     (when (and alt (not herdrel-vt--last-alt-screen-p))
       (setq herdrel-vt--last-alt-screen-p t)
@@ -711,6 +711,7 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
                          (hook (if (eq tag :close) 'herdrel-vt-close-hook 'herdrel-vt-lost-hook)))
                      (setq herdrel-vt--channel nil
                            herdrel-vt--attach-id nil)
+                     (when ghostel--term (ghostel-end-terminal))
                      (when (functionp cb)
                        (funcall cb buffer val))
                      (run-hook-with-args hook buffer val))))
@@ -911,7 +912,8 @@ REMOTE-MACHINE is listed in `herdrel-machine-tramp-alist'."
               herdrel-vt--uncredited-bytes 0)
         (when-let* ((ch herdrel-vt--channel) (conn herdrel-vt--conn))
           (setq herdrel-vt--channel nil)
-          (herdrel-transport-send-close (herdrel-rpc--transport conn) ch))))))
+          (herdrel-transport-send-close (herdrel-rpc--transport conn) ch)
+          (when ghostel--term (ghostel-end-terminal)))))))
 
 (defun herdrel-vt--on-kill-buffer ()
   "Detach cleanly when a `herdrel-vt' buffer is killed."
@@ -956,16 +958,8 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
        herdrel-vt--reattach-on-close nil
        herdrel-vt--on-close-fn on-close
        herdrel-vt--on-lost-fn on-lost
-       ghostel-pty-out-function (if observe #'ignore (herdrel-vt--make-user-input-fn))
-       ghostel-send-files-function (if observe #'ignore #'herdrel--handle-dropped-files)
        bookmark-make-record-function #'herdrel-bookmark-make-record
        desktop-save-buffer #'herdrel-desktop-save-buffer
-       ghostel-resize-function
-       (if observe #'ignore
-         (lambda (_rows _cols)
-           (when-let* ((leader (herdrel-vt-pick-leader-window buffer))
-                       (sz (herdrel-vt-window-grid-size leader)))
-             (herdrel-vt-request-resize buffer leader (car sz) (cdr sz)))))
        herdrel-vt--contrast-tick nil
        herdrel-vt--contrast-covered nil
        herdrel-vt--contrast-key nil
@@ -976,12 +970,10 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
       (when observe
         (let ((inhibit-message t)
               (ghostel-readonly-fast-exit nil))
-          (ghostel-emacs-mode))
-        (setq-local ghostel--readonly-fast-exit nil
-                    buffer-read-only t))
+          (ghostel-emacs-mode)))
       (herdrel-vt--install-evil-cursor-guard)
       (dolist (pair '((ghostel-readonly-enter-hook . herdrel-vt--on-readonly-enter)
-                      (ghostel-readonly-exit-hook . herdrel-vt--on-readonly-exit)
+                      (ghostel-readonly-change-hook . herdrel-vt--on-readonly-exit)
                       (ghostel-inhibit-anchor-functions . herdrel-vt--post-redraw-contrast)
                       (pre-redisplay-functions . herdrel-vt--pre-redisplay-contrast)))
         (add-hook (car pair) (cdr pair) nil t))
@@ -1037,9 +1029,10 @@ RESUMED joins passively without claiming size ownership."
              (buf-name (herdrel-vt-format-buffer-name address term-rec))
              (buf (progn
                     (when (buffer-live-p buffer) (herdrel-vt-detach buffer))
-                    (ghostel-make-terminal (or buffer buf-name)
-                                           (or (plist-get term-rec :rows) init-rows)
-                                           (or (plist-get term-rec :cols) init-cols)))))
+                    (herdrel-vt--make-terminal (or buffer buf-name)
+                                             (or (plist-get term-rec :rows) init-rows)
+                                             (or (plist-get term-rec :cols) init-cols)
+                                             observe))))
         (herdrel-vt--configure-buffer
          buf conn address ch
          :observe observe :resumed resumed :automatic-input got-auto

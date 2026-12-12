@@ -638,7 +638,7 @@ remote path into the terminal."
 
 ;;;###autoload
 (defun herdrel--handle-dropped-files (files)
-  "Handler for `ghostel-send-files-function' uploading dropped/pasted FILES."
+  "Upload FILES dropped or pasted into a bridged terminal."
   (when-let* ((addr (herdrel--current-buffer-address)))
     (unless (and herdrel-vt--conn herdrel-vt--channel
                  (eq herdrel-vt--conn herdrel--conn)

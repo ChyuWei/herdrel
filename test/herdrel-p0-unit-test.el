@@ -265,7 +265,7 @@
                              (push (list ch kind (substring raw 9 (+ 9 plen)))
                                    sent-frames)))))
          (tr (herdrel-rpc--transport conn))
-         (buf (ghostel-make-terminal "*herdrel-unit-vt*" 24 80))
+         (buf (herdrel-vt--make-terminal "*herdrel-unit-vt*" 24 80))
          (sc-events nil)
          (herdrel-vt-chunk-budget 16)
          (herdrel-vt-credit-batch 32)
@@ -339,7 +339,7 @@
                                        (substring raw 9))
                                  sent-frames))))
          (tr (herdrel-rpc--transport conn))
-         (buf (ghostel-make-terminal "*herdrel-unit-obs*" 24 80)))
+         (buf (herdrel-vt--make-terminal "*herdrel-unit-obs*" 24 80 t)))
     (herdrel-transport-set-framed tr)
     (unwind-protect
         (progn
@@ -378,7 +378,7 @@
                              (push (herdrel-transport-decode-resize (substring raw 9))
                                    sent-resizes)))))
          (tr (herdrel-rpc--transport conn))
-         (buf (ghostel-make-terminal "*herdrel-unit-win*" 24 80))
+         (buf (herdrel-vt--make-terminal "*herdrel-unit-win*" 24 80))
          (herdrel-vt-resize-debounce 0))
     (herdrel-transport-set-framed tr)
     (unwind-protect

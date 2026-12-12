@@ -125,13 +125,13 @@
          (sent nil)
          (vt-chunks nil)
          (close-events nil)
-         (buf (ghostel-make-terminal "*rf-attach-own*" 24 80)))
+         (buf (herdrel-vt--make-terminal "*rf-attach-own*" 24 80)))
     (unwind-protect
         (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
                   ((symbol-function 'herdrel-transport-send-frame)
                    (lambda (_tr ch kind payload)
                      (push (list ch kind payload) sent)))
-                  ((symbol-function 'ghostel-write-output)
+                  ((symbol-function 'herdrel-vt--feed-vt-chunk)
                    (lambda (chunk) (push chunk vt-chunks))))
           ;; First attach: interactive on channel 10.
           (herdrel-vt--configure-buffer
@@ -313,7 +313,7 @@
   (let* ((fake (herdrel-rf--make-fake-conn "core-5"))
          (conn (plist-get fake :conn))
          (focus-frames nil)
-         (buf (ghostel-make-terminal "*rf-passive-focus*" 24 80))
+         (buf (herdrel-vt--make-terminal "*rf-passive-focus*" 24 80))
          (sim-focused t))
     (unwind-protect
         (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
@@ -590,7 +590,7 @@
                 4.5)))
 
   ;; 2. Real ghostel buffer pass with white/pale ANSI & 24-bit RGB on #ffffff background:
-  (let ((buf (ghostel-make-terminal "*rf-contrast*" 5 40))
+  (let ((buf (herdrel-vt--make-terminal "*rf-contrast*" 5 40))
         (herdrel-vt-minimum-contrast 4.5))
     (unwind-protect
         (cl-letf (((symbol-function 'herdrel-vt--default-colors)
@@ -657,7 +657,7 @@
   (let* ((fake (herdrel-rf--make-fake-conn "core-14"))
          (conn (plist-get fake :conn))
          (sent-resizes nil)
-         (buf (ghostel-make-terminal "*rf-resize-pol*" 24 80))
+         (buf (herdrel-vt--make-terminal "*rf-resize-pol*" 24 80))
          (win (selected-window))
          (herdrel-vt-resize-debounce 0)
          (herdrel-vt-main-screen-rows-resize 'grow-only))
@@ -711,7 +711,7 @@
   "Streaming output hides the Emacs cursor, resists Evil refresh, and restores when idle or typing."
   (let* ((fake (herdrel-rf--make-fake-conn "core-15"))
          (conn (plist-get fake :conn))
-         (buf (ghostel-make-terminal "*rf-stream-cursor*" 10 40))
+         (buf (herdrel-vt--make-terminal "*rf-stream-cursor*" 10 40))
          (herdrel-vt-hide-cursor-while-streaming 0.05))
     (unwind-protect
         (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
@@ -753,7 +753,7 @@
             (setq-local ghostel--cursor-style 1)
             (herdrel-vt--feed-vt-chunk (unibyte-string ?x))
             (should herdrel-vt--streaming-cursor-hidden)
-            (funcall ghostel-pty-out-function (unibyte-string ?a))
+            (ghostel-send-string "a" t)
             (should-not herdrel-vt--streaming-cursor-hidden)
             (should (eq cursor-type 'box))
             ;; Immediate echo right after typing keeps cursor visible.
@@ -1209,7 +1209,7 @@
          (herdrel--state (herdrel-state-create))
          (herdrel--buffers (make-hash-table :test 'equal))
          (reattaches nil)
-         (buf (ghostel-make-terminal "*rf-missed-close*" 24 80)))
+         (buf (herdrel-vt--make-terminal "*rf-missed-close*" 24 80)))
     (setf (herdrel-state-channel herdrel--state) 1)
     (unwind-protect
         (cl-letf (((symbol-function 'herdrel-refresh-doc) (lambda () nil))
@@ -1372,8 +1372,8 @@
   (let* ((orig-global ghostel-enable-osc52)
          (kill-ring nil)
          (herdrel-vt-osc52-agents '("codex" "claude"))
-         (b-codex (ghostel-make-terminal "*rf-osc52-codex*" 10 40))
-         (b-shell (ghostel-make-terminal "*rf-osc52-shell*" 10 40))
+         (b-codex (herdrel-vt--make-terminal "*rf-osc52-codex*" 10 40))
+         (b-shell (herdrel-vt--make-terminal "*rf-osc52-shell*" 10 40))
          (seq (unibyte-string 27 ?\] ?5 ?2 ?\; ?c ?\; ?a ?G ?V ?s ?b ?G ?8 ?= 7)))
     (unwind-protect
         (progn
@@ -1397,6 +1397,36 @@
       (setq ghostel-enable-osc52 orig-global)
       (when (buffer-live-p b-codex) (kill-buffer b-codex))
       (when (buffer-live-p b-shell) (kill-buffer b-shell)))))
+
+(ert-deftest herdrel-fix-27-ghostel-keyword-attach ()
+  "Exercise the reported 13 by 144 attach with a real Ghostel terminal."
+  (let ((fake (herdrel-rf--make-fake-conn "core-27"))
+        buf replies inputs)
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-rpc-request)
+                   (lambda (_conn _method _params)
+                     '(:channel 42 :automatic_input t
+                       :terminal (:address "t7" :rows 13 :cols 144))))
+                  ((symbol-function 'herdrel-transport-send-automatic-input)
+                   (lambda (_tr ch bytes) (push (cons ch bytes) replies)))
+                  ((symbol-function 'herdrel-transport-send-data)
+                   (lambda (_tr ch bytes) (push (cons ch bytes) inputs))))
+          (setq buf (herdrel-vt-attach (plist-get fake :conn) "t7"))
+          (with-current-buffer buf
+            (should (equal (ghostel-terminal-size) '(144 . 13)))
+            (should-not buffer-read-only)
+            (herdrel-vt--apply-local-size 30 120)
+            (should (equal (ghostel-terminal-size) '(120 . 30)))
+            (herdrel-vt--feed-vt-chunk "\e[6n")
+            (should (equal replies '((42 . "\e[1;1R"))))
+            ;; Nested output processing for another buffer must not
+            ;; reclassify this terminal's keystrokes as automatic replies.
+            (let ((herdrel-vt--reply-buffer (get-buffer "*scratch*")))
+              (ghostel-send-string "a" t))
+            (should (equal inputs '((42 . "a"))))
+            (herdrel-vt-detach)
+            (should buffer-read-only)))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here
