@@ -1,10 +1,24 @@
-# herdrel Development Guidelines
+# Herdrel development guidelines
 
-## Project Overview
+Use the [README](README.md) for current commands and configuration and the
+[architecture guide](ARCHITECTURE.md) for module responsibilities. The
+[implementation history](docs/implementation-history.md) and
+[VT evaluation](docs/p0.1-vt-evaluation.md) record earlier decisions.
 
-`herdrel` is a native Emacs frontend for Herdr Core. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and verification status, and [Implementation history](docs/implementation-history.md) for phased milestones.
+## Verification
 
-Never present unverified designs or untested behavior as implemented or verified. Clearly distinguish source verification, design inference, live runtime verification, and open items.
+- Run [the project checks](README.md#development--testing) with `test/check.sh`.
+  For individual tests and experiments, unset `HC_SOCKET`, use a unique
+  `HC_SESSION`, and set XDG runtime, state and config directories under a
+  fresh directory in `/tmp`. Never touch the user's Core session or terminals.
+- Test changes at the affected boundary. For transport changes, include
+  fragmented, coalesced and reentrant input. For recovery changes, cover
+  `missed`, `lost`, `restarted`, resubscription and reattachment. A disconnect
+  does not mean the program exited.
+- Distinguish code inspection, simulation and live verification. Report
+  skips and manual checks explicitly. Never claim untested behavior works.
+- Keep changes minimal. Avoid unnecessary dependencies and speculative
+  backend abstractions.
 
 ## Architecture Boundaries
 
@@ -30,7 +44,7 @@ Never present unverified designs or untested behavior as implemented or verified
 - The framing layer handles incremental decoding, channel routing, and `early` frame buffering; only JSON payloads are decoded to UTF-8 text, while terminal output stays raw unibyte bytes into the VT.
 - Handle plain-to-framed `hello` transitions, arbitrary chunking/coalescing, `CREDIT`, `RESIZE`, `FOCUS`, `FACTS`, `SIZE_CONTROL`, and reconnection cleanly.
 - Separate terminal-generated automatic replies from human input at their call site and send `AUTOMATIC_INPUT` (kind 6) when negotiated; never guess by inspecting bytes.
-- Do not implement a custom VT emulator. Use the validated `ghostel` Bridged Terminal API (see [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md)).
+- Do not implement a custom VT emulator. Use Ghostel’s Bridged Terminal API.
 - Never infer agent status from screen text; use only Core's OSC 7501 status reports.
 
 ## Data Ownership and Protocol Source of Truth
@@ -38,10 +52,3 @@ Never present unverified designs or untested behavior as implemented or verified
 - Use the dedicated Core document `herdrel` and `herdrel.*` labels; never modify Herdr App's private `herdr-app` document or `herdr.space` / `herdr.tab` labels.
 - Follow the shared cross-client conventions for `herdr.seen` and `herdr.pinned`. Keep shared logical group metadata separate from local Emacs window layout, focus, and reading state.
 - Treat the Herdr Core protocol specification and OpenRPC schema (`hc schema` / `rpc.discover`) as the protocol source of truth.
-
-## Verification and Reporting
-
-- Run all integration experiments and automated tests against an isolated `HC_SESSION` with temporary XDG directories under `/tmp`; never touch the user's real Core session or running terminals.
-- Never treat a dropped connection as process exit; verify `missed`, `lost`, `restarted`, reconnection resubscription, and reattach recovery.
-- Clearly distinguish source verification, design inference, runtime verification, and remaining limitations when reporting results.
-- Keep the implementation minimal; avoid premature multi-backend abstractions, over-engineered configuration layers, or unnecessary dependencies.
