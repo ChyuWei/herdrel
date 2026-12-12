@@ -10,7 +10,7 @@
 ;; - P2.2: `project.el' workflow (`herdrel-project-run/switch/list')
 ;; - P2.3: `bookmark.el' & `desktop.el' session persistence
 ;; - P2.4: `herdrel-mode-line-mode' (`global-mode-string') & `herdrel-notify-mode'
-;; - P2.5: TRAMP mapping, `terminal.put_*' file upload, read-mode jump helpers
+;; - P2.5: `terminal.put_*' file upload, read-mode jump helpers
 ;; - P2.6: Optional `with-eval-after-load 'evil' adaptation
 
 ;;; Code:
@@ -39,16 +39,6 @@
 (defcustom herdrel-mode-line-show-when-idle nil
   "When non-nil, show `[H: 0]' in `global-mode-string' even when idle."
   :type 'boolean
-  :group 'herdrel)
-
-(defcustom herdrel-machine-tramp-alist nil
-  "Optional alist mapping Core machine names to TRAMP prefixes.
-Each entry is `(MACHINE . TRAMP-PREFIX)', e.g. `((\"box\" . \"/ssh:box:\"))'.
-When configured, remote terminals on MACHINE sync `default-directory' to
-TRAMP and `herdrel-find-file' opens writable TRAMP files instead of read-only
-Core `file.read'."
-  :type '(alist :key-type (string :tag "Core machine name")
-                :value-type (string :tag "TRAMP prefix (e.g. /ssh:host:)"))
   :group 'herdrel)
 
 (defcustom herdrel-put-chunk-size (* 512 1024)
@@ -568,20 +558,8 @@ RECORD provides display metadata for the notification title."
     (remove-hook 'herdrel-turn-finished-hook #'herdrel--notify-on-turn)))
 
 ;;; =====================================================================
-;;; P2.5: TRAMP Mapping, `terminal.put_*` Upload & Read-Mode Navigation
+;;; P2.5: `terminal.put_*` Upload & Read-Mode Navigation
 ;;; =====================================================================
-
-(defun herdrel-tramp-prefix (machine)
-  "Return configured TRAMP prefix for Core MACHINE, or nil if unmapped."
-  (when (stringp machine)
-    (cdr (assoc machine herdrel-machine-tramp-alist))))
-
-(defun herdrel-tramp-path (machine path)
-  "Build TRAMP path for PATH on Core MACHINE, or nil if MACHINE is unmapped."
-  (when-let* ((prefix (herdrel-tramp-prefix machine)))
-    (let ((clean-prefix (string-remove-suffix "/" prefix))
-          (clean-path (if (string-prefix-p "/" path) path (concat "/" path))))
-      (concat clean-prefix clean-path))))
 
 (defun herdrel--random-hex-id ()
   "Generate a 32-char lowercase hex transfer ID for `terminal.put_begin'."

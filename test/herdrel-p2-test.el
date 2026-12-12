@@ -72,6 +72,29 @@
             (should (equal default-directory "/ssh:box:/srv/app/"))))
       (kill-buffer buf))))
 
+(ert-deftest herdrel-p2-tramp-before-extras ()
+  "Honor TRAMP mappings when the UI is loaded directly in a fresh Emacs."
+  (with-temp-buffer
+    (let ((status
+           (call-process
+            (expand-file-name invocation-name invocation-directory) nil t nil
+            "-Q" "--batch" "--eval" (prin1-to-string `(setq load-path ',load-path))
+            "-l" "herdrel-ui" "--eval"
+            (prin1-to-string
+             '(let ((herdrel-machine-tramp-alist '(("box" . "/ssh:box:"))))
+                (require 'ert)
+                (should-not (featurep 'herdrel-extras))
+                (with-temp-buffer
+                  (herdrel-vt-sync-cwd (current-buffer) "/srv/app" "box")
+                  (should (equal default-directory "/ssh:box:/srv/app/")))
+                (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                          ((symbol-function 'find-file)
+                           (lambda () (interactive) default-directory))
+                          ((symbol-function 'read-string)
+                           (lambda (&rest _) (error "Unexpected Core fallback"))))
+                  (should (equal (herdrel-find-file "box/t7") "/ssh:box:/"))))))))
+      (unless (zerop status) (ert-fail (buffer-string))))))
+
 (ert-deftest herdrel-p2-mode-line-counts-and-toggle ()
   "Verify `herdrel-mode-line-format' counts and minor mode registration."
   (let ((herdrel--state (herdrel-state-create)))

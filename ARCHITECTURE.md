@@ -30,11 +30,11 @@ Boundary rules:
 
 ```text
 herdrel           (top-level umbrella entry point requiring session, ui, and extras)
-herdrel-extras    (compose, send-region, project.el, bookmark/desktop, mode-line, TRAMP, put_*, Evil)
+herdrel-extras    (compose, send-region, project.el, bookmark/desktop, mode-line, put_*, Evil)
 herdrel-ui        (tabulated-list, completing-read metadata, transient menus, diff/file views)
 herdrel-session   (session singleton, auto-reconnect, recovery, groups, herdr.seen/pinned, RPC APIs)
       ↕
-herdrel-vt        (1 terminal = 1 ghostel-bridged buffer; FIFO backpressure queue, sizing, input modes)
+herdrel-vt        (1 terminal = 1 ghostel-bridged buffer; FIFO backpressure queue, sizing, input modes, TRAMP mapping)
 herdrel-color     (pure WCAG 2.1 contrast enforcement & color conversion helpers)
 herdrel-state     (in-memory source of truth: events channel NDJSON parser, seq/missed, doc CAS)
       ↕

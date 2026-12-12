@@ -29,7 +29,6 @@
 (require 'herdrel-transport)
 (require 'herdrel-rpc)
 
-(declare-function herdrel-tramp-path "herdrel-extras" (machine path))
 (declare-function herdrel-bookmark-make-record "herdrel-extras" ())
 (declare-function herdrel-desktop-save-buffer "herdrel-extras" (desktop-dirname))
 (declare-function herdrel--handle-dropped-files "herdrel-extras" (files))
@@ -38,6 +37,16 @@
 (defvar evil-emacs-state-cursor)
 
 ;;; Customization
+
+(defcustom herdrel-machine-tramp-alist nil
+  "Optional alist mapping Core machine names to TRAMP prefixes.
+Each entry is `(MACHINE . TRAMP-PREFIX)', e.g. `((\"box\" . \"/ssh:box:\"))'.
+When configured, remote terminals on MACHINE sync `default-directory' to
+TRAMP and `herdrel-find-file' opens writable TRAMP files instead of read-only
+Core `file.read'."
+  :type '(alist :key-type (string :tag "Core machine name")
+                :value-type (string :tag "TRAMP prefix (e.g. /ssh:host:)"))
+  :group 'herdrel)
 
 (defcustom herdrel-vt-chunk-budget (* 32 1024)
   "Maximum unibyte bytes fed to VT per event-loop slice before yielding."
@@ -829,18 +838,28 @@ Does nothing when `herdrel-vt-osc52-agents' is nil."
       (with-current-buffer buffer
         (setq-local ghostel-enable-osc52 (and allowed t))))))
 
+(defun herdrel-tramp-prefix (machine)
+  "Return configured TRAMP prefix for Core MACHINE, or nil if unmapped."
+  (when (stringp machine)
+    (cdr (assoc machine herdrel-machine-tramp-alist))))
+
+(defun herdrel-tramp-path (machine path)
+  "Build TRAMP path for PATH on Core MACHINE, or nil if MACHINE is unmapped."
+  (when-let* ((prefix (herdrel-tramp-prefix machine)))
+    (let ((clean-prefix (string-remove-suffix "/" prefix))
+          (clean-path (if (string-prefix-p "/" path) path (concat "/" path))))
+      (concat clean-prefix clean-path))))
+
 (defun herdrel-vt-sync-cwd (buffer cwd &optional remote-machine)
   "Update BUFFER's `default-directory' from Core CWD.
 Uses CWD directly for local terminals, or its TRAMP mapping when
 REMOTE-MACHINE is listed in `herdrel-machine-tramp-alist'."
   (when (and (buffer-live-p buffer) (stringp cwd) (not (string-empty-p cwd)))
-    (when-let* ((dir (cond
-                      ((null remote-machine)
+    (when-let* ((dir (if remote-machine
+                         (when-let* ((td (herdrel-tramp-path remote-machine cwd)))
+                           (file-name-as-directory td))
                        (let ((d (file-name-as-directory cwd)))
-                         (and (file-directory-p d) d)))
-                      ((and (stringp remote-machine) (fboundp 'herdrel-tramp-path))
-                       (when-let* ((td (herdrel-tramp-path remote-machine cwd)))
-                         (file-name-as-directory td))))))
+                         (and (file-directory-p d) d)))))
       (with-current-buffer buffer
         (setq-local default-directory dir
                     list-buffers-directory (if remote-machine dir (expand-file-name dir)))))))

@@ -23,7 +23,6 @@
 (require 'herdrel-session)
 
 ;; Optional P2 commands defined in `herdrel-extras.el' (autoloaded).
-(declare-function herdrel-tramp-path "herdrel-extras" (machine path))
 (declare-function herdrel-send-region "herdrel-extras" (beg end address &optional instruction))
 (declare-function herdrel-compose "herdrel-extras" (&optional address))
 (declare-function herdrel-put-file "herdrel-extras" (address local-file &optional insert-path))
@@ -1389,14 +1388,14 @@ When LINE-NUM is a positive integer, move point to that line."
 ;;;###autoload
 (defun herdrel-find-file (address)
   "Open a file relative to terminal ADDRESS's working directory.
-Local terminals use standard `find-file'; remote terminals read read-only
-through Core `file.read' and display via `pop-to-buffer'."
+Use `find-file' locally or through a configured TRAMP mapping.
+For unmapped remote machines, read files through Core in read-only mode."
   (interactive (list (herdrel-ui--current-or-prompt-address "File in terminal: " t)))
   (herdrel-ensure-connected)
   (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
          (cwd (and rec (herdrel-terminal-cwd rec)))
          (machine (herdrel-address-machine address))
-         (tramp-dir (and machine (fboundp 'herdrel-tramp-path)
+         (tramp-dir (and machine
                          (herdrel-tramp-path machine (or cwd "/")))))
     (herdrel--dismiss-popup-frame)
     (if (or (not machine) tramp-dir)
