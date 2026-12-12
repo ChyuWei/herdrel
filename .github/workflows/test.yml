@@ -1,0 +1,51 @@
+name: Tests
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs: ['30.2', '31.1']
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: purcell/setup-emacs@34c6ded44899fd1bf74d2889558befd1750e61a7
+        with:
+          version: ${{ matrix.emacs }}
+      - name: Install terminal tools and pinned dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y vim less
+          cd "$RUNNER_TEMP"
+          fetch_source() {
+            mkdir "$1"
+            curl -fsSL --retry 3 "https://codeload.github.com/$2/tar.gz/$3" |
+              tar -xz --strip-components=1 -C "$1"
+          }
+          fetch_source compat emacs-compat/compat 90880f81419577e1d3f68424d2a3adf31e6d663e
+          fetch_source evil emacs-evil/evil 008a6cdb12f15e748979a7d1c2f26c34c84dedbf
+          fetch_source ghostel dakra/ghostel c6f24788b5e114ad6569b3943702bd1609617a5e
+          curl -fsSL --retry 3 -o ghostel/lisp/ghostel-module.so \
+            https://github.com/dakra/ghostel/releases/download/v0.63.0/ghostel-module-x86_64-linux.so
+          echo '5358338014ec6d949f33dacee6ecf7392a06ff02634f7f8aaa3060da58c5c3de  ghostel/lisp/ghostel-module.so' | sha256sum -c -
+          curl -fsSL --retry 3 -o hc.tar.gz \
+            https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz
+          echo 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  hc.tar.gz' | sha256sum -c -
+          mkdir bin
+          tar -xzf hc.tar.gz -C bin herdr-core
+          ln -s herdr-core bin/hc
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Byte-compile, check documentation and run ERT with isolated Core sessions
+        run: |
+          emacs --version
+          hc --version
+          test/check.sh -L "$RUNNER_TEMP/ghostel/lisp" -L "$RUNNER_TEMP/compat" -L "$RUNNER_TEMP/evil"

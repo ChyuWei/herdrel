@@ -312,27 +312,18 @@ Architecture, plan, and VT backend benchmarks:
 - [PLAN.md](PLAN.md)
 - [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md)
 
-Run byte-compilation and tests (integration tests use strictly isolated `HC_SESSION` and scratch directories under `/tmp` and never touch your real Core):
+Run the same checks as [GitHub Actions](.github/workflows/test.yml) with a
+module-enabled Emacs, Ghostel and its native module, Compat, Evil, Git, Vim,
+`less`, and `hc` on your system. Pass package directories using `-L`:
 
 ```sh
-# Strict byte-compile check (zero warnings)
-emacs --batch -L . -L /path/to/ghostel -L /path/to/compat \
-  --eval '(setq byte-compile-error-on-warn t)' \
-  -f batch-byte-compile herdrel-*.el herdrel.el && rm -f *.elc
-
-# Unit tests + P1/P2 isolated Core E2E tests
-emacs --batch -L . -L /path/to/ghostel -L /path/to/compat \
-  -l test/herdrel-p0-unit-test.el \
-  -l test/herdrel-p1-test.el \
-  -l test/herdrel-p2-test.el \
-  -l test/herdrel-review-fixes-test.el \
-  -f ert-run-tests-batch-and-exit
-
-# P0 isolated Core integration tests (vim, less, 3 MiB flood, observe)
-emacs --batch -L . -L /path/to/ghostel -L /path/to/compat \
-  -l test/herdrel-p0-integration-test.el \
-  -f ert-run-tests-batch-and-exit
+test/check.sh -L /path/to/ghostel -L /path/to/compat -L /path/to/evil
 ```
+
+The script checks byte-compiler warnings and Checkdoc diagnostics, then runs
+all ERT files against the compiled code. It uses temporary XDG directories and
+isolated Core sessions. The live dual-viewer test requires a Core that advertises
+`size_control`. Check the ERT summary for skipped tests.
 
 ## License
 
