@@ -142,6 +142,18 @@
 ;;; State (`events.subscribe` independent channel NDJSON) tests (P0.2)
 ;;; =====================================================================
 
+(ert-deftest herdrel-state-snapshot-order-and-incremental-create ()
+  "Keep first positions, latest records, and append new terminals after resync."
+  (let ((state (herdrel-state-create))
+        (snapshot '(:seq 5 :terminals [(:address "t2") (:address "box/t1")
+                                     (:address "t2" :title "latest")])))
+    (herdrel-state-apply-snapshot state snapshot t)
+    (should (equal (herdrel-state-order state) '("t2" "box/t1")))
+    (should (equal (plist-get (herdrel-state-terminal state "t2") :title) "latest"))
+    (herdrel-state--apply-event
+     state '(:type "created" :terminal "t3" :data (:address "t3")))
+    (should (equal (herdrel-state-order state) '("t2" "box/t1" "t3")))))
+
 (ert-deftest herdrel-state-cross-frame-ndjson-and-events ()
   "NDJSON event lines survive arbitrary byte splits; all event types update snapshot."
   (let* ((st (herdrel-state-create))

@@ -156,14 +156,17 @@ When LIVE-ONLY is non-nil, include only terminals with state \"live\"."
           (when (or (null prev) (> n prev))
             (puthash address n (herdrel-state-seen-high state))))))))
 
-(defun herdrel-state--put-terminal (state record)
-  "Insert or replace terminal RECORD in STATE, preserving arrival order."
+(defun herdrel-state--put-terminal (state record &optional prepend)
+  "Insert or replace terminal RECORD in STATE, preserving arrival order.
+When PREPEND is non-nil, build snapshot order in reverse for a final pass."
   (when-let* ((addr (plist-get record :address)))
     (let ((copy (copy-sequence record))
           (table (herdrel-state-terminals state)))
       (unless (gethash addr table)
-        (setf (herdrel-state-order state)
-              (nconc (herdrel-state-order state) (list addr))))
+        (if prepend
+            (push addr (herdrel-state-order state))
+          (setf (herdrel-state-order state)
+                (nconc (herdrel-state-order state) (list addr)))))
       (puthash addr copy table)
       copy)))
 
@@ -188,7 +191,8 @@ When MISSED-P is non-nil, treat as a `missed' resync notification."
           (herdrel-state-seq state) seq
           (herdrel-state-resynced state) t)
     (seq-doseq (rec terms)
-      (herdrel-state--put-terminal state rec))
+      (herdrel-state--put-terminal state rec t))
+    (setf (herdrel-state-order state) (nreverse (herdrel-state-order state)))
     (if missed-p
         (progn
           (herdrel-state--emit state 'herdrel-state-missed-hook state seq)
@@ -304,7 +308,7 @@ Returns a plist (:terminals BOOL :docs BOOL :missed BOOL :lines COUNT)."
          (missed-seen nil)
          (line-count 0)
          nl)
-    (while (setq nl (cl-position ?\n buf :start pos))
+    (while (setq nl (string-search "\n" buf pos))
       (let* ((end (if (and (> nl pos) (= (aref buf (1- nl)) ?\r))
                       (1- nl)
                     nl))
