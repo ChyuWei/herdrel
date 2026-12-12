@@ -1428,5 +1428,16 @@
             (should buffer-read-only)))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-ghostel-reject-positional-api-before-core ()
+  "Reject an old bridge before Core opens a channel or starts a process."
+  (cl-letf (((symbol-function 'ghostel-set-size) (lambda (_rows _cols)))
+            ((symbol-function 'herdrel-ensure-connected)
+             (lambda () (ert-fail "Unexpected connection")))
+            ((symbol-function 'herdrel-rpc-request)
+             (lambda (&rest _) (ert-fail "Unexpected RPC"))))
+    (should-error (herdrel-create-terminal) :type 'user-error)
+    (let ((err (should-error (herdrel-vt-attach nil "t7") :type 'user-error)))
+      (should (string-match-p "Ghostel 0\\.65" (error-message-string err))))))
+
 (provide 'herdrel-review-fixes-test)
 ;;; herdrel-review-fixes-test.el ends here

@@ -823,6 +823,7 @@ Returns the terminal buffer."
 ARGV or LINE sets the command, CWD working directory, NAME terminal name,
 GROUP logical group, ON remote machine, TASK initial text, KEEP (default t)
 process retention, and DISPLAY-ACTION placement.  Returns (ADDRESS . BUF)."
+  (herdrel-vt-ensure-ghostel)
   (herdrel-ensure-connected)
   (let* ((sz (herdrel-vt-window-grid-size (selected-window)))
          (facts (herdrel-vt-collect-facts (selected-frame)))

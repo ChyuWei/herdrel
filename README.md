@@ -38,7 +38,7 @@ Send the active region to an agent or review its changes in `diff-mode`.
 
 - **GNU Emacs 28.1+** built with `--with-modules` (Emacs 30+ recommended for built-in `use-package :vc` and native C JSON).
 - **`hc`** (Herdr Core, tested on `0.1.23+`).
-- **`ghostel`** with Bridged Terminal API support (tested on `20261111.2050` / module `0.63.0`).
+- **Ghostel 0.65.0+** with its matching native module. For MELPA snapshots, use a build with the keyword-based Bridged Terminal API.
 
 ## Installation
 
@@ -58,6 +58,9 @@ For all options, defaults, and examples, see [Configuration & Optional Features]
   :after ghostel
   :bind-keymap ("C-c h" . herdrel-command-map))
 ```
+
+If upgrading from an older Ghostel, update the package and restart Emacs.
+Run `M-x ghostel-download-module` if the native module is missing or outdated.
 
 The examples below use `C-c h`. You can change the prefix or omit `:bind-keymap`
 and use `M-x herdrel-menu` instead.

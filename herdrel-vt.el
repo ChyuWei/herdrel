@@ -505,6 +505,18 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
 
 ;;; Ghostel bridged terminal callbacks
 
+(defun herdrel-vt-ensure-ghostel ()
+  "Check the Ghostel bridge before creating or attaching a Core terminal."
+  ;; MELPA uses date-based versions even for builds with the positional API.
+  (unless (and (fboundp 'ghostel-end-terminal)
+               (fboundp 'ghostel-ensure-module)
+               (fboundp 'ghostel-make-terminal)
+               (equal (func-arity #'ghostel-make-terminal) '(1 . many))
+               (fboundp 'ghostel-set-size)
+               (equal (func-arity #'ghostel-set-size) '(1 . 1)))
+    (user-error "Herdrel requires Ghostel 0.65.0+ with the keyword bridge.  Upgrade Ghostel and restart Emacs"))
+  (ghostel-ensure-module))
+
 (defvar herdrel-vt--reply-buffer nil
   "Buffer currently processing Core output or a resize, if any.")
 
@@ -996,6 +1008,7 @@ Optional BUFFER reuses an existing buffer; COLS and ROWS set initial size;
 HISTORY sets requested scrollback; ON-CLOSE/ON-LOST handle stream end.
 OBSERVE attaches read-only (requiring `resize_notifications' when advertised);
 RESUMED joins passively without claiming size ownership."
+  (herdrel-vt-ensure-ghostel)
   (let* ((want-sc (and (not observe) (herdrel-rpc-feature-p conn "size_control")))
          (want-rn (and observe (herdrel-rpc-feature-p conn "resize_notifications")))
          (init-cols (max 1 (or cols 80)))
