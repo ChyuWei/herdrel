@@ -1,17 +1,33 @@
 name: Tests
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
 
 permissions:
   contents: read
 
 jobs:
   test:
+    name: Emacs ${{ matrix.emacs }} / Ghostel ${{ matrix.ghostel }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        emacs: ['30.2', '31.1']
+        include:
+          - emacs: '30.2'
+            ghostel: v0.65.0
+            ref: 9fd6310a71d1eb8a863767452e2fac30f76801fb
+            sha256: d592a06ffc52e8de75686d1ffca291c914746ab5eadfc5acba4b8f38f7af85b7
+          - emacs: '31.1'
+            ghostel: v0.68.0
+            ref: 5e84f96b8c157d407b4dde0e0d53cefd50af9675
+            sha256: 702105178762519de6ff8dab178b9b131610dd9ee0d44626bd0197f121d96536
+          - emacs: '31.1'
+            ghostel: latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -19,7 +35,11 @@ jobs:
       - uses: purcell/setup-emacs@34c6ded44899fd1bf74d2889558befd1750e61a7
         with:
           version: ${{ matrix.emacs }}
-      - name: Install terminal tools and pinned dependencies
+      - name: Install terminal tools and matching Ghostel sources and module
+        env:
+          tag: ${{ matrix.ghostel }}
+          ref: ${{ matrix.ref }}
+          sha: ${{ matrix.sha256 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -33,10 +53,22 @@ jobs:
           }
           fetch_source compat emacs-compat/compat 90880f81419577e1d3f68424d2a3adf31e6d663e
           fetch_source evil emacs-evil/evil 008a6cdb12f15e748979a7d1c2f26c34c84dedbf
-          fetch_source ghostel dakra/ghostel c6f24788b5e114ad6569b3943702bd1609617a5e
+          asset=ghostel-module-x86_64-linux.so
+          if [[ "$tag" == latest ]]; then
+            curl -fsSL --retry 3 https://api.github.com/repos/dakra/ghostel/releases/latest -o release.json
+            tag=$(jq -er '.tag_name' release.json)
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            ref=$tag
+            sha=$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) |
+              .digest | sub("^sha256:"; "")' release.json)
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]]
+          echo "Testing Ghostel $tag ($ref)"
+          fetch_source ghostel dakra/ghostel "$ref"
           curl -fsSL --retry 3 -o ghostel/ghostel-module.so \
-            https://github.com/dakra/ghostel/releases/download/v0.63.0/ghostel-module-x86_64-linux.so
-          echo '5358338014ec6d949f33dacee6ecf7392a06ff02634f7f8aaa3060da58c5c3de  ghostel/ghostel-module.so' | sha256sum -c -
+            "https://github.com/dakra/ghostel/releases/download/$tag/$asset"
+          echo "$sha  ghostel/ghostel-module.so" | sha256sum -c -
+          echo "${tag#v}" > ghostel/ghostel-module.version
           curl -fsSL --retry 3 -o hc.tar.gz \
             https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz
           echo 'c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d  hc.tar.gz' | sha256sum -c -
