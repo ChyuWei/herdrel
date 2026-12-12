@@ -834,7 +834,7 @@ visible window, marks it dirty and defers rendering until next display."
     (herdrel-agents--render)))
 
 (defun herdrel-agents--cleanup ()
-  "Cancel periodic duration timer when `*herdrel-agents*' is killed."
+  "Cancel the duration timer when leaving Agents mode or killing the buffer."
   (when herdrel-agents--age-timer
     (cancel-timer herdrel-agents--age-timer)
     (setq herdrel-agents--age-timer nil)))
@@ -948,6 +948,7 @@ Press `?' for a menu.
   (setq-local herdrel-agents--dirty nil)
   (add-hook 'herdrel-ui-refresh-hook #'herdrel-agents-refresh)
   (add-hook 'pre-redisplay-functions #'herdrel-agents--on-pre-redisplay nil t)
+  (add-hook 'change-major-mode-hook #'herdrel-agents--cleanup nil t)
   (add-hook 'kill-buffer-hook #'herdrel-agents--cleanup nil t)
   (unless herdrel-agents--age-timer
     (setq herdrel-agents--age-timer (run-with-timer 30 30 #'herdrel-agents-refresh))))

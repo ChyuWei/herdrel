@@ -1349,6 +1349,22 @@
               (should-not herdrel-agents--dirty)))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
+(ert-deftest herdrel-agents-refresh-timer-lifetime ()
+  "Cancel each refresh timer on mode reinitialization, mode change or kill."
+  (let ((buf (generate-new-buffer " *herdrel-agents-timer*"))
+        timers)
+    (unwind-protect
+        (with-current-buffer buf
+          (dolist (exit '(herdrel-agents-mode fundamental-mode kill-buffer))
+            (unless (derived-mode-p 'herdrel-agents-mode)
+              (herdrel-agents-mode))
+            (push herdrel-agents--age-timer timers)
+            (should (memq (car timers) timer-list))
+            (funcall exit)
+            (should-not (memq (car timers) timer-list))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (mapc #'cancel-timer timers))))
+
 (ert-deftest herdrel-fix-26-per-agent-osc52-allowlist ()
   "`herdrel-vt-osc52-agents' enables `ghostel-enable-osc52' only for allowlisted agents."
   (let* ((orig-global ghostel-enable-osc52)
