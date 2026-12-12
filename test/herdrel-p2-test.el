@@ -150,6 +150,7 @@
     (should normal-map)
     (should (eq (lookup-key normal-map (kbd "D")) #'herdrel-kill))
     (should (eq (lookup-key normal-map (kbd "n")) #'herdrel-agents-run))
+    (should (eq (lookup-key normal-map (kbd "N")) #'herdrel-duplicate))
     (should (eq (lookup-key normal-map (kbd "a")) #'herdrel-agents-toggle-all))
     (should (eq (lookup-key normal-map (kbd "f")) #'herdrel-agents-toggle-finished))
     (should (eq (lookup-key normal-map (kbd "gG")) #'herdrel-agents-filter-group))

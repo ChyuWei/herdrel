@@ -129,6 +129,13 @@ Group empty to skip grouping. Pinned rows use the terminal's own machine or
 group. The Pinned heading and blank lines have no defaults. These shortcuts
 are independent of `herdrel-run-inherit-machine`.
 
+Press **`N`** on a terminal row in Agents or List, or run **`M-x herdrel-duplicate`**
+in a terminal buffer, to start another terminal on the same machine and in
+the same group. Herdrel uses the foreground working directory, falls back
+to the launch directory, and stops if neither is available. Enter a new
+command or press **`RET`** for the default shell. The original process,
+history and pin stay with the original terminal.
+
 ### 3. Draft prompts and send code from any buffer
 
 - Select a code region in any source buffer and run **`M-x herdrel-send-region`** (`C-c h w`) to send the snippet with relative path, line range (`L12-L34`), and Markdown code fence (use `C-u` to prepend an instruction).

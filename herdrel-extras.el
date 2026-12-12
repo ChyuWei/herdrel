@@ -753,6 +753,7 @@ terminals reads via Core `file.read'."
                 ("gG" . ,#'herdrel-agents-filter-group)
                 ("m" . ,#'herdrel-set-group)
                 ("n" . ,#'herdrel-agents-run)
+                ("N" . ,#'herdrel-duplicate)
                 ("t" . ,#'herdrel-run-template)
                 ("p" . ,#'herdrel-toggle-pin)
                 ("u" . ,#'herdrel-mark-unread-command)

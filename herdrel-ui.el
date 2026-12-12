@@ -914,6 +914,7 @@ visible window, marks it dirty and defers rendering until next display."
      ("G"     . ,#'herdrel-agents-filter-group)
      ("m"     . ,#'herdrel-set-group)
      ("n"     . ,#'herdrel-agents-run)
+     ("N"     . ,#'herdrel-duplicate)
      ("t"     . ,#'herdrel-run-template)
      ("p"     . ,#'herdrel-toggle-pin)
      ("u"     . ,#'herdrel-mark-unread-command)
@@ -1151,6 +1152,33 @@ A prefix argument always prompts.  Lisp calls use their MACHINE argument."
           (if (length= (delete-dups matches) 1) (car matches)
             (herdrel-ui--read-run-machine))))))))
 
+(defun herdrel-ui--read-command (machine)
+  "Read a command for MACHINE, returning nil for the default shell."
+  (herdrel--nonempty
+   (read-string (if machine (format "Command on %s (empty for default shell): " machine)
+                  "Command (empty for default shell): "))))
+
+;;;###autoload
+(defun herdrel-duplicate ()
+  "Start a new terminal in the current terminal's machine, group and directory.
+Use the terminal row at point or the current VT buffer.  Prompt only
+for a new command, leaving it empty for the default shell."
+  (interactive)
+  (herdrel-ensure-connected)
+  (let* ((address (if (derived-mode-p 'herdrel-agents-mode)
+                      (get-text-property (line-beginning-position) 'herdrel-address)
+                    (herdrel--current-buffer-address)))
+         (record (and address herdrel--state (herdrel-state-terminal herdrel--state address)))
+         (cwd (herdrel-terminal-cwd record))
+         (machine (herdrel-address-machine address)))
+    (unless record
+      (user-error "Select a terminal row or switch to a current Herdrel terminal"))
+    (unless cwd
+      (user-error "No working directory reported for %s" address))
+    (herdrel-create-terminal :on machine :cwd cwd
+                             :group (herdrel-terminal-field record 'group)
+                             :line (herdrel-ui--read-command machine))))
+
 ;;;###autoload
 (defun herdrel-run (&optional machine group)
   "Start a new Herdr Core terminal on MACHINE, or locally if nil.
@@ -1170,9 +1198,7 @@ argument, choose the machine explicitly, leaving it empty for local."
                                    (expand-file-name "~/")
                                  default-directory)
                                nil t))
-   :line (herdrel--nonempty
-          (read-string (if machine (format "Command on %s (empty for default shell): " machine)
-                         "Command (empty for default shell): ")))
+   :line (herdrel-ui--read-command machine)
    :group (or (herdrel--nonempty group)
               (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): ")))))
 
@@ -1514,6 +1540,7 @@ Bind it to your preferred prefix, e.g.:
     ("F" "Find file" herdrel-find-file)]
    ["Lifecycle"
     ("n" "New terminal" herdrel-agents-run)
+    ("N" "Duplicate terminal" herdrel-duplicate)
     ("t" "New from template" herdrel-run-template)
     ("i" "Interrupt" herdrel-interrupt)
     ("k" "Kill terminal" herdrel-kill)

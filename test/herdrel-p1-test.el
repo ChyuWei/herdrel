@@ -74,6 +74,38 @@
             (should-not (plist-get args :on))
             (should-not (file-remote-p (plist-get args :cwd)))))))))
 
+(ert-deftest herdrel-duplicate-context ()
+  "Copy launch context from a row or VT without replaying the command."
+  (let ((herdrel--state (herdrel-state-create))
+        (herdrel-run-inherit-machine nil)
+        (prompts nil))
+    (dolist (rec '((:address "box/t2" :cwd "/start" :foreground (:cwd "/app")
+                    :labels (:herdrel.group "backend" :herdr.pinned "1"))
+                   (:address "t1" :cwd "/local")
+                   (:address "t3")))
+      (puthash (plist-get rec :address) rec (herdrel-state-terminals herdrel--state)))
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel-create-terminal) #'list)
+              ((symbol-function 'read-string)
+               (lambda (prompt &rest _) (push prompt prompts) (if (cdr prompts) "" "claude"))))
+      (with-temp-buffer
+        (herdrel-agents-mode)
+        (let ((inhibit-read-only t))
+          (insert "Heading\n" (propertize "Remote" 'herdrel-address "box/t2")))
+        (should (equal (call-interactively (key-binding (kbd "N")))
+                       '(:on "box" :cwd "/app" :group "backend" :line "claude")))
+        (should (string-match-p "box" (car prompts)))
+        (goto-char (point-min))
+        (should-error (herdrel-duplicate) :type 'user-error))
+      (with-temp-buffer
+        (setq-local herdrel-vt--address "t1")
+        (should (equal (call-interactively #'herdrel-duplicate)
+                       '(:on nil :cwd "/local" :group nil :line nil)))
+        (dolist (address '("t3" "missing"))
+          (setq-local herdrel-vt--address address)
+          (should-error (herdrel-duplicate) :type 'user-error)))
+      (should (length= prompts 2)))))
+
 (ert-deftest herdrel-overview-run-at-point ()
   "Select a single launch default from a heading or terminal in each view."
   (let ((herdrel--state (herdrel-state-create))
@@ -366,6 +398,22 @@
                             (herdrel-terminal-unread-p rec)
                             (equal (herdrel-terminal-display-name rec) "renamed-agent"))))
                    4.0))
+          ;; Duplicate a pinned VT into a separate, unpinned Core terminal.
+          (let* ((pair (with-current-buffer vt-buf
+                         (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "sleep 5")))
+                           (herdrel-duplicate))))
+                 (copy (car pair)))
+            (unwind-protect
+                (progn
+                  (should-not (equal copy addr))
+                  (should (herdrel-p1-test--wait-until
+                           (lambda ()
+                             (let ((rec (herdrel-state-terminal herdrel--state copy)))
+                               (and rec (equal (herdrel-terminal-group rec) "agents")
+                                    (file-equal-p (plist-get rec :cwd) repo-dir)
+                                    (not (herdrel-terminal-pinned-p rec))))))))
+              (when (buffer-live-p (cdr pair)) (kill-buffer (cdr pair)))
+              (ignore-errors (herdrel-kill-terminal copy))))
           ;; Unpin removes `herdr.pinned`.
           (herdrel-set-pinned addr nil)
           (should (herdrel-p1-test--wait-until
