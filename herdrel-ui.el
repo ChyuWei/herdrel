@@ -27,9 +27,10 @@
 (declare-function herdrel-send-region "herdrel-extras" (beg end address &optional instruction))
 (declare-function herdrel-compose "herdrel-extras" (&optional address))
 (declare-function herdrel-put-file "herdrel-extras" (address local-file &optional insert-path))
-(declare-function herdrel-project-run "herdrel-extras" ())
+(declare-function herdrel-project-run "herdrel-extras" (&optional line))
 (declare-function herdrel-project-switch "herdrel-extras" ())
 (declare-function herdrel-project-list "herdrel-extras" ())
+(declare-function herdrel-project-run-agent "herdrel-extras" ())
 
 ;;; Faces (using standard built-in inheritances)
 
@@ -1424,6 +1425,7 @@ For unmapped remote machines, read files through Core in read-only mode."
      ("S" . ,#'herdrel-send) ("w" . ,#'herdrel-send-region) ("C" . ,#'herdrel-compose)
      ("U" . ,#'herdrel-put-file) ("j" . ,#'herdrel-project-switch)
      ("J" . ,#'herdrel-project-run) ("L" . ,#'herdrel-project-list)
+     ("K" . ,#'herdrel-project-run-agent)
      ("i" . ,#'herdrel-interrupt) ("k" . ,#'herdrel-kill) ("x" . ,#'herdrel-rm)
      ("R" . ,#'herdrel-rename) ("P" . ,#'herdrel-toggle-pin)
      ("u" . ,#'herdrel-mark-unread-command) ("g" . ,#'herdrel-set-group)
@@ -1488,6 +1490,7 @@ Bind it to your preferred prefix, e.g.:
     ("a" "Next needing attention" herdrel-next-attention)
     ("j" "Project switch" herdrel-project-switch)
     ("J" "Project new terminal" herdrel-project-run)
+    ("K" "Project new agent" herdrel-project-run-agent)
     ("L" "Project list" herdrel-project-list)
     ("n" "Next terminal" herdrel-next)
     ("p" "Previous terminal" herdrel-prev)]
