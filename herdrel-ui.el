@@ -1106,22 +1106,60 @@ Press `?' for an interactive keybinding menu.
 
 ;;; Interactive commands: terminal lifecycle
 
+(defcustom herdrel-run-inherit-machine t
+  "When non-nil, interactive `herdrel-run' inherits the buffer's machine.
+Use the terminal address in Herdrel buffers.  In other remote buffers,
+match the TRAMP prefix against `herdrel-machine-tramp-alist' and prompt
+if the match is missing or ambiguous.  Ignore the Agents and List views.
+A prefix argument always prompts.  Lisp calls use their MACHINE argument."
+  :type 'boolean
+  :group 'herdrel)
+
+(defun herdrel-ui--read-run-machine ()
+  "Prompt for a Core machine, returning nil for local execution."
+  (herdrel-refresh-machines)
+  (herdrel--nonempty
+   (completing-read "Machine (empty for local): "
+                    (cons "" (mapcar (lambda (m) (plist-get m :name)) herdrel--machines))
+                    nil t)))
+
+(defun herdrel-ui--run-machine ()
+  "Choose the interactive launch machine from the current buffer."
+  (cond
+   (current-prefix-arg (herdrel-ui--read-run-machine))
+   ((or (not herdrel-run-inherit-machine) (derived-mode-p 'herdrel-agents-mode)) nil)
+   (t
+    (if-let* ((address (herdrel--current-buffer-address)))
+        (herdrel-address-machine address)
+      (when-let* ((prefix (file-remote-p default-directory)))
+        (let ((matches (cl-loop for (machine . target) in herdrel-machine-tramp-alist
+                                when (and (herdrel--nonempty machine)
+                                          (equal prefix (string-remove-suffix "/" target)))
+                                collect machine)))
+          (if (length= (delete-dups matches) 1) (car matches)
+            (herdrel-ui--read-run-machine))))))))
+
 ;;;###autoload
 (defun herdrel-run (&optional machine)
-  "Start a new Herdr Core terminal (with prefix arg, select remote MACHINE)."
+  "Start a new Herdr Core terminal on MACHINE, or locally if nil.
+Interactively, respect `herdrel-run-inherit-machine'.  With a prefix
+argument, choose the machine explicitly, leaving it empty for local."
   (interactive
-   (list (when current-prefix-arg
-           (herdrel-ensure-connected)
-           (herdrel-refresh-machines)
-           (herdrel--nonempty
-            (completing-read "Machine (empty for local): "
-                             (cons "" (mapcar (lambda (m) (plist-get m :name)) herdrel--machines))
-                             nil t)))))
+   (progn
+     (herdrel-ensure-connected)
+     (list (herdrel-ui--run-machine))))
   (herdrel-ensure-connected)
   (herdrel-create-terminal
    :on machine
-   :cwd (unless machine (read-directory-name "Working directory: " default-directory nil t))
-   :line (herdrel--nonempty (read-string "Command (empty for default shell): "))
+   :cwd (unless machine
+          (read-directory-name "Working directory: "
+                               (if (file-remote-p default-directory)
+                                   (expand-file-name "~/")
+                                 default-directory)
+                               nil t))
+   :line (herdrel--nonempty
+          (read-string (if machine (format "Command on %s (empty for default shell): " machine)
+                         "Command (empty for default shell): ")))
    :group (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): "))))
 
 ;;;###autoload

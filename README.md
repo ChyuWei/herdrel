@@ -65,7 +65,7 @@ Run `M-x ghostel-download-module` if the native module is missing or outdated.
 The examples below use `C-c h`. You can change the prefix or omit `:bind-keymap`
 and use `M-x herdrel-menu` instead.
 
-**Start a terminal** with `M-x herdrel-run`. Choose a working directory, enter
+**Start a terminal** with `M-x herdrel-run`. Choose a directory for local runs, enter
 a command such as `codex` (or leave it blank for a shell), and optionally pick a group.
 Herdrel connects to Core automatically.
 
@@ -136,7 +136,8 @@ Inside any Git repository or worktree:
 ### 5. Remote machines, files & uploads
 
 - **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `D` forget, `n` run terminal on machine).
-- **`C-u M-x herdrel-run`** (`C-u C-c h r`) starts a terminal on a chosen remote machine.
+- **`M-x herdrel-run`** inherits the current Herdrel terminal's machine or a uniquely mapped TRAMP machine. The command prompt shows the remote target. In Agents and List, `n` still starts locally regardless of the selected row.
+- **`C-u M-x herdrel-run`** (`C-u C-c h r`) overrides inheritance. Choose a Core machine or leave the selection empty to run locally.
 - **`M-x herdrel-diff`** (`C-c h d`) runs `git diff` via Core `machine.exec` and opens `diff-mode` for both local and remote terminals.
 - **`M-x herdrel-find-file`** (`C-c h f`) opens local files natively, mapped remote machines via TRAMP, or unmapped remote files read-only via Core `file.read`.
 - **`M-x herdrel-put-file`** (`C-c h U`) — or dragging/pasting files into a terminal — uploads via `terminal.put_*` and inserts the remote path.
@@ -213,6 +214,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-project-auto-group` | `t` | Auto-tag `herdrel-project-run` terminals with the project name |
 | `herdrel-agent-command` | `"opencode"` | Command started by `herdrel-project-run-agent` (empty string for a plain shell) |
 | `herdrel-mode-line-show-when-idle` | `nil` | Show `[H:0]` in `herdrel-mode-line-mode` when no agents are active/unread |
+| `herdrel-run-inherit-machine` | `t` | Inherit the current buffer’s machine for interactive `herdrel-run`. Set to `nil` to default to local execution. |
 | `herdrel-machine-tramp-alist` | `nil` | Optional `(MACHINE . "/ssh:host:")` mapping for remote TRAMP cwd & editing |
 | `herdrel-put-chunk-size` | `524288` (512 KiB) | Chunk size for `terminal.put_chunk` uploads (Core max 1 MiB) |
 | `herdrel-evil-setup` | `t` | Install non-conflicting Evil bindings when `evil` is loaded |
@@ -350,6 +352,16 @@ list replaces the built-in aliases for that entry. Top-level `shells` and
         '(("devbox" . "/ssh:devbox:")
           ("gpu"    . "/ssh:user@gpu.internal:")))
 ```
+
+With this mapping, running `M-x herdrel-run` from a file under
+`/ssh:devbox:/srv/app/` selects the Core machine `devbox`. Only the machine
+is inherited. The remote terminal starts in its usual directory. If no
+mapping matches the TRAMP prefix, or several machines match, Herdrel asks
+you to choose. It never registers a new machine.
+
+Set `(setq herdrel-run-inherit-machine nil)` to disable automatic selection.
+Lisp calls such as `(herdrel-run "devbox")` always use the supplied machine.
+Project and template commands keep their existing behavior.
 
 **Custom hook on agent status transitions**
 
