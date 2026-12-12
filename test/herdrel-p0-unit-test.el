@@ -65,15 +65,44 @@
                 (setq lost-called payload)
               (push payload seen)
               (when (equal payload "first")
-                ;; Reentrantly feed another frame while still inside drain!
                 (herdrel-transport-feed-bytes
-                 tr (herdrel-transport-encode-frame 3 herdrel-frame-data "second"))))))
+                 tr (herdrel-transport-encode-frame 3 herdrel-frame-data "second"))
+                (push :first-done seen)))))
     (herdrel-transport-feed-bytes
      tr (herdrel-transport-encode-frame 3 herdrel-frame-data "first"))
-    (should (equal (nreverse seen) '("first" "second")))
+    (should (equal (nreverse seen) '("first" :first-done "second")))
     (herdrel-transport-close tr "eof")
     (should (equal lost-called "eof"))
     (should-not (herdrel-transport-live-p tr))))
+
+(ert-deftest herdrel-transport-partial-frame-before-complete-looking-payload ()
+  "A payload that looks like a frame still belongs to its buffered header."
+  (let* (seen
+         (tr (herdrel-transport-start :send-fn #'ignore
+                                      :on-channel0 (lambda (data) (push data seen))))
+         (inner (herdrel-transport-encode-frame 0 herdrel-frame-data "inner"))
+         (outer (herdrel-transport-encode-frame 0 herdrel-frame-data inner)))
+    (herdrel-transport-set-framed tr)
+    (herdrel-transport-feed-bytes tr (substring outer 0 herdrel-frame-header-size))
+    (herdrel-transport-feed-bytes tr inner)
+    (should (equal seen (list inner)))
+    (herdrel-transport-close tr)))
+
+(ert-deftest herdrel-transport-glued-frames-before-reentrant-input ()
+  "Finish the current chunk before processing input queued by its callback."
+  (let (seen tr)
+    (cl-flet ((frame (s) (herdrel-transport-encode-frame 0 herdrel-frame-data s)))
+      (setq tr (herdrel-transport-start
+                :send-fn #'ignore
+                :on-channel0 (lambda (s)
+                               (push s seen)
+                               (when (equal s "A")
+                                 (herdrel-transport-feed-bytes tr (frame "C"))
+                                 (push :done seen)))))
+      (herdrel-transport-set-framed tr)
+      (herdrel-transport-feed-bytes tr (concat (frame "A") (frame "B")))
+      (should (equal (nreverse seen) '("A" :done "B" "C")))
+      (herdrel-transport-close tr))))
 
 ;;; =====================================================================
 ;;; RPC (`jsonrpc-connection' subclass) tests (P0.2)
