@@ -26,11 +26,25 @@
 (require 'jsonrpc)
 (require 'herdrel-transport)
 
-(defcustom herdrel-rpc-log-events nil
-  "When non-nil, log RPC traffic in the visible `*herdrel events*' buffer.
-This setting takes effect on the next connection."
-  :type 'boolean
+(defcustom herdrel-rpc-log-size 200000
+  "Maximum number of characters in the hidden RPC events buffer.
+Set to zero to disable logging on the next connection.  Use
+`herdrel-show-events' to inspect recorded events."
+  :type '(restricted-sexp :tag "Characters" :match-alternatives (natnump))
   :group 'herdrel)
+
+(defun herdrel-rpc--events-buffer-name (name)
+  "Return the hidden events buffer name for connection NAME."
+  (format " *%s events*" name))
+
+;;;###autoload
+(defun herdrel-show-events ()
+  "Display recorded RPC events, even after a disconnect."
+  (interactive)
+  (let ((buffer (get-buffer (herdrel-rpc--events-buffer-name "herdrel"))))
+    (unless (and buffer (> (buffer-size buffer) 0))
+      (user-error "No recorded Herdrel RPC events"))
+    (pop-to-buffer buffer)))
 
 (defun herdrel-rpc-empty-object ()
   "Return an empty JSON object suitable for `json-serialize' (encodes as `{}`)."
@@ -67,14 +81,16 @@ This setting takes effect on the next connection."
 ;;; Mandatory & optional `jsonrpc-connection' generic methods
 
 (cl-defmethod jsonrpc--events-buffer ((conn herdrel-rpc-connection))
-  "Return the events buffer for CONN, hidden when logging is disabled."
-  ;; jsonrpc runs event hooks in a buffer even with :size 0.
+  "Return the hidden RPC events buffer for CONN."
   (let ((buffer (cl-call-next-method)))
-    (if (or (buffer-live-p buffer)
-            (not (eql 0 (plist-get (slot-value conn '-events-buffer-config) :size))))
+    (if (buffer-live-p buffer)
         buffer
-      (setf (jsonrpc--events-buffer conn)
-            (get-buffer-create (format " *%s events*" (jsonrpc-name conn)))))))
+      (with-current-buffer
+          (get-buffer-create (herdrel-rpc--events-buffer-name (jsonrpc-name conn)))
+        (if (fboundp 'jsonrpc-events-mode)
+            (jsonrpc-events-mode)
+          (special-mode))
+        (setf (jsonrpc--events-buffer conn) (current-buffer))))))
 
 (cl-defmethod jsonrpc-connection-send ((conn herdrel-rpc-connection)
                                        &rest args
@@ -198,9 +214,7 @@ Uses ID, METHOD, RESULT-SUPPLIED-P, and ERROR to encode the JSON-RPC frame."
 
 (cl-defun herdrel-rpc-make-connection
     (&key name command on-disconnect send-fn
-          (events-buffer-config (if herdrel-rpc-log-events
-                                    '(:size 200000 :format full)
-                                  '(:size 0))))
+          (events-buffer-config (list :size herdrel-rpc-log-size :format 'full)))
   "Create a `herdrel-rpc-connection' bound to a fresh `herdrel-transport'.
 NAME, COMMAND, ON-DISCONNECT, and SEND-FN are passed to
 `herdrel-transport-start'; EVENTS-BUFFER-CONFIG configures `jsonrpc' logging.

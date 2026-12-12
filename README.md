@@ -169,7 +169,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-hc-executable` | `nil` | Path to `hc` binary (`nil` auto-detects `exec-path`, then `~/.local/bin/hc`) |
 | `herdrel-kill-buffer-on-exit` | `nil` | Keep the buffer (`nil`), kill it on exit code zero (`'success`), or kill it whenever Core marks the terminal finished (`t`). Disconnects and pending restarts keep the buffer open. |
 | `herdrel-auto-reconnect` | `t` | Automatically reconnect and reattach open buffers after an unexpected drop |
-| `herdrel-rpc-log-events` | `nil` | Set to `t` before connecting to log RPC traffic in `*herdrel events*`. By default the internal events buffer is hidden and logging is off. |
+| `herdrel-rpc-log-size` | `200000` | Maximum characters in the hidden RPC log. Set to `0` before connecting to stop recording. View recorded events with `M-x herdrel-show-events`. |
 | `herdrel-reconnect-delays` | `'(1 2 4 8 15 30)` | Backoff schedule (seconds) for reconnect attempts |
 | `herdrel-document-name` | `"herdrel"` | Core document name for logical groups (never set to `"herdr-app"`) |
 | `herdrel-default-env` | `(:TERM "xterm-256color" :COLORTERM "truecolor" :TERM_PROGRAM "herdr")` | Default environment variables passed to `terminal.run` (`COLORFGBG` is auto-added from theme background) |
