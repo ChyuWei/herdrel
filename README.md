@@ -4,16 +4,18 @@
 
 **A native Emacs frontend for [Herdr Core](https://github.com/herdrdev/herdr-core).**
 
-Manage AI coding agents and persistent terminal sessions across projects.
+Run coding agents and shell commands in persistent terminals from Emacs.
 
-Track Claude Code, Codex, and Pi in one buffer. Jump to an agent that needs your
-input, send it the active region, or review its workspace with `git diff`.
-Herdr Core manages the PTYs and processes, so you can quit Emacs and reattach
-to the same running sessions when you return.
+Herdr Core (`hc`) keeps those terminals running even after you quit Emacs.
+Agents can use `hc` to start other agents, delegate tasks, and get results back.
+
+With Herdrel, you can follow agents and their sub-agents in one Emacs buffer,
+jump to a terminal that needs your input, and take over at any time.
+Send the active region to an agent or review its changes in `diff-mode`.
 
 ![Herdrel groups four live terminals by workspace above search.js, with Pi's suggested fix on the right](docs/showcase/agent-workspace.jpg)
 
-*Claude Code needs input in Atlas API while Pi reviews a search bug in Orbit Web.*
+*In Orbit Web, one Pi session suggests a fix for a search bug while another works on regression tests.*
 
 ## Features
 
@@ -42,9 +44,10 @@ to the same running sessions when you return.
 
 Follow the [Herdr Core installation instructions](https://github.com/herdrdev/herdr-core#install)
 for your platform, then run `hc --version` in a shell to verify the installation.
-You only need Core (`hc`) to run Herdrel. The Herdr desktop app is optional.
+The Herdr desktop app is optional.
 
-On Emacs 30+, install [Ghostel](https://github.com/dakra/ghostel) and Herdrel with `use-package`:
+On Emacs 30+, use this minimal `use-package` setup for [Ghostel](https://github.com/dakra/ghostel) and Herdrel.
+For all options, defaults, and examples, see [Configuration & Optional Features](#configuration--optional-features).
 
 ```elisp
 (use-package ghostel
@@ -53,30 +56,19 @@ On Emacs 30+, install [Ghostel](https://github.com/dakra/ghostel) and Herdrel wi
 (use-package herdrel
   :vc (:url "https://github.com/ChyuWei/herdrel.git" :rev :newest)
   :after ghostel
-  :bind-keymap ("C-c h" . herdrel-command-map)
-  :custom
-  ;; Optional: open `herdrel-agents' and `herdrel-list' in a centered child-frame popup
-  ;; (herdrel-ui-popup-child-frame t)
-  ;; Optional: play bundled Herdr App attention sounds on turn completion / blocked
-  ;; (herdrel-notify-sound t)
-  ;; Optional: map remote Core machines to TRAMP prefixes for writable remote editing.
-  ;; (herdrel-machine-tramp-alist '(("devbox" . "/ssh:devbox:")))
-  (herdrel-auto-reconnect t)
-  :config
-  ;; Optional: show live agent counts in `global-mode-string' (e.g. [H:1! 2✓])
-  (herdrel-mode-line-mode 1)
-  ;; Optional: desktop notifications when background agents block or finish a turn
-  (herdrel-notify-mode 1))
+  :bind-keymap ("C-c h" . herdrel-command-map))
 ```
 
-`herdrel` never binds any global keys by default; bind `herdrel-command-map` to whichever prefix you prefer (or invoke commands via `M-x herdrel-menu`).
+The examples below use `C-c h`. You can change the prefix or omit `:bind-keymap`
+and use `M-x herdrel-menu` instead.
 
 **Start a terminal** with `M-x herdrel-run`. Choose a working directory, enter
 a command such as `codex` (or leave it blank for a shell), and optionally pick a group.
 Herdrel connects to Core automatically.
 
-**Already have a running terminal?** Run `M-x herdrel-list` and press `RET` on
-its row to attach. Use `M-x herdrel-agents` for the agent overview.
+**Already using Herdr Core or the Herdr app?** Run `M-x herdrel-list` and press
+`RET` on a terminal to attach. Herdrel can only attach to terminals managed by
+Core. Use `M-x herdrel-agents` for the agent overview.
 
 ## Lifecycle & Design
 
