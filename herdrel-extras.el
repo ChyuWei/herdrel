@@ -1,6 +1,7 @@
 ;;; herdrel-extras.el --- Emacs ecosystem integrations for herdrel (P2) -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 

@@ -1,6 +1,7 @@
 ;;; herdrel.el --- Native Emacs frontend for Herdr Core -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Author: ChyuWei
 ;; Version: 0.1.0
 ;; URL: https://github.com/ChyuWei/herdrel

@@ -1,6 +1,7 @@
 ;;; herdrel-rpc.el --- jsonrpc-connection subclass for Herdr Core channel 0 -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 

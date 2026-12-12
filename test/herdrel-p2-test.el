@@ -1,5 +1,7 @@
 ;;; herdrel-p2-test.el --- Unit and isolated Core E2E tests for P2 extras -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;;; Code:
 
 (require 'ert)

@@ -1,6 +1,7 @@
 ;;; herdrel-transport.el --- Framed binary transport over `hc connect' -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 

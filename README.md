@@ -1,33 +1,36 @@
 # herdrel
 
-Native Emacs frontend for [Herdr Core](https://github.com/herdrdev/herdr-core).
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**Herdr Core** owns PTYs, process lifetimes, raw terminal streams, OSC 7501 agent status, and remote machines. **Emacs** owns buffers, windows, navigation, and editing workflows. `herdrel` is written in 100% pure Emacs Lisp, talking to a single long-lived `hc connect` binary pipe and delegating terminal rendering to [`ghostel`](https://github.com/dakra/ghostel) (`libghostty-vt`).
+**A native Emacs frontend for [Herdr Core](https://github.com/herdrdev/herdr-core).**
+
+Manage AI coding agents and persistent terminal sessions across projects.
+
+Track Claude Code, Codex, and Pi in one buffer. Jump to an agent that needs your
+input, send it the active region, or review its workspace with `git diff`.
+Herdr Core manages the PTYs and processes, so you can quit Emacs and reattach
+to the same running sessions when you return.
+
+![Herdrel groups four live terminals by workspace above search.js, with Pi's suggested fix on the right](docs/showcase/agent-workspace.jpg)
+
+*Claude Code needs input in Atlas API while Pi reviews a search bug in Orbit Web.*
 
 ## Features
 
-- **Decoupled lifecycles**
-  - Deleting a window hides the view; killing a buffer silently detaches (`CLOSE`).
-  - Quitting Emacs leaves all Core terminals running; ending a program requires an explicit kill command.
-- **Single long-lived framed connection**
-  - Multiplexes channel-0 JSON-RPC (custom `jsonrpc-connection` subclass), an independent `events.subscribe` stream, and terminal attach streams over one `hc connect` pipe.
-  - Chunked FIFO backpressure and batched `CREDIT` flow control keep Emacs responsive under heavy output.
-- **Native `libghostty-vt` rendering via `ghostel`**
-  - Bridged Terminal API (zero local subprocesses per terminal) with source-level `AUTOMATIC_INPUT` separation.
-  - WCAG 2.1 minimum-contrast adaptation for light and dark Emacs themes (`herdrel-vt-minimum-contrast`).
-  - Main-screen `'grow-only` height resize policy with automatic alt-screen size sync (`vim`/`less`/`htop`).
-  - Streaming cursor suppression and Evil cursor-refresh guard (`herdrel-vt-hide-cursor-while-streaming`).
-- **Agent-first navigation & views**
-  - Unified Herdr App-style grouped overview (`herdrel-agents` defaults to live agents; `herdrel-list` opens the same view with `:all t` for all terminals & CLI shells plus terminal addresses), with Priority / Workspace grouping, foldable sub-agents, urgency bubbling, group/finished filters, and relative durations.
-  - Optional built-in `child-frame` floating popups (`herdrel-ui-popup-child-frame`) and configurable terminal opening mode (`herdrel-open-terminal-display`).
-  - Metadata-rich `completing-read` (`herdrel-switch`), one-key jump to urgent/unread agents (`herdrel-next-attention`), and cross-client `herdr.seen` / `herdr.pinned` sync.
-- **Editor ↔ Agent workflows**
-  - Send annotated code regions (`herdrel-send-region`) or draft multi-line prompts in a dedicated compose buffer (`herdrel-compose`).
-  - Inspect local/remote `git diff` in `diff-mode` (`herdrel-diff`) and upload files via `terminal.put_*` (`herdrel-put-file`).
-- **Emacs ecosystem native**
-  - Respects `display-buffer-alist` (no `tab-bar` lock-in) with dynamic agent-aware buffer names (`*herdrel: agy (t1)*`, preserving manual renames).
-  - Syncs `default-directory` from `foreground.cwd`, with `project.el`, `bookmark.el`, `desktop.el`, `global-mode-string`, and optional TRAMP / Evil support.
-  - Built-in `notifications.el` alerts plus optional Herdr App completion/blocked attention sounds (`herdrel-notify-sound`).
+- **Agent dashboard** — Group sessions by priority or workspace, fold sub-agents, and jump to the next agent waiting for input.
+- **Persistent sessions** — Close a buffer or quit Emacs, then reattach to the same running terminal later.
+- **Code and prompts** — Send a region with its file name and line numbers, draft a prompt in a Compose buffer, and review changes in `diff-mode`.
+- **Remote work** — Start terminals on remote machines, upload files, and edit remote files through TRAMP.
+- **Emacs integration** — Switch sessions with `completing-read`, filter by project, and follow agent activity in the mode line or through desktop notifications.
+
+## Technical Highlights
+
+- **Session ownership** — Herdr Core owns PTYs and processes. Herdrel maps terminals to Emacs buffers and respects `display-buffer-alist` for window placement.
+- **Multiplexed transport** — One long-lived `hc connect` pipe carries JSON-RPC on channel 0, with separate channels for events and terminal streams.
+- **Native JSON-RPC** — Herdrel subclasses Emacs's built-in `jsonrpc-connection` in Emacs Lisp to work with Core's binary framing.
+- **Flow control** — Herdrel drains terminal output in bounded FIFO batches, yields to the Emacs event loop, and returns `CREDIT` only after the renderer consumes the bytes.
+- **Terminal rendering** — [Ghostel](https://github.com/dakra/ghostel) renders each buffer with `libghostty-vt` without a local subprocess per terminal. When supported by Core, Herdrel sends terminal-generated replies separately from keystrokes using `AUTOMATIC_INPUT`.
+- **Agent status** — Herdrel tracks OSC 7501 status reports and turn counters from Core without parsing terminal text.
 
 ## Requirements
 
@@ -37,7 +40,11 @@ Native Emacs frontend for [Herdr Core](https://github.com/herdrdev/herdr-core).
 
 ## Installation
 
-Install `ghostel` first, then install `herdrel` with `use-package`:
+Follow the [Herdr Core installation instructions](https://github.com/herdrdev/herdr-core#install)
+for your platform, then run `hc --version` in a shell to verify the installation.
+You only need Core (`hc`) to run Herdrel. The Herdr desktop app is optional.
+
+On Emacs 30+, install [Ghostel](https://github.com/dakra/ghostel) and Herdrel with `use-package`:
 
 ```elisp
 (use-package ghostel
@@ -63,6 +70,13 @@ Install `ghostel` first, then install `herdrel` with `use-package`:
 ```
 
 `herdrel` never binds any global keys by default; bind `herdrel-command-map` to whichever prefix you prefer (or invoke commands via `M-x herdrel-menu`).
+
+**Start a terminal** with `M-x herdrel-run`. Choose a working directory, enter
+a command such as `codex` (or leave it blank for a shell), and optionally pick a group.
+Herdrel connects to Core automatically.
+
+**Already have a running terminal?** Run `M-x herdrel-list` and press `RET` on
+its row to attach. Use `M-x herdrel-agents` for the agent overview.
 
 ## Lifecycle & Design
 
@@ -104,6 +118,10 @@ Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `
 - Select a code region in any source buffer and run **`M-x herdrel-send-region`** (`C-c h w`) to send the snippet with relative path, line range (`L12-L34`), and Markdown code fence (use `C-u` to prepend an instruction).
 - Run **`M-x herdrel-compose`** (`C-c h C`) to open a dedicated compose buffer (pre-filled if a region is active). Write freely with full Emacs editing, then press **`C-c C-c`** to send or **`C-c C-k`** to cancel.
 
+![Herdrel Compose prefilled with the selected lines of search.js, the file name, and the line range](docs/showcase/compose-region.jpg)
+
+*Select a function, open Compose, and add your question below the code before sending it to Pi.*
+
 ### 4. Work per project (`project.el`)
 
 Inside any Git repository or worktree:
@@ -118,6 +136,10 @@ Inside any Git repository or worktree:
 - **`M-x herdrel-diff`** (`C-c h d`) runs `git diff` via Core `machine.exec` and opens `diff-mode` for both local and remote terminals.
 - **`M-x herdrel-find-file`** (`C-c h f`) opens local files natively, mapped remote machines via TRAMP, or unmapped remote files read-only via Core `file.read`.
 - **`M-x herdrel-put-file`** (`C-c h U`) — or dragging/pasting files into a terminal — uploads via `terminal.put_*` and inserts the remote path.
+
+![Updated search.js beside the unstaged Git diff opened by herdrel-diff in Emacs](docs/showcase/review-diff.jpg)
+
+*After applying Pi's suggestion, press `d` on the terminal in the overview to review the changes in `diff-mode`.*
 
 ### 6. Inside a terminal buffer
 
@@ -241,6 +263,30 @@ By default, `herdrel` inherits your environment and shares the `default` Core se
 
 ## FAQ / Troubleshooting
 
+**Why can't Emacs find `hc` if it works in my shell?**
+
+Graphical Emacs may have a different `exec-path` from your shell. Herdrel checks
+`herdrel-hc-executable` first, then searches `exec-path` and finally tries
+`~/.local/bin/hc`. Run `command -v hc` in your shell and set
+`M-x customize-option RET herdrel-hc-executable RET` to the absolute path it
+prints. Retry `M-x herdrel-list`.
+
+**How do I reconnect to terminals I started in the Herdr app or with `hc`?**
+
+Run `M-x herdrel-list` and press `RET` to attach or `o` to observe read-only.
+If a terminal appears in `hc ls` but not in Emacs, check that both use the same
+Core session. Compare `HC_SESSION` and `HC_SOCKET` in your shell with their
+values in Emacs (`M-: (getenv "HC_SESSION")` and `M-: (getenv "HC_SOCKET")`).
+After correcting the environment, run `M-x herdrel-connect` to reconnect.
+
+**Which agents are supported, and why is my Agents view empty?**
+
+You can run terminal programs such as Claude Code, Codex, and Pi. Live status
+depends on the program reporting its state to Core via OSC 7501. By default,
+`M-x herdrel-agents` shows live terminals that have reported a status or were
+started from a Core template. Press `a` to include plain shells and programs
+that haven't reported a status, or `f` to toggle finished sessions.
+
 **Copying inside TUIs (`codex`, `claude`, `tmux`, `neovim`, or SSH) does not update the system clipboard**
 
 Modern TUIs copy selected text via **OSC 52** escape sequences (for example Codex's `C-c` / `RET` copy actions). `ghostel` disables OSC 52 by default for security (`ghostel-enable-osc52` is `nil`), silently ignoring those clipboard writes.
@@ -295,3 +341,12 @@ emacs --batch -L . -L /path/to/ghostel -L /path/to/compat \
   -l test/herdrel-p0-integration-test.el \
   -f ert-run-tests-batch-and-exit
 ```
+
+## License
+
+Herdrel is distributed under the [GNU General Public License, version 3 or later](LICENSE)
+(`GPL-3.0-or-later`).
+
+The bundled notification sounds, `done.mp3` and `request.mp3`, are unmodified
+copies from [Herdr App](https://github.com/herdrdev/herdr-app/tree/3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885/assets/sounds)
+and retain their [Apache License 2.0](assets/sounds/LICENSE).

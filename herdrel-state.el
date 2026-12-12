@@ -1,6 +1,7 @@
 ;;; herdrel-state.el --- Pure in-memory Herdr Core state & event stream -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 

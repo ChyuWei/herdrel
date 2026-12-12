@@ -1,6 +1,7 @@
 ;;; herdrel-vt.el --- Ghostel-bridged VT buffer for Herdr Core attach streams -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 

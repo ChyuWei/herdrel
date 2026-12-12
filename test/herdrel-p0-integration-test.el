@@ -1,5 +1,7 @@
 ;;; herdrel-p0-integration-test.el --- Isolated Herdr Core E2E tests for P0.2 & P0.3 -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;;; Commentary:
 
 ;; Runs live integration tests against a strictly isolated `HC_SESSION' with

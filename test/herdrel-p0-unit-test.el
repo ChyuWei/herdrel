@@ -1,5 +1,7 @@
 ;;; herdrel-p0-unit-test.el --- Pure ERT unit tests for P0.2 & P0.3 -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;;; Code:
 
 (require 'ert)

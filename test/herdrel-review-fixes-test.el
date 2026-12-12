@@ -1,5 +1,7 @@
 ;;; herdrel-review-fixes-test.el --- Regression tests for review fixes #1-#6 -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;;; Code:
 
 (require 'ert)
