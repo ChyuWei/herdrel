@@ -1,14 +1,9 @@
-# herdrel Architecture
+# Herdrel architecture
 
-Status: P0, P1 (MVP), and P2 (`herdrel-transport`, `herdrel-rpc`, `herdrel-state`, `herdrel-color`, `herdrel-vt`, `herdrel-session`, `herdrel-ui`, `herdrel-extras`, `herdrel`) are implemented and verified with strict byte-compilation, ERT unit tests, dual-viewer `size_control` protocol simulation, and isolated `hc 0.1.23` end-to-end integration tests. Remaining verification items are live `size_control: true` testing against `hc 0.1.24+` and interactive GUI Emacs polish.
-
-## Goals and Dependencies
-
-`herdrel` is a native Emacs frontend for Herdr Core covering the primary terminal and coding-agent workflows of Herdr App while fitting naturally into the Emacs ecosystem.
-
-- **Pure Emacs Lisp & minimal dependencies**: Prefer Emacs built-ins (`buffer`, `window`, `display-buffer`, `tabulated-list-mode`, `completing-read`, `jsonrpc.el`, `transient`, `project.el`, `bookmark.el`, `desktop.el`, `notifications.el`). External dependencies are strictly `hc` (Herdr Core) and a single validated VT backend (`ghostel`).
-- **Ecosystem compatibility via standard protocols**: No bundled completion framework, window manager, or Git UI; following Emacs native extension contracts ensures compatibility with Vertico, Marginalia, Orderless, Embark, Evil, Meow, Magit, Activities, and Burly.
-- **Clear ownership boundary**: Herdr Core owns PTYs, process lifetimes, raw terminal streams, OSC 7501 status, and remote machines. Emacs owns display, input, window layout, and editing workflows.
+Herdr Core owns PTYs, programs, remote machines, and agent status. Emacs
+owns the view. Herdrel uses one `hc connect` process per connection and one
+Ghostel terminal per attached buffer. See [Verification status](#verification-status)
+for test coverage and remaining manual checks.
 
 ## Object Model and Display Boundaries
 
@@ -26,24 +21,23 @@ Boundary rules:
 - **Delegated window placement**: All terminal buffers, list views, diffs, and file previews open through `display-buffer` / `pop-to-buffer` with stable major modes and configurable buffer names, honoring `display-buffer-alist` and never hijacking user layout tools (`winner-mode`, `tab-bar`, `activities`, frames, etc.).
 - **Single buffer in multiple windows**: A terminal buffer can be displayed in multiple windows simultaneously, sharing one VT state, while at most one **leader window** owns outbound resize requests to prevent multi-window resize ping-pong.
 
-## Module Layering and Communication Architecture
+## From an Emacs command to a terminal
 
-```text
-herdrel           (top-level umbrella entry point requiring session, ui, and extras)
-herdrel-extras    (compose, send-region, project.el, bookmark/desktop, mode-line, put_*, Evil)
-herdrel-ui        (tabulated-list, completing-read metadata, transient menus, diff/file views)
-herdrel-session   (session singleton, auto-reconnect, recovery, groups, herdr.seen/pinned, RPC APIs)
-      ↕
-herdrel-vt        (1 terminal = 1 ghostel-bridged buffer; FIFO backpressure queue, sizing, input modes, TRAMP mapping)
-herdrel-color     (pure WCAG 2.1 contrast enforcement & color conversion helpers)
-herdrel-state     (in-memory source of truth: events channel NDJSON parser, seq/missed, doc CAS)
-      ↕
-herdrel-rpc       (custom `jsonrpc-connection` subclass for channel 0 requests/responses & `hello`)
-      ↕
-herdrel-transport (single `hc connect` pipe, plain→framed switch, 9B framing, routing & `early` buffer)
-      ↕
-hc connect (stdin/stdout binary pipe) ↔ Herdr Core → PTY → Agent / shell
-```
+1. [herdrel.el](herdrel.el) loads the full package. Individual commands can
+   also autoload [herdrel-ui.el](herdrel-ui.el) directly. The grouped agent
+   overview uses `special-mode`. Only the machine list uses `tabulated-list-mode`.
+2. [herdrel-session.el](herdrel-session.el) manages the connection, groups,
+   and the address-to-buffer map. Opening a terminal reuses its live buffer
+   or requests an attach through [herdrel-rpc.el](herdrel-rpc.el).
+3. [herdrel-transport.el](herdrel-transport.el) routes channel 0 to RPC,
+   subscription bytes to [herdrel-state.el](herdrel-state.el), and attached
+   terminal streams to [herdrel-vt.el](herdrel-vt.el).
+4. The VT layer feeds Ghostel, synchronizes the working directory (including
+   explicit TRAMP mappings), and uses [herdrel-color.el](herdrel-color.el) to
+   adapt contrast. These operations work before the optional commands in
+   [herdrel-extras.el](herdrel-extras.el) load.
+
+## Transport and session state
 
 ### Transport and Binary Framing
 
@@ -60,6 +54,12 @@ hc connect (stdin/stdout binary pipe) ↔ Herdr Core → PTY → Agent / shell
   - `7 SIZE_CONTROL`: Core → viewer, u16 LE cols + u16 LE rows + u8 flags (bit 0 = this viewer leads)
 - Only JSON messages are UTF-8 decoded; terminal output remains raw unibyte bytes all the way into the VT backend.
 
+Receive order matters at two levels. The process filter queues incoming chunks
+before dispatch. Only the FIFO head can bypass accumulation, and only if it
+contains exactly one valid frame and no earlier bytes are buffered. A callback
+that feeds more bytes queues them behind the unread frames in the current
+chunk. Each VT then serializes output and resize events in its own queue.
+
 ### `jsonrpc.el` Integration and Channel Isolation
 
 - Emacs built-in `jsonrpc.el` separates the `jsonrpc-connection` base class from `Content-Length` framing (`jsonrpc-process-connection`). `herdrel-rpc-connection` subclasses `jsonrpc-connection` directly (zero global advice), implementing `jsonrpc-connection-send`, `jsonrpc-running-p`, and `jsonrpc-shutdown`, and feeding decoded channel-0 messages to `jsonrpc-connection-receive`.
@@ -74,9 +74,14 @@ hc connect (stdin/stdout binary pipe) ↔ Herdr Core → PTY → Agent / shell
 - `DATA` frames on this channel carry `\n`-delimited NDJSON whose frame boundaries may split lines anywhere, and the subscriber must return `CREDIT`.
 - `herdrel-state` owns this channel directly with an incremental unibyte line buffer, UTF-8 decoding per complete line, `seq` deduplication, `missed` snapshot resync, document change hooks, and batched `CREDIT` returns.
 
+The state parser scans for newlines in the byte stream and saves the unfinished
+tail. A snapshot replaces the address table and rebuilds terminal order in
+one pass plus a reversal. A `missed` notification also triggers session
+reconciliation, so the UI does not keep showing stale attachments.
+
 ### Flow Control, Ordered Size Control, and Automatic Replies
 
-- **Single-thread backpressure**: Core grants 256 KiB initial credit per stream and sends a fresh repaint if a viewer falls more than 4 MiB behind. To avoid freezing single-threaded Emacs under heavy output, `herdrel-vt` never feeds entire floods synchronously inside the process filter. Every attach channel uses a unified FIFO receive queue drained in bounded slices (`herdrel-vt-chunk-budget`, default 32 KiB) via 0-second yield timers, returning batched `CREDIT` strictly after VT consumption.
+- **Single-thread backpressure**: To avoid freezing single-threaded Emacs under heavy output, `herdrel-vt` never feeds entire floods synchronously inside the process filter. Every attach channel uses a unified FIFO receive queue drained in bounded slices (`herdrel-vt-chunk-budget`, default 32 KiB) via 0-second yield timers, returning batched `CREDIT` strictly after VT consumption.
 - **Ordered size control (`SIZE_CONTROL`)**: Negotiated via both `hello.features` and the `terminal.attach` reply (`size_control: true`).
   - `SIZE_CONTROL` (kind 7) and observer `RESIZE` (kind 3) frames share the same FIFO queue as `DATA` so grid changes always apply at their exact stream position before subsequent bytes.
   - Passive joins (`resumed: true`) and read-only observers never steal size ownership; non-leading viewers report preferred dimensions via `FACTS.size` instead of `RESIZE`, and `leads=false` never triggers reciprocal `RESIZE` frames.
@@ -86,13 +91,11 @@ hc connect (stdin/stdout binary pipe) ↔ Herdr Core → PTY → Agent / shell
 - **Source-level `AUTOMATIC_INPUT` separation**: Used only when both `hello.features` and `terminal.attach` confirm `automatic_input: true` (otherwise falls back to `DATA`). Terminal-generated replies are separated strictly at their call site (dynamic `ghostel-pty-out-function` binding around `ghostel-write-output`) rather than guessing byte contents. Locally generated DEC mode 2048 size reports are suppressed when `size_control` is active.
 - **Reconnect and recovery**: Unexpected disconnects trigger exponential-backoff reconnection (`hello` → `events.subscribe` → refetch `herdrel` document and machines → passive `:resumed t` reattach of open buffers). `lost`, `restarted`, `finished`, `removed`, and `missed` are handled explicitly without mistaking disconnects for process exits.
 
-## VT Backend Decision
+## VT backend
 
-See [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md) for the full comparison, benchmarks, and isolated Core verification data.
-
-- **Selected backend**: **`ghostel` Bridged Terminal API** (backed by `libghostty-vt`), keeping `herdrel` 100% pure Emacs Lisp with a single minimal backend and no multi-backend abstraction.
-- **Key reasons**: Zero local OS subprocesses (`ghostel-make-terminal`), direct unibyte byte feeding (`ghostel-write-output`), exact call-site `AUTOMATIC_INPUT` separation (`ghostel-pty-out-function`), clean external sizing hooks (`ghostel-resize-function` + `ghostel-set-size`), `ghostel-send-files-function` upload hook, engine parity with Herdr App (`libghostty-vt`), and 7×–91× higher throughput than pure-Elisp `eat`.
-- **Rejected alternatives**: `vterm` running `hc attach` (breaks single connection, flow control, sizing, and `AUTOMATIC_INPUT`), direct `vterm-module` integration (no public bridged API, missing modern protocols, build friction), pure-Elisp `eat` (60×–90× slower on bulk/CJK streams, invisible-space wide-char buffer pollution, no raw split-UTF-8 feeding, missing Kitty keyboard / mode 2048), and a custom native module inside `herdrel` (breaks pure-Elisp repository scope).
+Ghostel's Bridged Terminal API accepts raw bytes without starting a shell.
+Herdrel supplies input and resize callbacks. The [original VT evaluation](docs/p0.1-vt-evaluation.md)
+records the alternatives and measurements for the versions tested at the time.
 
 ## Native Workflows and Emacs Ecosystem Integration
 
@@ -113,20 +116,20 @@ See [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md) for the full compar
     - `herdr.pinned=1`: non-empty means pinned; empty string (`herdr.pinned=`) unpins.
 - **Remote files & diffs**: Read-only file inspection and diffs use Core `file.read` and `machine.exec` (opening built-in `diff-mode`) without assuming SSH/TRAMP equivalence. Full writable remote editing is opt-in via `herdrel-machine-tramp-alist`.
 
-## Verification Status
+## Verification status
 
-All automated integration tests run against an isolated `HC_SESSION` with temporary XDG directories under `/tmp` and never touch the user's real Core session.
+[Run the checks](README.md#development--testing) in an isolated Core session.
 
-| Priority | Area | Status | Evidence |
-| --- | --- | --- | --- |
-| P0 | VT backend & `AUTOMATIC_INPUT` split | Verified | [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md), [test/herdrel-p0-unit-test.el](test/herdrel-p0-unit-test.el), [test/herdrel-p0-integration-test.el](test/herdrel-p0-integration-test.el) |
-| P0 | First paint, `vim`, `less -R`, CJK, TrueColor, reattach | Verified (headless); GUI polish pending | [test/herdrel-p0-integration-test.el](test/herdrel-p0-integration-test.el) |
-| P0 | `jsonrpc-connection` subclass & channel 0 isolation | Verified | [test/herdrel-p0-unit-test.el](test/herdrel-p0-unit-test.el), [test/herdrel-p0-integration-test.el](test/herdrel-p0-integration-test.el) |
-| P0 | Framing, `events.subscribe` NDJSON channel & `early` buffer | Verified | [test/herdrel-p0-unit-test.el](test/herdrel-p0-unit-test.el), [test/herdrel-p0-integration-test.el](test/herdrel-p0-integration-test.el) |
-| P0 | Single-thread backpressure & batched `CREDIT` | Verified (3 MiB flood) | [test/herdrel-p0-unit-test.el](test/herdrel-p0-unit-test.el), [test/herdrel-p0-integration-test.el](test/herdrel-p0-integration-test.el) |
-| P0 | Multi-window leader arbitration & `SIZE_CONTROL` | Verified in protocol simulation; live `hc 0.1.24+` test pending | [test/herdrel-p0-unit-test.el](test/herdrel-p0-unit-test.el), [test/herdrel-p0-integration-test.el](test/herdrel-p0-integration-test.el) |
-| P1 | Lifecycle, reconnect, observe mode, groups CAS, `seen`/`pinned`, diff/file | Verified | [test/herdrel-p1-test.el](test/herdrel-p1-test.el) |
-| P2 | Compose, `send-region`, `project.el`, `bookmark`/`desktop`, mode-line, TRAMP, `put_*`, Evil | Verified | [test/herdrel-p2-test.el](test/herdrel-p2-test.el) |
+| Coverage | Tests |
+| --- | --- |
+| Framing, RPC cleanup, split NDJSON, flow control and simulated size handoff | [Unit tests](test/herdrel-p0-unit-test.el) |
+| Live Core, terminal attach, Vim, less, large output and observer behavior | [Integration tests](test/herdrel-p0-integration-test.el) |
+| Session lifecycle, groups, files, project and editor integration | [Session tests](test/herdrel-p1-test.el) and [editor tests](test/herdrel-p2-test.el) |
+| Reconnection, stale callbacks, redraws and timer cleanup | [Regression tests](test/herdrel-review-fixes-test.el) |
+
+Live dual-viewer handoff is gated by the negotiated `size_control` feature.
+Core 0.1.23 skips that case. Passing the simulation does not verify a live
+handoff. GUI focus, input methods and multi-frame sizing still need manual checks.
 
 ## References
 
