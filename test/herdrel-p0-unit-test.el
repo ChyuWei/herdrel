@@ -110,6 +110,28 @@
 ;;; RPC (`jsonrpc-connection' subclass) tests (P0.2)
 ;;; =====================================================================
 
+(ert-deftest herdrel-rpc-events-buffer-visibility ()
+  "Keep disabled logs hidden across recreation and allow opt-in logging."
+  (let* ((name (make-temp-name "herdrel-log-"))
+         (visible (format "*%s events*" name))
+         (hidden (concat " " visible)))
+    (dolist (herdrel-rpc-log-events '(nil t))
+      (let ((conn (herdrel-rpc-make-connection :name name :send-fn #'ignore)))
+        (unwind-protect
+            (dotimes (_ 2)
+              (jsonrpc-notify conn 'test nil)
+              (if herdrel-rpc-log-events
+                  (progn
+                    (should (get-buffer visible))
+                    (should (> (buffer-size (get-buffer visible)) 0)))
+                (should-not (get-buffer visible))
+                (should (get-buffer hidden))
+                (should (zerop (buffer-size (get-buffer hidden)))))
+              (kill-buffer (jsonrpc-events-buffer conn)))
+          (jsonrpc-shutdown conn)
+          (dolist (buffer (list visible hidden))
+            (when (get-buffer buffer) (kill-buffer buffer))))))))
+
 (ert-deftest herdrel-rpc-subclass-empty-object-and-disconnect-cleanup ()
   "Verify `jsonrpc-connection' subclass, empty `{}` params, and immediate disconnect failure."
   (let* ((sent-wire nil)

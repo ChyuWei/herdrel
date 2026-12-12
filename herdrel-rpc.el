@@ -26,6 +26,12 @@
 (require 'jsonrpc)
 (require 'herdrel-transport)
 
+(defcustom herdrel-rpc-log-events nil
+  "When non-nil, log RPC traffic in the visible `*herdrel events*' buffer.
+This setting takes effect on the next connection."
+  :type 'boolean
+  :group 'herdrel)
+
 (defun herdrel-rpc-empty-object ()
   "Return an empty JSON object suitable for `json-serialize' (encodes as `{}`)."
   (make-hash-table :test 'equal :size 1))
@@ -59,6 +65,16 @@
   :documentation "Custom `jsonrpc-connection' over Herdr Core's framed channel 0.")
 
 ;;; Mandatory & optional `jsonrpc-connection' generic methods
+
+(cl-defmethod jsonrpc--events-buffer ((conn herdrel-rpc-connection))
+  "Return the events buffer for CONN, hidden when logging is disabled."
+  ;; jsonrpc runs event hooks in a buffer even with :size 0.
+  (let ((buffer (cl-call-next-method)))
+    (if (or (buffer-live-p buffer)
+            (not (eql 0 (plist-get (slot-value conn '-events-buffer-config) :size))))
+        buffer
+      (setf (jsonrpc--events-buffer conn)
+            (get-buffer-create (format " *%s events*" (jsonrpc-name conn)))))))
 
 (cl-defmethod jsonrpc-connection-send ((conn herdrel-rpc-connection)
                                        &rest args
@@ -180,8 +196,11 @@ Uses ID, METHOD, RESULT-SUPPLIED-P, and ERROR to encode the JSON-RPC frame."
 
 ;;; Construction & Handshake
 
-(cl-defun herdrel-rpc-make-connection (&key name command on-disconnect send-fn
-                                            (events-buffer-config '(:size 200000 :format full)))
+(cl-defun herdrel-rpc-make-connection
+    (&key name command on-disconnect send-fn
+          (events-buffer-config (if herdrel-rpc-log-events
+                                    '(:size 200000 :format full)
+                                  '(:size 0))))
   "Create a `herdrel-rpc-connection' bound to a fresh `herdrel-transport'.
 NAME, COMMAND, ON-DISCONNECT, and SEND-FN are passed to
 `herdrel-transport-start'; EVENTS-BUFFER-CONFIG configures `jsonrpc' logging.
