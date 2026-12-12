@@ -1381,7 +1381,7 @@
     (setq recs (nreverse recs))
     (setf (herdrel-state-order st) (mapcar (lambda (r) (plist-get r :address)) recs))
     ;; Logical grouping preserves exact insertion order across 100 items.
-    (let* ((model (herdrel-agents--build-groups recs t nil 1000.0))
+    (let* ((model (herdrel-agents--build-groups recs t 'group 1000.0))
            (members (plist-get (car (plist-get model :groups)) :members)))
       (should (= (length members) 100))
       (should (equal (plist-get (caar members) :address) "t000"))

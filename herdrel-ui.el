@@ -288,9 +288,11 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
 (defcustom herdrel-agents-default-sort 'priority
   "Default grouping/sorting mode for `herdrel-agents' / `herdrel-list'.
 - `priority': Pinned, Needs you, Done, Working, Idle, and optionally Finished.
-- `group': Pinned, then Herdrel groups and unassigned terminals."
+- `group': Pinned, then Herdrel groups and unassigned terminals.
+- `machine': Pinned, then local and remote machine sections."
   :type '(choice (const :tag "Priority (Needs you / Done / Working / Idle)" priority)
-                 (const :tag "By Herdrel group" group))
+                 (const :tag "By Herdrel group" group)
+                 (const :tag "By machine" machine))
   :group 'herdrel)
 
 (defcustom herdrel-agents-columns
@@ -324,7 +326,7 @@ their parent when the section is open."
   "Map terminal address to `(STATUS . FLOAT-TIME)' of last status change.")
 
 (defvar-local herdrel-agents--sort 'priority
-  "Active sort/group mode in `*herdrel-agents*': `priority' or `group'.")
+  "Active overview grouping: `priority', `group' or `machine'.")
 (defvar-local herdrel-agents--show-all nil
   "When non-nil, include all terminals (not just agents) in `*herdrel-agents*'.")
 (defvar-local herdrel-agents--show-finished nil
@@ -574,14 +576,16 @@ BY-PRIORITY controls compact status mark formatting."
                 'herdrel-address addr
                 'help-echo (format "Sub-agent %s (%s)" label addr))))
 
-(defun herdrel-agents--build-groups (all-records include-all by-priority now
+(defun herdrel-agents--build-groups (all-records include-all grouping now
                                                  &optional include-finished group-filter)
   "Compute ordered sections for `*herdrel-agents*' from ALL-RECORDS.
-INCLUDE-ALL keeps non-agent terminals; BY-PRIORITY selects priority vs
-logical grouping; NOW is current float time for age tracking.  Optional
+INCLUDE-ALL keeps non-agent terminals.  GROUPING selects priority, group
+or machine.  NOW is current float time for duration tracking.  Optional
 INCLUDE-FINISHED keeps finished terminals and GROUP-FILTER restricts to a
 logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
-  (let* ((scoped (seq-filter
+  (let* ((by-priority (eq grouping 'priority))
+         (by-machine (eq grouping 'machine))
+         (scoped (seq-filter
                   (lambda (r)
                     (and (or (equal (plist-get r :state) "live")
                              (and include-finished
@@ -606,7 +610,10 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
         (setq idx (1+ idx))))
     (dolist (k scoped)
       (when-let* ((p (herdrel-normalize-parent (plist-get k :parent))))
-        (push k (gethash p families))))
+        ;; Keep remote children on their own machine in this view.
+        (when (or (not by-machine)
+                  (equal (herdrel-address-machine p) (herdrel-terminal-field k 'machine)))
+          (push k (gethash p families)))))
     (maphash (lambda (p kids) (puthash p (nreverse kids) families)) families)
     (dolist (a agents)
       (let* ((addr (plist-get a :address))
@@ -665,14 +672,16 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
             (setq groups (append groups (nreverse buckets))))
         (let ((buckets (make-hash-table :test 'equal)) order)
           (dolist (item rest)
-            (let ((name (herdrel-terminal-group (car item))))
+            (let ((name (herdrel-terminal-field (car item) grouping)))
               (unless (gethash name buckets) (push name order))
               (push item (gethash name buckets))))
           (setq groups
                 (append groups
                         (mapcar (lambda (name)
-                                  (list :id (if name (concat "group-" name) "ungrouped")
-                                        :label (or name "Ungrouped")
+                                  (list :id (if name (format "%s-%s" grouping name)
+                                              (if by-machine "local" "ungrouped"))
+                                        :label (or name (if by-machine "Local" "Ungrouped"))
+                                        :target (or name (and by-machine 'local))
                                         :members (nreverse (gethash name buckets))))
                                 (nreverse order))))))
       (list :total (length agents) :needs needs :groups groups :helpers helpers-ht))))
@@ -701,7 +710,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
          (all (when herdrel--state
                 (herdrel-state-terminals-list herdrel--state (not herdrel-agents--show-finished))))
          (model (herdrel-agents--build-groups
-                 all herdrel-agents--show-all by-priority now
+                 all herdrel-agents--show-all herdrel-agents--sort now
                  herdrel-agents--show-finished herdrel-agents--group-filter))
          (total (plist-get model :total))
          (needs (plist-get model :needs))
@@ -723,7 +732,8 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
              "")
            (propertize
             (format "   [%s%s%s%s]   s:sort  a:%s  f:fin  G:grp  ?:menu"
-                    (if by-priority "Priority" "By Group")
+                    (pcase herdrel-agents--sort
+                      ('machine "By Machine") ('group "By Group") (_ "Priority"))
                     (if herdrel-agents--show-all " · all" "")
                     (if herdrel-agents--show-finished " · +fin" "")
                     (if herdrel-agents--group-filter
@@ -734,7 +744,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
     (setq mode-name
           (format "Herdr[%s%s]"
                   (if (herdrel-connected-p)
-                      (if by-priority "prio" "group")
+                      (if by-priority "prio" (symbol-name herdrel-agents--sort))
                     "off")
                   (if herdrel-agents--group-filter
                       (concat " g:" herdrel-agents--group-filter)
@@ -780,7 +790,8 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                  (hdr-line (if hdr-right
                                (herdrel-agents--align-line hdr-left hdr-right width)
                              hdr-left)))
-            (insert (propertize hdr-line 'herdrel-agents-section id) "\n")
+            (insert (propertize hdr-line 'herdrel-agents-section id
+                                'herdrel-agents-target (plist-get grp :target)) "\n")
             (when open
               (dolist (item members)
                 (let* ((rec (car item))
@@ -864,10 +875,11 @@ visible window, marks it dirty and defers rendering until next display."
     (herdrel-open-terminal addr :observe t)))
 
 (defun herdrel-agents-toggle-sort ()
-  "Toggle `*herdrel-agents*' between priority and logical groups."
+  "Cycle the overview through priority, group and machine sections."
   (interactive)
   (setq herdrel-agents--sort
-        (if (eq herdrel-agents--sort 'priority) 'group 'priority))
+        (pcase herdrel-agents--sort
+          ('priority 'group) ('group 'machine) (_ 'priority)))
   (herdrel-agents--render))
 
 (defun herdrel-agents-toggle-all ()
@@ -901,7 +913,7 @@ visible window, marks it dirty and defers rendering until next display."
      ("f"     . ,#'herdrel-agents-toggle-finished)
      ("G"     . ,#'herdrel-agents-filter-group)
      ("m"     . ,#'herdrel-set-group)
-     ("n"     . ,#'herdrel-run)
+     ("n"     . ,#'herdrel-agents-run)
      ("t"     . ,#'herdrel-run-template)
      ("p"     . ,#'herdrel-toggle-pin)
      ("u"     . ,#'herdrel-mark-unread-command)
@@ -920,7 +932,7 @@ visible window, marks it dirty and defers rendering until next display."
 ;;;###autoload
 (define-derived-mode herdrel-agents-mode special-mode "Herdr"
   "Major mode displaying Herdr Core agents and terminals in a grouped view.
-Supports priority and logical groups, foldable sub-agents, group and
+Supports priority, group and machine sections, foldable sub-agents, group and
 finished-terminal filtering, and right-aligned status marks and durations.
 Press `?' for a menu.
 
@@ -944,7 +956,7 @@ Press `?' for a menu.
 (cl-defun herdrel-ui--open-overview (&key (all nil all-p) finished group sort)
   "Open the unified `*herdrel-agents*' overview with optional view parameters.
 ALL toggles showing non-agent terminals, FINISHED includes finished records,
-GROUP filters by logical group, and SORT overrides `priority'/`group'."
+GROUP filters by group, and SORT overrides `herdrel-agents-default-sort'."
   (herdrel-ensure-connected)
   (let ((buf (get-buffer-create "*herdrel-agents*")))
     (with-current-buffer buf
@@ -1140,8 +1152,9 @@ A prefix argument always prompts.  Lisp calls use their MACHINE argument."
             (herdrel-ui--read-run-machine))))))))
 
 ;;;###autoload
-(defun herdrel-run (&optional machine)
+(defun herdrel-run (&optional machine group)
   "Start a new Herdr Core terminal on MACHINE, or locally if nil.
+Use GROUP when nonempty, otherwise prompt for an optional group.
 Interactively, respect `herdrel-run-inherit-machine'.  With a prefix
 argument, choose the machine explicitly, leaving it empty for local."
   (interactive
@@ -1160,7 +1173,28 @@ argument, choose the machine explicitly, leaving it empty for local."
    :line (herdrel--nonempty
           (read-string (if machine (format "Command on %s (empty for default shell): " machine)
                          "Command (empty for default shell): ")))
-   :group (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): "))))
+   :group (or (herdrel--nonempty group)
+              (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): ")))))
+
+(defun herdrel-agents-run (&optional prompt-all)
+  "Start a terminal using the overview section or row at point.
+In machine view use the selected machine.  In group view use the
+selected group.  Ask for missing values.  With prefix PROMPT-ALL,
+or in priority view, ask for both machine and group."
+  (interactive "P")
+  (let* ((pos (line-beginning-position))
+         (addr (get-text-property pos 'herdrel-address))
+         (target (unless prompt-all
+                   (if (null addr)
+                       (get-text-property pos 'herdrel-agents-target)
+                     (pcase herdrel-agents--sort
+                       ('machine (or (herdrel-address-machine addr) 'local))
+                       ('group (when-let* ((rec (herdrel-state-terminal herdrel--state addr)))
+                                 (herdrel-terminal-field rec 'group))))))))
+    (herdrel-run (if (and target (eq herdrel-agents--sort 'machine))
+                     (unless (eq target 'local) target)
+                   (herdrel-ui--read-run-machine))
+                 (and (eq herdrel-agents--sort 'group) target))))
 
 ;;;###autoload
 (defun herdrel-run-template ()
@@ -1466,7 +1500,7 @@ Bind it to your preferred prefix, e.g.:
     ("RET" "Open / toggle section" herdrel-agents-open)
     ("TAB" "Toggle fold (section/helpers)" herdrel-agents-toggle-fold)
     ("o"   "Observe (read-only)" herdrel-agents-observe)
-    ("s"   "Toggle Priority / Group" herdrel-agents-toggle-sort)
+    ("s"   "Cycle Priority / Group / Machine" herdrel-agents-toggle-sort)
     ("a"   "Toggle Agents-only / All" herdrel-agents-toggle-all)
     ("f"   "Toggle finished" herdrel-agents-toggle-finished)
     ("G"   "Filter by group" herdrel-agents-filter-group)]
@@ -1479,7 +1513,7 @@ Bind it to your preferred prefix, e.g.:
     ("d" "Git diff" herdrel-diff)
     ("F" "Find file" herdrel-find-file)]
    ["Lifecycle"
-    ("n" "New terminal" herdrel-run)
+    ("n" "New terminal" herdrel-agents-run)
     ("t" "New from template" herdrel-run-template)
     ("i" "Interrupt" herdrel-interrupt)
     ("k" "Kill terminal" herdrel-kill)

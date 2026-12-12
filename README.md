@@ -19,7 +19,7 @@ Send the active region to an agent or review its changes in `diff-mode`.
 
 ## Features
 
-- **Agent dashboard** — View sessions by priority or Herdrel group, fold sub-agents, and jump to the next agent waiting for input.
+- **Agent dashboard** — View sessions by priority, Herdrel group or machine, fold sub-agents, and jump to the next agent waiting for input.
 - **Persistent sessions** — Close a buffer or quit Emacs, then reattach to the same running terminal later.
 - **Code and prompts** — Send a region with its file name and line numbers, draft a prompt in a Compose buffer, and review changes in `diff-mode`.
 - **Remote work** — Start terminals on remote machines, upload files, and edit remote files through TRAMP.
@@ -110,11 +110,24 @@ C-c h a   -> herdrel-next-attention  Jump to next blocked/error or unread-done a
 ```
 
 Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
-- **`s`** toggles between **Priority** (`Pinned` → `Needs you` → `Done` → `Working` → `Idle`, plus `Finished` when shown) and **By Group** (Herdrel groups, with unassigned terminals under `Ungrouped`). Pinned terminals stay at the top in both views.
+- **`s`** cycles through **Priority** (Needs you, Done, Working, Idle and optionally Finished), **By Group** and **By Machine**. Pinned terminals stay at the top. The machine view lists local terminals under Local and remote terminals under their Core machine names.
 - Sections and sub-agent trees start expanded. **`TAB`** toggles the section or tree at point. Blocked helpers raise their parent’s priority and force the tree open.
 - **`a`** toggles between agents-only and all terminals; **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
 - **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
 - **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
+
+Press **`n`** on a section heading or terminal row to use the current view's launch defaults.
+
+| View | Machine | Group |
+| --- | --- | --- |
+| Priority | Ask | Ask |
+| By Group | Ask | Use the selected group, or ask if ungrouped |
+| By Machine | Use the selected machine, including Local | Ask |
+
+**`C-u n`** always asks for both. Leave Machine empty for local execution or
+Group empty to skip grouping. Pinned rows use the terminal's own machine or
+group. The Pinned heading and blank lines have no defaults. These shortcuts
+are independent of `herdrel-run-inherit-machine`.
 
 ### 3. Draft prompts and send code from any buffer
 
@@ -136,7 +149,7 @@ Inside any Git repository or worktree:
 ### 5. Remote machines, files & uploads
 
 - **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `D` forget, `n` run terminal on machine).
-- **`M-x herdrel-run`** inherits the current Herdrel terminal's machine or a uniquely mapped TRAMP machine. The command prompt shows the remote target. In Agents and List, `n` still starts locally regardless of the selected row.
+- **`M-x herdrel-run`** inherits the current Herdrel terminal's machine or a uniquely mapped TRAMP machine. The command prompt shows the remote target.
 - **`C-u M-x herdrel-run`** (`C-u C-c h r`) overrides inheritance. Choose a Core machine or leave the selection empty to run locally.
 - **`M-x herdrel-diff`** (`C-c h d`) runs `git diff` via Core `machine.exec` and opens `diff-mode` for both local and remote terminals.
 - **`M-x herdrel-find-file`** (`C-c h f`) opens local files natively, mapped remote machines via TRAMP, or unmapped remote files read-only via Core `file.read`.
@@ -199,10 +212,10 @@ All optional features are opt-in and built on Emacs's own extension points.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority` or `'group` (Herdrel group) |
+| `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority`, `'group` or `'machine` |
 | `herdrel-programs-file` | `nil` | Optional local [program name overrides](#program-recognition) in Herdr App JSON format |
 | `herdrel-agents-columns` | `'(pin program group name cwd-name address status-duration status)` | [Terminal fields](#terminal-fields) in display order |
-| `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in both Priority and Group views. |
+| `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in all three views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
 | `herdrel-ui-popup-child-frame` | `nil` | Display `herdrel-agents` and `herdrel-list` in a centered built-in `child-frame` on GUI frames |
 | `herdrel-ui-child-frame-parameters` | `((width . 0.72) (height . 0.60) ...)` | Frame parameters for `herdrel-ui-popup-child-frame` |
