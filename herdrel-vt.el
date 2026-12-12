@@ -522,7 +522,8 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
                ;; One target and four keyword/value pairs, then one size cons.
                (herdrel-vt--accepts-args-p #'ghostel-make-terminal 9)
                (herdrel-vt--accepts-args-p #'ghostel-set-size 1))
-    (user-error "Herdrel requires Ghostel 0.65.0+ with the keyword bridge.  Upgrade Ghostel and restart Emacs"))
+    (user-error (concat "Herdrel requires Ghostel 0.65.0+ with the keyword bridge.  "
+                        "Upgrade Ghostel and restart Emacs")))
   (ghostel-ensure-module))
 
 (defvar herdrel-vt--reply-buffer nil
@@ -1051,9 +1052,9 @@ RESUMED joins passively without claiming size ownership."
              (buf (progn
                     (when (buffer-live-p buffer) (herdrel-vt-detach buffer))
                     (herdrel-vt--make-terminal (or buffer buf-name)
-                                             (or (plist-get term-rec :rows) init-rows)
-                                             (or (plist-get term-rec :cols) init-cols)
-                                             observe))))
+                                               (or (plist-get term-rec :rows) init-rows)
+                                               (or (plist-get term-rec :cols) init-cols)
+                                               observe))))
         (herdrel-vt--configure-buffer
          buf conn address ch
          :observe observe :resumed resumed :automatic-input got-auto
