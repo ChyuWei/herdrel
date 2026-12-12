@@ -35,6 +35,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y vim less
       - name: Resolve and verify dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/install-test-deps.sh '${{ matrix.ghostel }}' '${{ matrix.core }}'
       - name: Compile, check documentation and run isolated Core tests
         run: |

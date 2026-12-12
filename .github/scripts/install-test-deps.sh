@@ -6,7 +6,10 @@ core=$2
 ref=
 sha=
 cd "${RUNNER_TEMP:?}"
-download() { curl -fsSL --retry 3 --proto '=https' "$1" -o "$2"; }
+download() {
+  echo "Fetching $1"
+  curl -fsSL --retry 3 --proto '=https' "$1" -o "$2"
+}
 verify() {
   [[ "$1" =~ ^[0-9a-f]{64}$ ]]
   echo "$1  $2" | sha256sum -c -
@@ -20,7 +23,7 @@ source_tree compat emacs-compat/compat 90880f81419577e1d3f68424d2a3adf31e6d663e
 source_tree evil emacs-evil/evil 008a6cdb12f15e748979a7d1c2f26c34c84dedbf
 
 asset=ghostel-module-x86_64-linux.so
-api=https://api.github.com/repos/dakra/ghostel/releases
+api=repos/dakra/ghostel/releases
 case "$ghostel" in
   v0.65.0)
     ref=9fd6310a71d1eb8a863767452e2fac30f76801fb
@@ -29,7 +32,7 @@ case "$ghostel" in
     ref=5e84f96b8c157d407b4dde0e0d53cefd50af9675
     sha=702105178762519de6ff8dab178b9b131610dd9ee0d44626bd0197f121d96536 ;;
   latest)
-    download "$api/latest" release.json
+    gh api "$api/latest" > release.json
     ref=$(jq -er '.tag_name' release.json)
     [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
     ghostel=$ref ;;
@@ -46,7 +49,7 @@ case "$ghostel" in
     # Ghostel's own installer selects a module by this version, not by date.
     module=$(sed -nE 's/^\(defconst ghostel--minimum-module-version "([0-9.]+)".*/\1/p' ghostel/ghostel-module-install.el)
     [[ "$module" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-    download "$api/tags/v$module" release.json ;;
+    gh api "$api/tags/v$module" > release.json ;;
   *) exit 1 ;;
 esac
 if [[ -n ${ref:-} ]]; then
