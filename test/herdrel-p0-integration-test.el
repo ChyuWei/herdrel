@@ -193,10 +193,14 @@ Honors `HERDREL_TEST_HC' env var when testing against a specific Core binary."
 (ert-deftest herdrel-int-p03-high-throughput-backpressure-flood ()
   "Verify 3 MiB rapid output drains via chunked slices + CREDIT without starving Emacs timers."
   (herdrel-test-with-isolated-core conn
-    (let* ((script "python3 -c \"import sys; line='[flood] 0123456789abcdef0123456789abcdef0123456789abcdef\\n'; sys.stdout.write(line*48000); sys.stdout.write('FLOOD-END-MARKER\\n'); sys.stdout.flush()\"")
+    (let* ((script (concat "import sys\n"
+                           "input()\n"
+                           "line = '[flood] ' + '0123456789abcdef' * 3 + '\\n'\n"
+                           "sys.stdout.write(line * 48000)\n"
+                           "print('FLOOD-END-MARKER', flush=True)"))
            (run-res (herdrel-rpc-request
                      conn 'terminal.run
-                     (list :argv (vector "/bin/sh" "-c" script)
+                     (list :argv (vector "python3" "-c" script)
                            :size (list :cols 120 :rows 40))))
            (addr (plist-get run-res :address))
            (vt-buf nil)
@@ -208,6 +212,9 @@ Honors `HERDREL_TEST_HC' env var when testing against a specific Core binary."
             ;; Run a periodic 5ms timer while draining ~3 MiB to prove Emacs stays responsive.
             (setq heartbeat-timer
                   (run-with-timer 0.005 0.005 (lambda () (setq timer-ticks (1+ timer-ticks)))))
+            ;; Release the writer only after the viewer and timer are ready.
+            (with-current-buffer vt-buf
+              (herdrel-vt--send "\n"))
             (should (herdrel-test--wait-until
                      (lambda ()
                        (with-current-buffer vt-buf
