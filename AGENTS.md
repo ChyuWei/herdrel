@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`herdrel` is a native Emacs frontend for Herdr Core. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and verification status, and [PLAN.md](PLAN.md) for phased milestones.
+`herdrel` is a native Emacs frontend for Herdr Core. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design and verification status, and [Implementation history](docs/implementation-history.md) for phased milestones.
 
 Never present unverified designs or untested behavior as implemented or verified. Clearly distinguish source verification, design inference, live runtime verification, and open items.
 

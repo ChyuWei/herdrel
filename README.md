@@ -307,9 +307,9 @@ Minor modes in `minor-mode-map-alist` take precedence over `ghostel-mode-map`. I
 
 ## Development & Testing
 
-Architecture, plan, and VT backend benchmarks:
+Design and historical benchmarks:
 - [ARCHITECTURE.md](ARCHITECTURE.md)
-- [PLAN.md](PLAN.md)
+- [Implementation history](docs/implementation-history.md)
 - [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md)
 
 Run the same checks as [GitHub Actions](.github/workflows/test.yml) with a

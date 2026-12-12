@@ -133,7 +133,7 @@ handoff. GUI focus, input methods and multi-frame sizing still need manual check
 
 ## References
 
-- [PLAN.md](PLAN.md) — Phased implementation plan (P0 / P1 MVP / P2).
+- [Implementation history](docs/implementation-history.md) — Original P0–P2 milestones.
 - [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md) — VT backend evaluation, benchmarks, and isolated Core verification.
 - Herdr Core protocol & OpenRPC specification (`hc schema` / `rpc.discover`).
 - GNU Emacs built-in `jsonrpc.el` (`jsonrpc-connection` extension API).
