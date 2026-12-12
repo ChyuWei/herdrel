@@ -291,14 +291,16 @@ When LIVE-ONLY is non-nil, include only live terminals."
        (herdrel-ui-ordered-terminals live-only)))))
 
 ;;;###autoload
-(defun herdrel-project-run ()
-  "Start a new Herdr Core terminal in the current `project.el' root."
+(defun herdrel-project-run (&optional line)
+  "Start a new Herdr Core terminal in the current `project.el' root.
+When LINE is non-nil, use it as the command instead of prompting; an
+empty LINE starts a plain shell."
   (interactive)
   (herdrel-ensure-connected)
   (let* ((root (or (herdrel-project-root)
                    (user-error "Not inside a `project.el' project")))
          (pname (herdrel-project-name root))
-         (line (read-string (format "Command in %s (empty for shell): " pname))))
+         (line (or line (read-string (format "Command in %s (empty for shell): " pname)))))
     (herdrel-create-terminal :cwd root
                              :line (unless (string-empty-p line) line)
                              :group (when herdrel-project-auto-group pname))))
