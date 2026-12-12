@@ -134,7 +134,7 @@ When nil, leaves `ghostel-enable-osc52' untouched."
   "Sorted list of `(BEG . END)' ranges already contrast-checked at current tick.")
 (defvar-local herdrel-vt--contrast-key nil
   "Color key `(FG BG RATIO)' for `herdrel-vt--contrast-covered'.")
-(defvar-local herdrel-vt--last-alt-screen-p nil "Last observed `ghostel--alt-screen-p' state.")
+(defvar-local herdrel-vt--last-alt-screen-p nil "Last observed `ghostel-alt-screen-p' state.")
 (defvar-local herdrel-vt--streaming-cursor-hidden nil
   "Non-nil while cursor is hidden during streaming.")
 (defvar-local herdrel-vt--saved-ignore-cursor-change nil
@@ -425,7 +425,7 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
   "Return non-nil if COLS equals the last sent width while on the main screen."
   (and herdrel-vt--last-sent-size
        (= cols (car herdrel-vt--last-sent-size))
-       (not (and ghostel--term (ghostel--alt-screen-p ghostel--term)))))
+       (not (ghostel-alt-screen-p))))
 
 (defun herdrel-vt-should-request-resize-p (buffer window cols rows)
   "Return non-nil if WINDOW is allowed to request (COLS . ROWS) for BUFFER."
@@ -663,7 +663,7 @@ window's exact rows and cols so fullscreen TUIs never clip."
                                       #'ignore
                                     (herdrel-vt--make-auto-reply-fn))))
     (ghostel-write-output chunk))
-  (let ((alt (and ghostel--term (ghostel--alt-screen-p ghostel--term) t)))
+  (let ((alt (and (ghostel-alt-screen-p) t)))
     (when (and alt (not herdrel-vt--last-alt-screen-p))
       (setq herdrel-vt--last-alt-screen-p t)
       (when-let* ((leader (herdrel-vt-pick-leader-window (current-buffer)))
