@@ -129,6 +129,7 @@ Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `
 
 Inside any Git repository or worktree:
 - **`M-x herdrel-project-run`** (`C-c h J`) launches a terminal at `project-root` and tags it with the project group.
+- **`M-x herdrel-project-run-agent`** (`C-c h K`) starts `herdrel-agent-command` (default `opencode`) in the project root; `C-u` prompts for the command instead.
 - **`M-x herdrel-project-switch`** (`C-c h j`) switches only among terminals in the current project.
 - **`M-x herdrel-project-list`** (`C-c h L`) opens `*herdrel-agents*` (all terminals) filtered to the current project group.
 
@@ -205,6 +206,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-notify-sound-blocked` | `'bundled` | Blocked/error sound: `'bundled` (`assets/sounds/request.mp3`), `'bell`, custom file path, or `nil` |
 | `herdrel-notify-sound-players` | `afplay`/`paplay`/`pw-play`/`ffplay`/`mpg123`/`mpv` | Ordered list of asynchronous audio players tried for MP3/audio files |
 | `herdrel-project-auto-group` | `t` | Auto-tag `herdrel-project-run` terminals with the project name |
+| `herdrel-agent-command` | `"opencode"` | Command started by `herdrel-project-run-agent` (empty string for a plain shell) |
 | `herdrel-mode-line-show-when-idle` | `nil` | Show `[H:0]` in `herdrel-mode-line-mode` when no agents are active/unread |
 | `herdrel-machine-tramp-alist` | `nil` | Optional `(MACHINE . "/ssh:host:")` mapping for remote TRAMP cwd & editing |
 | `herdrel-put-chunk-size` | `524288` (512 KiB) | Chunk size for `terminal.put_chunk` uploads (Core max 1 MiB) |

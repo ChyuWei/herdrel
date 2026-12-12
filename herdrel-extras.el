@@ -8,7 +8,7 @@
 ;; P2 Emacs ecosystem integrations built purely on Emacs built-ins
 ;; (zero extra external dependencies):
 ;; - P2.1: `herdrel-send-region' & `herdrel-compose' (Editor <-> Agent workflow)
-;; - P2.2: `project.el' workflow (`herdrel-project-run/switch/list')
+;; - P2.2: `project.el' workflow (`herdrel-project-run/run-agent/switch/list')
 ;; - P2.3: `bookmark.el' & `desktop.el' session persistence
 ;; - P2.4: `herdrel-mode-line-mode' (`global-mode-string') & `herdrel-notify-mode'
 ;; - P2.5: `terminal.put_*' file upload, read-mode jump helpers
@@ -35,6 +35,13 @@
 (defcustom herdrel-project-auto-group t
   "When non-nil, `herdrel-project-run' tags new terminals with the project name."
   :type 'boolean
+  :group 'herdrel)
+
+(defcustom herdrel-agent-command "opencode"
+  "Command line started by `herdrel-project-run-agent'.
+An empty string starts a plain shell.  Set this to the coding agent
+you prefer, e.g. \"opencode\" or \"claude\"."
+  :type 'string
   :group 'herdrel)
 
 (defcustom herdrel-mode-line-show-when-idle nil
@@ -304,6 +311,19 @@ empty LINE starts a plain shell."
     (herdrel-create-terminal :cwd root
                              :line (unless (string-empty-p line) line)
                              :group (when herdrel-project-auto-group pname))))
+
+;;;###autoload
+(defun herdrel-project-run-agent ()
+  "Start the project agent from `herdrel-agent-command'.
+The terminal is created in the current `project.el' root and tagged
+with the project name like `herdrel-project-run'.  With a prefix
+argument, prompt for the command instead of using the default."
+  (interactive)
+  (let ((line (if current-prefix-arg
+                  (read-string (format "Command in %s: "
+                                       (or (herdrel-project-name) "project")))
+                herdrel-agent-command)))
+    (herdrel-project-run line)))
 
 ;;;###autoload
 (defun herdrel-project-switch ()
