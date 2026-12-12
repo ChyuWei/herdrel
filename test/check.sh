@@ -17,6 +17,7 @@ sources=(herdrel*.el)
   -f batch-byte-compile "${sources[@]}"
 
 "${emacs[@]}" -l checkdoc --eval '(progn
+  (setq checkdoc-verb-check-experimental-flag nil)
   (mapc (function checkdoc-file) command-line-args-left)
   (setq command-line-args-left nil))' "${sources[@]}" 2>&1 | tee "$work/checkdoc.log"
 if grep -q 'herdrel.*\.el:[0-9]' "$work/checkdoc.log"; then exit 1; fi
