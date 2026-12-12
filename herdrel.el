@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Author: ChyuWei
-;; Version: 0.1.0
+;; Version: 0.1.1
 ;; URL: https://github.com/ChyuWei/herdrel
 ;; Keywords: terminals, tools, processes
 ;; Package-Requires: ((emacs "28.1") (ghostel "0.65.0"))
