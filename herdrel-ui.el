@@ -1178,13 +1178,14 @@ for a new command, leaving it empty for the default shell."
                     (herdrel--current-buffer-address)))
          (record (and address herdrel--state (herdrel-state-terminal herdrel--state address)))
          (cwd (herdrel-terminal-cwd record))
+         (group (herdrel-terminal-field record 'group))
          (machine (herdrel-address-machine address)))
     (unless record
       (user-error "Select a terminal row or switch to a current Herdrel terminal"))
     (unless cwd
       (user-error "No working directory reported for %s" address))
-    (herdrel-create-terminal :on machine :cwd cwd
-                             :group (herdrel-terminal-field record 'group)
+    (herdrel--dismiss-popup-frame)
+    (herdrel-create-terminal :on machine :cwd cwd :group group
                              :line (herdrel-ui--read-command machine))))
 
 ;;;###autoload
@@ -1216,19 +1217,21 @@ In machine view use the selected machine.  In group view use the
 selected group.  Ask for missing values.  With prefix PROMPT-ALL,
 or in priority view, ask for both machine and group."
   (interactive "P")
-  (let* ((pos (line-beginning-position))
+  (let* ((grouping herdrel-agents--sort)
+         (pos (line-beginning-position))
          (addr (get-text-property pos 'herdrel-address))
          (target (unless prompt-all
                    (if (null addr)
                        (get-text-property pos 'herdrel-agents-target)
-                     (pcase herdrel-agents--sort
+                     (pcase grouping
                        ('machine (or (herdrel-address-machine addr) 'local))
                        ('group (when-let* ((rec (herdrel-state-terminal herdrel--state addr)))
                                  (herdrel-terminal-field rec 'group))))))))
-    (herdrel-run (if (and target (eq herdrel-agents--sort 'machine))
+    (herdrel--dismiss-popup-frame)
+    (herdrel-run (if (and target (eq grouping 'machine))
                      (unless (eq target 'local) target)
                    (herdrel-ui--read-run-machine))
-                 (and (eq herdrel-agents--sort 'group) target))))
+                 (and (eq grouping 'group) target))))
 
 ;;;###autoload
 (defun herdrel-run-template ()
