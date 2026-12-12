@@ -148,7 +148,8 @@ Per the shared Herdr label convention, a missing label is NOT 0."
 
 (defun herdrel-terminal-status-word (record)
   "Compute user-facing status word for RECORD per Herdr label conventions.
-Returns \"blocked\", \"error\", \"working\", \"done\", \"idle\", raw status, or nil.
+Returns \"blocked\", \"error\", \"working\", \"done\", \"idle\",
+raw status, or nil.
 Use only Core's OSC 7501 status and turn counter."
   (let* ((raw (herdrel-terminal-raw-status record))
          (turn (or (plist-get record :turn) 0))
