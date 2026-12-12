@@ -56,6 +56,16 @@ Uses `xterm-256color' (matching Herdr App) so system utilities like macOS
   :type 'hook
   :group 'herdrel)
 
+(defcustom herdrel-kill-buffer-on-exit nil
+  "When to kill the buffer after Core marks its terminal finished.
+With nil, keep the buffer.  With `success', kill it only on exit code zero.
+With t, kill it on any final exit.  A child exiting inside a running shell
+or a temporary loss of the connection does not end the terminal."
+  :type '(choice (const :tag "Keep the buffer" nil)
+                 (const :tag "Kill on successful exit" success)
+                 (const :tag "Kill on any final exit" t))
+  :group 'herdrel)
+
 (defcustom herdrel-open-terminal-display 'same-window
   "How `herdrel-open-terminal' displays a terminal when no explicit action is set.
 User rules in `display-buffer-alist' always take precedence.
@@ -361,36 +371,64 @@ attach buffers whose `herdrel-vt--core-id' belongs to a different Core."
              (message "herdrel: reattach %s failed: %s"
                       addr (error-message-string err))))))))))
 
+(defun herdrel--final-close-p (reason)
+  "Return non-nil if Core's CLOSE payload REASON marks a finished terminal."
+  ;; Core sets finished_ms for a final exit but leaves it null for a lost
+  ;; program that may restart.  Empty detach acknowledgements lack it too.
+  (and (listp reason) (integerp (plist-get reason :finished_ms))))
+
+(defun herdrel--kill-on-exit-p (reason)
+  "Return non-nil if Core's CLOSE payload REASON warrants killing the buffer."
+  (and (herdrel--final-close-p reason)
+       (pcase herdrel-kill-buffer-on-exit
+         ('success (and (equal (plist-get reason :reason) "exited")
+                        (eql (plist-get reason :exit_code) 0)))
+         ('t t))))
+
+(defun herdrel--kill-exited-buffer (buffer conn addr)
+  "Kill BUFFER only if still detached from terminal ADDR on CONN."
+  (when (and conn (eq conn herdrel--conn)
+             (eq buffer (herdrel--live-buffer addr)))
+    (with-current-buffer buffer
+      (when (and (eq conn herdrel-vt--conn)
+                 (equal addr herdrel-vt--address)
+                 (not herdrel-vt--channel))
+        (kill-buffer buffer)))))
+
 (defun herdrel--on-vt-close (buffer reason)
-  "Handle Core CLOSING an attach stream for BUFFER with REASON.
-Reattaches on `size_control_lost', or when a previous `missed' event flagged
-the buffer for recovery and the terminal is still live on the active Core."
+  "Handle an attach stream closing for BUFFER with REASON.
+On final exit, apply `herdrel-kill-buffer-on-exit' after the close hooks.
+Otherwise, recover a live terminal after `size_control_lost' or `missed'."
   (when (buffer-live-p buffer)
-    (let* ((addr (buffer-local-value 'herdrel-vt--address buffer))
-           (conn (buffer-local-value 'herdrel-vt--conn buffer))
-           (lost-sc (equal (and (listp reason) (plist-get reason :reason))
-                           "size_control_lost"))
-           (after-missed (eq (buffer-local-value 'herdrel-vt--reattach-on-close buffer)
-                             conn)))
-      (with-current-buffer buffer
-        (setq herdrel-vt--reattach-on-close nil))
-      (when (and (or lost-sc after-missed)
-                 (herdrel-connected-p)
-                 (eq conn herdrel--conn)
-                 addr)
-        (run-at-time
-         0 nil
-         (lambda ()
-           (when (and (buffer-live-p buffer)
-                      (herdrel-connected-p)
-                      (eq conn herdrel--conn)
-                      (null (buffer-local-value 'herdrel-vt--channel buffer))
-                      (or lost-sc
-                          (herdrel--terminal-attachable-p
-                           (and herdrel--state
-                                (herdrel-state-terminal herdrel--state addr)))))
-             (ignore-errors
-               (herdrel--reattach-buffer addr buffer (if lost-sc nil 'auto))))))))))
+    (with-current-buffer buffer
+      (let* ((addr herdrel-vt--address)
+             (conn herdrel-vt--conn)
+             (lost-sc (equal (and (listp reason) (plist-get reason :reason))
+                             "size_control_lost"))
+             (after-missed (eq herdrel-vt--reattach-on-close conn)))
+        (setq herdrel-vt--reattach-on-close nil)
+        (cond
+         ((herdrel--kill-on-exit-p reason)
+          ;; Finish draining the VT queue and running close hooks first.
+          (run-at-time 0 nil #'herdrel--kill-exited-buffer buffer conn addr))
+         ((and (or lost-sc after-missed)
+               (not (herdrel--final-close-p reason))
+               (herdrel-connected-p)
+               (eq conn herdrel--conn)
+               addr)
+          (run-at-time
+           0 nil
+           (lambda ()
+             (when (and (buffer-live-p buffer)
+                        (herdrel-connected-p)
+                        (eq conn herdrel--conn)
+                        (null (buffer-local-value 'herdrel-vt--channel buffer))
+                        (or lost-sc
+                            (herdrel--terminal-attachable-p
+                             (and herdrel--state
+                                  (herdrel-state-terminal herdrel--state addr)))))
+               (ignore-errors
+                 (herdrel--reattach-buffer addr buffer (if lost-sc nil 'auto))))))))))))
 
 (defun herdrel--on-disconnect (conn event)
   "Handle unexpected drop EVENT of the active Core connection CONN."

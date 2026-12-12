@@ -19,6 +19,73 @@
 ;;; Pure Unit Tests (Status, Seen/Pinned, Ordering, Completion Metadata)
 ;;; =====================================================================
 
+(ert-deftest herdrel-p1-terminal-exit-policy ()
+  "Only a final Core exit can trigger automatic buffer cleanup."
+  (let ((ok '(:reason "exited" :exit_code 0 :finished_ms 100))
+        (failed '(:reason "exited" :exit_code 7 :finished_ms 101))
+        (killed '(:reason "killed" :exit_code nil :finished_ms 102)))
+    (let ((herdrel-kill-buffer-on-exit nil))
+      (should-not (herdrel--kill-on-exit-p ok)))
+    (let ((herdrel-kill-buffer-on-exit 'success))
+      (should (herdrel--kill-on-exit-p ok))
+      (should-not (herdrel--kill-on-exit-p failed))
+      (should-not (herdrel--kill-on-exit-p killed)))
+    (let ((herdrel-kill-buffer-on-exit t))
+      (should (herdrel--kill-on-exit-p failed))
+      (should (herdrel--kill-on-exit-p killed))
+      (should-not (herdrel--kill-on-exit-p nil))
+      (should-not (herdrel--kill-on-exit-p "invalid"))
+      (should-not (herdrel--kill-on-exit-p '(:reason "size_control_lost")))
+      (should-not (herdrel--kill-on-exit-p '(:reason "signaled" :finished_ms nil))))))
+
+(ert-deftest herdrel-p1-terminal-exit-after-missed ()
+  "A final CLOSE cancels recovery even when the user keeps the buffer."
+  (let ((herdrel--conn 'test-connection)
+        (herdrel-kill-buffer-on-exit t)
+        timers)
+    (with-temp-buffer
+      (setq-local herdrel-vt--address "t1" herdrel-vt--conn herdrel--conn)
+      (cl-letf (((symbol-function 'herdrel-connected-p) (lambda () t))
+                ((symbol-function 'run-at-time)
+                 (lambda (_time _repeat fn &rest _) (push fn timers))))
+        (dolist (policy '(nil success t))
+          (setq timers nil
+                herdrel-kill-buffer-on-exit policy
+                herdrel-vt--reattach-on-close herdrel--conn)
+          (herdrel--on-vt-close (current-buffer)
+                                '(:reason "exited" :exit_code 7 :finished_ms 100))
+          (should-not herdrel-vt--reattach-on-close)
+          (should (equal timers (when (eq policy t) '(herdrel--kill-exited-buffer)))))))))
+
+(ert-deftest herdrel-p1-terminal-exit-without-connection ()
+  "Two missing connections do not identify the same terminal."
+  (let ((herdrel--buffers (make-hash-table :test 'equal))
+        (herdrel--conn nil))
+    (with-temp-buffer
+      (let ((buf (current-buffer)))
+        (setq-local herdrel-vt--address "t1")
+        (puthash "t1" buf herdrel--buffers)
+        (herdrel--kill-exited-buffer buf nil "t1")
+        (should (buffer-live-p buf))))))
+
+(ert-deftest herdrel-p1-terminal-exit-preserves-reattached-buffer ()
+  "A queued exit must not kill a buffer reused by a new attach."
+  (let ((herdrel--buffers (make-hash-table :test 'equal))
+        (herdrel--conn 'test-connection)
+        (herdrel-kill-buffer-on-exit t)
+        pending)
+    (with-temp-buffer
+      (setq-local herdrel-vt--address "t1" herdrel-vt--conn herdrel--conn)
+      (puthash "t1" (current-buffer) herdrel--buffers)
+      (cl-letf (((symbol-function 'run-at-time)
+                 (lambda (_time _repeat fn &rest args)
+                   (setq pending (lambda () (apply fn args))))))
+        (herdrel--on-vt-close (current-buffer) '(:reason "exited" :finished_ms 1)))
+      (let ((buf (current-buffer)))
+        (setq herdrel-vt--channel 42)
+        (funcall pending)
+        (should (buffer-live-p buf))))))
+
 (ert-deftest herdrel-p1-status-seen-pinned-and-tree-order ()
   "Verify OSC 7501 status rules, missing-seen semantics, pin sorting, and sub-agent nesting."
   (let ((r-blocked '(:address "t1" :state "live" :status (:state "blocked") :turn 2 :labels (:herdr.seen "2")))
@@ -110,6 +177,7 @@
          (herdrel--reconnect-attempt 0)
          (herdrel--manual-disconnect nil)
          (herdrel-auto-reconnect nil)
+         (herdrel-kill-buffer-on-exit nil)
          (addr nil)
          (vt-buf nil))
     (make-directory (expand-file-name "s" tmp) t)
@@ -225,7 +293,45 @@
           (should (herdrel-p1-test--wait-until
                    (lambda ()
                      (null (herdrel-state-terminal herdrel--state addr)))
-                   4.0)))
+                   4.0))
+          (should (buffer-live-p vt-buf))
+          (kill-buffer vt-buf)
+
+          ;; 9. Only the parent shell's exit can close the buffer.
+          (dolist (case '((nil 0 nil) (success 7 nil) (success 0 t) (t 7 t)))
+            (ert-info ((format "Exit policy, code, expected cleanup: %S" case))
+              (let* ((herdrel-kill-buffer-on-exit (car case))
+                     (pair (herdrel-create-terminal :argv '("/bin/sh" "-s") :cwd repo-dir))
+                     (final-output nil))
+                (setq addr (car pair) vt-buf (cdr pair))
+                (with-current-buffer vt-buf
+                  (add-hook 'herdrel-vt-close-hook
+                            (lambda (buf _)
+                              (with-current-buffer buf
+                                (ghostel-force-redraw)
+                                (setq final-output (buffer-string))))
+                            nil t)
+                  (ghostel-send-string "sh -c 'exit 7'; echo CHILD-$?\n" t))
+                (should (herdrel-p1-test--wait-until
+                         (lambda ()
+                           (with-current-buffer vt-buf
+                             (ghostel-force-redraw)
+                             (string-match-p "CHILD-7" (buffer-string))))))
+                (with-current-buffer vt-buf
+                  (ghostel-send-string (format "echo FINAL-$((2+3)); exit %d\n" (cadr case)) t))
+                (should (herdrel-p1-test--wait-until (lambda () final-output)))
+                (should (string-match-p "FINAL-5" final-output))
+                (should (herdrel-p1-test--wait-until
+                         (lambda ()
+                           (equal (plist-get (herdrel-state-terminal herdrel--state addr) :state)
+                                  "finished"))))
+                (if (nth 2 case)
+                    (progn
+                      (should (herdrel-p1-test--wait-until
+                               (lambda () (not (buffer-live-p vt-buf)))))
+                      (should-not (gethash addr herdrel--buffers)))
+                  (should (buffer-live-p vt-buf))
+                  (kill-buffer vt-buf))))))
       ;; Guaranteed cleanup
       (when (get-buffer "*herdrel-agents*") (kill-buffer "*herdrel-agents*"))
       (when (get-buffer "*herdrel-machines*") (kill-buffer "*herdrel-machines*"))

@@ -80,7 +80,15 @@ Core. Use `M-x herdrel-agents` for the agent overview.
 | Delete Emacs window (`C-x 0`) | Hides the view; attach stream stays open |
 | Kill terminal buffer (`C-x k`) | Detaches (`CLOSE`) silently; Core terminal keeps running |
 | `M-x herdrel-kill` | Explicitly terminates the Core program (with confirmation) |
+| Exit the shell or top-level program | Keeps the final output in a read-only buffer by default |
 | Quit Emacs | Disconnects cleanly; all Core programs keep running |
+
+To close the buffer on a successful exit, use
+`(setq herdrel-kill-buffer-on-exit 'success)`. In Bash and Zsh, `exit`
+without an argument or `C-d` can inherit the last command's nonzero exit
+status. To close the buffer regardless of exit status, use
+`(setq herdrel-kill-buffer-on-exit t)`. Exiting an agent started inside a
+shell leaves the buffer open until the shell itself exits.
 
 - **No `tab-bar` dependency** — Logical groups are stored in Core's `herdrel` document (never modifying Herdr App's private `herdr-app` document or `herdr.space`/`herdr.tab` labels; Herdr App's public `where` label is read read-only to display workspace names). Window layout stays 100% under Emacs's native windows and `display-buffer-alist`.
 - **Status from Core only** — Agent status (`blocked`, `error`, `working`, `done`, `idle`) comes exclusively from Core's OSC 7501 reports and turn counter; `herdrel` never scrapes terminal text.
@@ -158,6 +166,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `herdrel-hc-executable` | `nil` | Path to `hc` binary (`nil` auto-detects `exec-path`, then `~/.local/bin/hc`) |
+| `herdrel-kill-buffer-on-exit` | `nil` | Keep the buffer (`nil`), kill it on exit code zero (`'success`), or kill it whenever Core marks the terminal finished (`t`). Disconnects and pending restarts keep the buffer open. |
 | `herdrel-auto-reconnect` | `t` | Automatically reconnect and reattach open buffers after an unexpected drop |
 | `herdrel-reconnect-delays` | `'(1 2 4 8 15 30)` | Backoff schedule (seconds) for reconnect attempts |
 | `herdrel-document-name` | `"herdrel"` | Core document name for logical groups (never set to `"herdr-app"`) |
