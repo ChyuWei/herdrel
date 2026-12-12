@@ -716,7 +716,7 @@ terminals reads via Core `file.read'."
 (declare-function evil-define-key* "evil" (state keymap key def &rest bindings))
 
 (defun herdrel--setup-evil ()
-  "Configure non-conflicting Evil bindings for `herdrel' modes when `evil' loads."
+  "Configure non-conflicting Evil bindings for `herdrel' modes."
   (when herdrel-evil-setup
     (evil-set-initial-state 'herdrel-compose-mode 'insert)
     (dolist (spec

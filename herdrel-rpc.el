@@ -245,7 +245,7 @@ TIMEOUT overrides the `hello' handshake timeout."
 ;;; Feature & method gating
 
 (defun herdrel-rpc--hello-has-p (conn key item)
-  "Return non-nil if CONN's `hello' result vector under KEY contains ITEM."
+  "Return non-nil for ITEM in the vector at KEY in CONN's `hello' result."
   (let ((vec (plist-get (herdrel-rpc-hello-result conn) key)))
     (and (vectorp vec)
          (seq-position vec item #'equal)

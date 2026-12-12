@@ -277,7 +277,7 @@ Unless ALLOW-OBSERVE is non-nil, returns nil in read-only observe mode."
       (nreverse merged))))
 
 (defun herdrel-vt--apply-contrast (buffer &optional start end incremental window)
-  "Enforce `herdrel-vt-minimum-contrast' across face runs in BUFFER.
+  "Enforce `herdrel-vt-minimum-contrast' on text in BUFFER.
 Optional START and END restrict the region; when omitted, targets the trailing
 viewport span up to `point-max'.  When INCREMENTAL is non-nil (from
 `ghostel-inhibit-anchor-functions'), scans only `ghostel--repainted-region'
@@ -723,7 +723,7 @@ Preserves strict order of `SIZE_CONTROL' / observer `RESIZE' relative to
                 (run-at-time 0 nil #'herdrel-vt--drain-step buffer)))))))
 
 (defun herdrel-vt--flush-queue (buffer)
-  "Synchronously drain all currently queued items in BUFFER (for tests/shutdown)."
+  "Synchronously drain the queue in BUFFER."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (herdrel-vt--cancel-timer herdrel-vt--drain-timer)

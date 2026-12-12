@@ -114,7 +114,7 @@ preserving hue.  Returns FG-HEX unchanged when already sufficient."
 
 (defun herdrel-color-apply-region-contrast (start end def-fg def-bg min-ratio
                                                   &optional frame)
-  "Enforce WCAG MIN-RATIO contrast on `face' runs from START to END.
+  "Enforce WCAG MIN-RATIO contrast from START to END.
 DEF-FG and DEF-BG are fallback \"#rrggbb\" buffer colors when a run omits
 `:foreground' or `:background'.  Optional FRAME resolves named Emacs colors.
 Preserves Ghostel's unadapted face in a self-validating `herdrel-contrast-orig'

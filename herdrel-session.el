@@ -107,7 +107,7 @@ User rules in `display-buffer-alist' always take precedence.
           herdrel--session-env-vars))
 
 (defun herdrel--schedule-ui-refresh ()
-  "Coalesce bursts of `herdrel-ui-refresh-hook' runs onto one timer tick."
+  "Run `herdrel-ui-refresh-hook' once per burst of refresh requests."
   (unless herdrel--ui-refresh-timer
     (setq herdrel--ui-refresh-timer
           (run-at-time 0 nil
@@ -149,7 +149,7 @@ Per the shared Herdr label convention, a missing label is NOT 0."
 (defun herdrel-terminal-status-word (record)
   "Compute user-facing status word for RECORD per Herdr label conventions.
 Returns \"blocked\", \"error\", \"working\", \"done\", \"idle\", raw status, or nil.
-Strictly uses Core's OSC 7501 status and turn counter; never infers from screen."
+Use only Core's OSC 7501 status and turn counter."
   (let* ((raw (herdrel-terminal-raw-status record))
          (turn (or (plist-get record :turn) 0))
          (seen (herdrel-terminal-seen-turn record)))
@@ -722,7 +722,8 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
   (herdrel--relabel-group name ""))
 
 (defun herdrel-terminal-set-group (address group)
-  "Assign terminal ADDRESS to logical GROUP (nil or empty string removes group).
+  "Assign terminal ADDRESS to logical GROUP.
+Pass nil or an empty string to remove the group.
 Writes the authoritative `herdrel' document via CAS first and only updates
 the derived `herdrel.group' label after the document write succeeds."
   (herdrel-ensure-connected)
