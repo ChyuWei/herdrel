@@ -227,6 +227,55 @@
         (should (= calls 1))
         (should (equal (herdrel-agents--format-cell fn "ok") "good"))))))
 
+(ert-deftest herdrel-columns-open-renders-once ()
+  (let ((herdrel--state nil)
+        (herdrel--conn nil)
+        (renders 0)
+        (original (symbol-function 'herdrel-agents--render))
+        (buf (get-buffer-create "*herdrel-agents*")))
+    (unwind-protect
+        (save-window-excursion
+          (dolist (redisplay '(nil t))
+            (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                      ((symbol-function 'herdrel-agents--render)
+                       (lambda () (cl-incf renders) (funcall original)))
+                      ((symbol-function 'herdrel-ui--display-buffer)
+                       (lambda (buffer)
+                         (set-window-buffer (selected-window) buffer)
+                         (when redisplay
+                           (with-current-buffer buffer
+                             (herdrel-agents--on-pre-redisplay
+                              (selected-window))))
+                         (selected-window))))
+              (setq renders 0)
+              (herdrel-list)
+              (should (= renders 1)))))
+      (kill-buffer buf))))
+
+(ert-deftest herdrel-columns-redisplay-keeps-one-window-without-frame-scans ()
+  (let ((herdrel--state nil)
+        (herdrel--conn nil))
+    (save-window-excursion
+      (with-temp-buffer
+        (herdrel-agents-mode)
+        (let* ((first (selected-window))
+               (second (split-window-right 30)))
+          (set-window-buffer first (current-buffer))
+          (set-window-buffer second (current-buffer))
+          (cl-letf (((symbol-function 'get-buffer-window)
+                     (lambda (&rest _) (ert-fail "Unexpected frame scan"))))
+            (herdrel-agents--on-pre-redisplay first)
+            (herdrel-agents--on-pre-redisplay second)
+            (should (eq herdrel-agents--layout-window first))
+            (should (= herdrel-agents--last-width
+                       (1- (window-body-width first))))
+            (herdrel-agents--on-pre-redisplay first)
+            (delete-window first)
+            (herdrel-agents--on-pre-redisplay second)
+            (should (eq herdrel-agents--layout-window second))
+            (should (= herdrel-agents--last-width
+                       (1- (window-body-width second))))))))))
+
 (ert-deftest herdrel-columns-anchor-full-width-cells ()
   ;; Even when Emacs counts four columns for two CJK characters, the
   ;; fallback font may occupy fewer pixels.  Keep an alignment space.

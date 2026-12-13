@@ -377,6 +377,9 @@ their parent when the section is open."
 (defvar-local herdrel-agents--last-width nil
   "Overview width at the last render.")
 
+(defvar-local herdrel-agents--layout-window nil
+  "Window whose width controls this overview until it stops showing it.")
+
 (defvar-local herdrel-agents--formatter-errors nil
   "Formatter and error type pairs already reported in this overview.")
 
@@ -895,9 +898,18 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
         (setq pos (next-single-property-change pos prop))))
     found))
 
+(defun herdrel-agents--window (&optional candidate)
+  "Keep one layout window, preferring CANDIDATE when replacing it."
+  (unless (and (window-live-p herdrel-agents--layout-window)
+               (eq (window-buffer herdrel-agents--layout-window)
+                   (current-buffer)))
+    (setq herdrel-agents--layout-window
+          (or candidate (get-buffer-window (current-buffer) t))))
+  herdrel-agents--layout-window)
+
 (defun herdrel-agents--width ()
   "Return usable overview width, reserving one column at the edge."
-  (if-let* ((win (get-buffer-window (current-buffer) t)))
+  (if-let* ((win (herdrel-agents--window)))
       (max 1 (1- (window-body-width win)))
     80))
 
@@ -1081,13 +1093,14 @@ visible window, marks it dirty and defers rendering until next display."
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (when (derived-mode-p 'herdrel-agents-mode)
-          (if (or force (get-buffer-window buf t))
+          (if (or force (herdrel-agents--window))
               (herdrel-agents--render)
             (setq herdrel-agents--dirty t)))))))
 
-(defun herdrel-agents--on-pre-redisplay (_window)
-  "Refresh the overview when its window becomes visible or resizes."
+(defun herdrel-agents--on-pre-redisplay (window)
+  "Refresh the overview when its layout WINDOW becomes visible or resizes."
   (when (and (derived-mode-p 'herdrel-agents-mode)
+             (or (null window) (eq window (herdrel-agents--window window)))
              (or herdrel-agents--dirty
                  (not (equal herdrel-agents--last-width (herdrel-agents--width)))))
     (herdrel-agents--render)))
@@ -1224,11 +1237,13 @@ GROUP filters by group, and SORT overrides `herdrel-agents-default-sort'."
             herdrel-agents--group-filter (herdrel--nonempty group))
       (when sort
         (setq herdrel-agents--sort sort))
-      (herdrel-agents--render))
-    (when (herdrel-ui--display-buffer buf)
+      (setq herdrel-agents--dirty t))
+    (let ((shown (herdrel-ui--display-buffer buf)))
+      ;; Display can trigger redisplay itself.  Render only if still needed.
       (with-current-buffer buf
-        (herdrel-agents--render))
-      (message "herdrel: ? menu | RET open | TAB fold | s sort | a all | f fin | G grp | p pin"))))
+        (herdrel-agents--on-pre-redisplay nil))
+      (when shown
+        (message "herdrel: ? menu | RET open | TAB fold | s sort | a all | f fin | G grp | p pin")))))
 
 ;;;###autoload
 (cl-defun herdrel-agents (&key (all herdrel-agents-include-non-agents) finished group sort)
