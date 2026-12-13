@@ -13,7 +13,7 @@ With Herdrel, you can follow agents and their sub-agents in one Emacs buffer,
 jump to a terminal that needs your input, and take over at any time.
 Send the active region to an agent or review its changes in `diff-mode`.
 
-![Four live terminals grouped under Atlas API and Orbit Web, with search.js and its Git diff open in Emacs](docs/showcase/agent-groups.jpg)
+![Herdrel List showing four example terminals under Atlas API and Orbit Web with shared column headings, alongside search.js and its Git diff](docs/showcase/agent-groups.jpg)
 
 *Press `m` to assign a terminal to a group, `s` to switch to By Group, and `d` to review the selected terminal’s Git diff.*
 
