@@ -302,12 +302,24 @@ List fields from left to right.  Missing values are skipped.
 Sub-agent trees stay compact.
 Use `cwd' for the full working directory or `cwd-name' for its last
 component.  The `status-duration' field measures time in the terminal's
-current status, using Core timestamps when available."
+current status, using Core timestamps when available.
+
+An element may also be `(FIELD . WIDTH)' to reserve a fixed column width.
+Such a column is truncated to the right when a value is too long and
+padded with spaces when it is shorter, so rows line up.  `FIELD WIDTH'
+pairs inside a list are accepted as well.  Columns without a width size
+themselves to their content."
   :type `(repeat :tag "Ordered fields"
                  (choice ,@herdrel-terminal-field-choices
                          (const :tag "Pinned star" pin)
                          (const :tag "Time in current status" status-duration)
-                         (const :tag "Status indicator" status)))
+                         (const :tag "Status indicator" status)
+                         (list :tag "Field with fixed width"
+                               (choice ,@herdrel-terminal-field-choices
+                                       (const :tag "Pinned star" pin)
+                                       (const :tag "Time in current status" status-duration)
+                                       (const :tag "Status indicator" status))
+                               integer)))
   :group 'herdrel)
 
 (defcustom herdrel-agents-fold nil
@@ -488,27 +500,142 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
    ((<= max-width 1) "…")
    (t (concat (truncate-string-to-width str (1- max-width)) "…"))))
 
+(defun herdrel-agents--keep-tail (str max-width)
+  "Return the last MAX-WIDTH columns of STR, never nil."
+  (if (<= max-width 0)
+      ""
+    (let ((chars (reverse (string-to-list str)))
+          (cols 0)
+          (out nil))
+      (while (and chars (<= (+ cols (char-width (car chars))) max-width))
+        (setq cols (+ cols (char-width (car chars))))
+        (push (car chars) out)
+        (setq chars (cdr chars)))
+      (apply #'string out))))
+
+(defun herdrel-agents--truncate-right (str max-width)
+  "Truncate STR to MAX-WIDTH columns, keeping its rightmost part."
+  (let ((width (string-width str)))
+    (cond
+     ((<= width max-width) str)
+     ((<= max-width 0) "")
+     ((or (not (string-match-p "/" str))
+          (string-empty-p (string-trim str "/")))
+      (herdrel-agents--keep-tail str max-width))
+     (t
+      (let* ((parts (nreverse (split-string (string-trim str "/+") "/" t)))
+             (out (car parts))
+             (rest (cdr parts)))
+        (while (and rest
+                    (<= (+ 2 (string-width (car rest)) 1 (string-width out))
+                        max-width))
+          (setq out (concat (car rest) "/" out)
+                rest (cdr rest)))
+        (cond
+         ((and (null rest) (< (+ 1 (string-width out)) max-width))
+          (concat "/" out))
+         ((<= (+ 2 (string-width out)) max-width)
+          (concat "…/" out))
+         (t (herdrel-agents--keep-tail out max-width))))))))
+
+(defun herdrel-agents--layout-cells (cells width)
+  "Lay CELLS out on one line within WIDTH."
+  (let* ((texts (mapcar #'cadr cells))
+         (widths (mapcar (lambda (cell) (string-width (cadr cell))) cells))
+         (n (length cells))
+         (total (+ (if (> n 0) (apply #'+ widths) 0) (* 2 (max 0 (1- n)))))
+         (overflow (- total width)))
+    (let ((idx 0))
+      (while (and (< idx n) (> overflow 0))
+        (unless (nth 2 (nth idx cells))
+          (let* ((size (nth idx widths))
+                 (want (max 1 (- size overflow)))
+                 (short (herdrel-agents--truncate-right (nth idx texts) want))
+                 (short (if (or (string-empty-p short)
+                                (equal short (nth idx texts)))
+                            (herdrel-agents--keep-tail (nth idx texts) (max 1 (1- size)))
+                          short)))
+            (setf (nth idx texts) short)
+            (setf (nth idx widths) (string-width short))
+            (setq overflow (- overflow (- size (string-width short))))))
+        (setq idx (1+ idx))))
+    (let ((idx (1- n)))
+      (while (and (>= idx 0) (> overflow 0))
+        (let ((size (nth idx widths)))
+          (when (> size 1)
+            (let* ((want (max 1 (- size overflow)))
+                   (short (herdrel-agents--keep-tail (nth idx texts) want)))
+              (setf (nth idx texts) short)
+              (setf (nth idx widths) (string-width short))
+              (setq overflow (- overflow (- size (string-width short)))))))
+        (setq idx (1- idx))))
+    (string-join texts "  ")))
+
 (defun herdrel-agents--fit-fields (fields width)
-  "Join FIELDS within WIDTH, shortening the widest values first."
-  (let ((excess (- (string-width (string-join fields "  ")) width)))
+  "Join non-empty FIELDS separated by two spaces, within WIDTH."
+  (let* ((fields (seq-filter (lambda (f) (and f (not (string-empty-p f)))) fields))
+         (excess (- (string-width (string-join fields "  ")) width)))
     (while (and fields (> excess 0))
-      (let* ((longest (seq-reduce (lambda (a b)
-                                    (if (> (string-width b) (string-width a)) b a))
-                                  fields ""))
-             (size (string-width longest))
-             (cut (min excess (max 1 (/ size 2)))))
+      (let* ((widest (seq-reduce (lambda (a b)
+                                   (if (> (string-width b) (string-width a)) b a))
+                                 fields ""))
+             (size (string-width widest)))
         (if (<= size 1)
-            (setq excess 0)
-          (setcar (memq longest fields) (herdrel-agents--truncate longest (- size cut)))
-          (setq excess (- excess cut)))))
-    (herdrel-agents--truncate (string-join fields "  ") width)))
+            (setq fields nil)
+          (let* ((want (max 1 (- size excess)))
+                 (trim (herdrel-agents--truncate-right widest want))
+                 (short (if (or (string-empty-p trim) (equal trim widest))
+                            (herdrel-agents--keep-tail widest (max 1 (1- size)))
+                          trim)))
+            (setcar (memq widest fields) short)
+            (setq excess (- excess (- size (string-width short)))))))))
+    (string-join fields "  "))
+
+(defvar herdrel-agents--empty-fields nil
+  "Fields with no value in any visible row.
+They are dropped from the layout so an all-blank column takes no space.")
+
+(defun herdrel-agents--column-specs (&optional columns)
+  "Return COLUMNS as a list of `(FIELD . WIDTH)', WIDTH nil when unset.
+COLUMNS defaults to `herdrel-agents-columns'.  Accepts plain field
+symbols, `(FIELD . WIDTH)' conses and `(FIELD WIDTH)' lists.  Fields in
+`herdrel-agents--empty-fields' are omitted."
+  (let (specs)
+    (dolist (col (or columns herdrel-agents-columns))
+      ;; Accept FIELD, (FIELD . WIDTH) and (FIELD WIDTH).
+      (let* ((field (if (consp col) (car col) col))
+             (width (cond
+                     ((and (consp col) (integerp (cdr col))) (cdr col))
+                     ((and (consp col) (listp (cdr col))
+                           (integerp (cadr col)))
+                      (cadr col)))))
+        (when (and (symbolp field)
+                   (not (keywordp field))
+                   (not (memq field herdrel-agents--empty-fields)))
+          (push (cons field (and (integerp width) (> width 0) width)) specs))))
+    (nreverse specs)))
+
+(defun herdrel-agents--pad-cell (text width)
+  "Return TEXT padded to WIDTH display columns, or truncated from the right.
+When WIDTH is nil return TEXT unchanged."
+  (let ((text (or text "")))
+    (cond
+     ((null width) text)
+     ((<= (string-width text) width)
+      (concat text (make-string (- width (string-width text)) ?\s)))
+     (t (herdrel-agents--truncate-right text width)))))
 
 (cl-defun herdrel-agents--format-row (rec status helpers
                                           &key now by-priority folded forced
                                           width)
   "Render REC with effective STATUS and HELPERS at NOW within WIDTH.
 BY-PRIORITY selects compact status marks.
-FOLDED and FORCED control the helper fold badge."
+FOLDED and FORCED control the helper fold badge.
+
+Columns are laid out in `herdrel-agents-columns' order with a two-space
+gap.  A `(FIELD . WIDTH)' entry reserves a fixed width and pads short
+values, so rows stay aligned; other columns size to their content.
+Fields listed in `herdrel-agents--empty-fields' are skipped."
   (let* ((addr (plist-get rec :address))
          (pinned (herdrel-terminal-pinned-p rec))
          (dim-p (member status '("idle" "finished")))
@@ -518,39 +645,37 @@ FOLDED and FORCED control the helper fold badge."
                               'face (if (and folded helper-top (not (equal helper-top "idle")))
                                         (herdrel-agents--section-face helper-top)
                                       'shadow))))
-         (left nil)
-         (right nil))
-    ;; Keep trailing metadata right-aligned without reordering custom fields.
-    (dolist (field (reverse herdrel-agents-columns))
-      (let ((value
-             (pcase field
-               ('pin (if pinned (propertize "★" 'face 'herdrel-pinned) " "))
-               ('status-duration (propertize (herdrel-agents--status-duration rec now)
-                                             'face 'shadow))
-               ('status (herdrel-agents--status-mark status (and by-priority (not pinned))))
-               (_ (when-let* ((text (herdrel-terminal-field rec field)))
-                    (setq text (replace-regexp-in-string "[[:cntrl:]]+" " " text))
-                    (pcase field
-                      ((or 'program 'agent)
-                       (propertize (format "%-8s" text)
-                                   'face (if dim-p 'herdrel-status-idle
-                                           'font-lock-function-name-face)))
-                      ((or 'machine 'address 'title) (propertize text 'face 'shadow))
-                      (_ text)))))))
-        (when value
-          (if (and (null left) (memq field '(machine address status-duration status)))
-              (push value right)
-            (push value left)))))
-    (when badge (push badge right))
-    (unless (or left right)
-      (push addr left))
-    (let* ((tail (string-join right "  "))
-           (line (if (and left right (< (+ (string-width tail) 2) width))
-                     (herdrel-agents--align-line
-                      (herdrel-agents--fit-fields left (- width (string-width tail) 2))
-                      tail width)
-                   (herdrel-agents--fit-fields (append left right) width))))
-      (propertize line
+         (specs (herdrel-agents--column-specs))
+         (cells nil))
+    ;; Build cells strictly in configured order; nothing is reordered.
+    (dolist (spec specs)
+      (let* ((field (car spec))
+             (fixed (cdr spec))
+             (text
+              (pcase field
+                ('pin (when pinned (propertize "★" 'face 'herdrel-pinned)))
+                ('status-duration (propertize (herdrel-agents--status-duration rec now)
+                                              'face 'shadow))
+                ('status (herdrel-agents--status-mark status (and by-priority (not pinned))))
+                (_ (when-let* ((value (herdrel-terminal-field rec field)))
+                     (setq value (replace-regexp-in-string "[[:cntrl:]]+" " " value))
+                     (when (eq field 'cwd) (setq value (abbreviate-file-name value)))
+                     (pcase field
+                       ((or 'machine 'address 'title 'group) (propertize value 'face 'shadow))
+                       ((or 'program 'agent)
+                        (propertize value 'face (if dim-p 'herdrel-status-idle
+                                                  'font-lock-function-name-face)))
+                       (_ value))))))
+             (empty (or (null text) (string-empty-p text))))
+        ;; An empty value keeps the row compact unless its width is fixed.
+        (unless (and empty (not fixed))
+          (push (list field (herdrel-agents--pad-cell text fixed) fixed) cells))))
+    (setq cells (nreverse cells))
+    (when badge (push (list 'badge badge nil) cells))
+    (unless cells
+      (push (list 'address addr nil) cells))
+    (let* ((line (herdrel-agents--layout-cells cells width)))
+      (propertize (string-trim-right line)
                   'herdrel-address addr
                   'herdrel-agents-parent (when (and helpers (not forced)) addr)
                   'help-echo (string-join
@@ -702,15 +827,112 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
         (setq pos (next-single-property-change pos prop))))
     found))
 
+(defun herdrel-agents--blank-columns (records)
+  "Return configured fields with no value in any of RECORDS.
+`pin', `status' and `status-duration' always carry a value."
+  (let* ((fields (mapcar #'car (herdrel-agents--column-specs)))
+         (fields (seq-remove (lambda (f) (memq f '(pin status status-duration)))
+                             fields))
+         (saw (make-hash-table :test 'eq)))
+    (dolist (rec records)
+      (dolist (field fields)
+        (unless (gethash field saw)
+          (let ((value (herdrel-terminal-field rec field)))
+            (when (and value (not (string-empty-p value)))
+              (puthash field t saw))))))
+    (seq-filter (lambda (field) (not (gethash field saw))) fields)))
+
+(defun herdrel-agents--row-visible-p (item helpers-ht)
+  "Return non-nil when ITEM is drawn with its own row.
+HELPERS-HT maps parent addresses to child rows.  Collapsed rows without
+blocked children hide their own row."
+  (let* ((rec (car item))
+         (kids (gethash (plist-get rec :address) helpers-ht))
+         (forced (seq-some (lambda (h) (equal (nth 1 h) "blocked")) kids))
+         (folded (and (not forced)
+                      (gethash (plist-get rec :address) herdrel-agents--helper-folds
+                               herdrel-agents-fold))))
+    (not folded)))
+
+(defun herdrel-agents--visible-records (groups helpers-ht)
+  "Return terminal records shown for GROUPS with HELPERS-HT folds.
+Collapsed sections and folded rows contribute no record."
+  (let (records)
+    (dolist (grp groups)
+      (when (not (gethash (plist-get grp :id) herdrel-agents--folded-sections
+                          herdrel-agents-fold))
+        (dolist (item (plist-get grp :members))
+          (when (herdrel-agents--row-visible-p item helpers-ht)
+            (push (car item) records))
+          (unless (and (not (seq-some (lambda (h) (equal (nth 1 h) "blocked"))
+                                      (gethash (plist-get (car item) :address)
+                                               helpers-ht)))
+                       (gethash (plist-get (car item) :address)
+                                herdrel-agents--helper-folds herdrel-agents-fold))
+            (dolist (helper (gethash (plist-get (car item) :address) helpers-ht))
+              (push (car helper) records))))))
+    records))
+
+(defun herdrel-agents--insert-groups (groups helpers-ht by-priority width now)
+  "Insert GROUPS rows for HELPERS-HT at WIDTH using BY-PRIORITY marks at NOW."
+  (let ((first-sec t))
+    (dolist (grp groups)
+      (unless first-sec (insert "\n"))
+      (setq first-sec nil)
+      (let* ((id (plist-get grp :id))
+             (label (plist-get grp :label))
+             (state (plist-get grp :state))
+             (members (plist-get grp :members))
+             (open (not (gethash id herdrel-agents--folded-sections
+                                 herdrel-agents-fold)))
+             (top-st (herdrel-agents--max-urgency members #'cdr))
+             (chev (if open "▾" "▸"))
+             (hdr-left
+              (concat " "
+                      (propertize chev 'face 'shadow)
+                      " "
+                      (propertize label 'face (herdrel-agents--section-face state))
+                      (when (or by-priority (not open))
+                        (propertize (format " (%d)" (length members)) 'face 'shadow))))
+             (hdr-right
+              (when (and (not open) (not by-priority)
+                         top-st (not (equal top-st "idle")))
+                (herdrel-agents--status-mark top-st t)))
+             (hdr-line (if hdr-right
+                           (herdrel-agents--align-line hdr-left hdr-right width)
+                         hdr-left)))
+        (insert (propertize hdr-line 'herdrel-agents-section id
+                            'herdrel-agents-target (plist-get grp :target)) "\n")
+        (when open
+          (dolist (item members)
+            (let* ((rec (car item))
+                   (eff-st (cdr item))
+                   (addr (plist-get rec :address))
+                   (kids (gethash addr helpers-ht))
+                   (forced (seq-some (lambda (h) (equal (nth 1 h) "blocked")) kids))
+                   (folded (and (not forced)
+                                (gethash addr herdrel-agents--helper-folds
+                                         herdrel-agents-fold))))
+              (insert (herdrel-agents--format-row
+                       rec eff-st kids
+                       :now now :by-priority by-priority
+                       :folded folded :forced forced
+                       :width width)
+                      "\n")
+              (unless folded
+                (dolist (h kids)
+                  (insert (herdrel-agents--format-helper-row h by-priority width)
+                          "\n"))))))))))
+
 (defun herdrel-agents--render ()
   "Render `*herdrel-agents*' contents in place, preserving cursor target."
   (let* ((prev-addr (get-text-property (line-beginning-position) 'herdrel-address))
          (prev-sec (get-text-property (line-beginning-position) 'herdrel-agents-section))
          (prev-line (line-number-at-pos))
          (win (get-buffer-window (current-buffer) t))
-         (width (max 56 (min 104 (if (window-live-p win)
-                                     (1- (window-body-width win))
-                                   80))))
+         (width (max 56 (if (window-live-p win)
+                            (1- (window-body-width win))
+                          80)))
          (by-priority (eq herdrel-agents--sort 'priority))
          (now (float-time))
          (all (when herdrel--state
@@ -772,54 +994,17 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                            "Press `a' to show all terminals.")))
                  'face 'shadow)
                 "\n")
-      (let ((first-sec t))
-        (dolist (grp groups)
-          (unless first-sec (insert "\n"))
-          (setq first-sec nil)
-          (let* ((id (plist-get grp :id))
-                 (label (plist-get grp :label))
-                 (state (plist-get grp :state))
-                 (members (plist-get grp :members))
-                 (open (not (gethash id herdrel-agents--folded-sections
-                                     herdrel-agents-fold)))
-                 (top-st (herdrel-agents--max-urgency members #'cdr))
-                 (chev (if open "▾" "▸"))
-                 (hdr-left
-                  (concat " "
-                          (propertize chev 'face 'shadow)
-                          " "
-                          (propertize label 'face (herdrel-agents--section-face state))
-                          (when (or by-priority (not open))
-                            (propertize (format " (%d)" (length members)) 'face 'shadow))))
-                 (hdr-right
-                  (when (and (not open) (not by-priority)
-                             top-st (not (equal top-st "idle")))
-                    (herdrel-agents--status-mark top-st t)))
-                 (hdr-line (if hdr-right
-                               (herdrel-agents--align-line hdr-left hdr-right width)
-                             hdr-left)))
-            (insert (propertize hdr-line 'herdrel-agents-section id
-                                'herdrel-agents-target (plist-get grp :target)) "\n")
-            (when open
-              (dolist (item members)
-                (let* ((rec (car item))
-                       (eff-st (cdr item))
-                       (addr (plist-get rec :address))
-                       (kids (gethash addr helpers-ht))
-                       (forced (seq-some (lambda (h) (equal (nth 1 h) "blocked")) kids))
-                       (folded (and (not forced)
-                                    (gethash addr herdrel-agents--helper-folds
-                                             herdrel-agents-fold))))
-                  (insert (herdrel-agents--format-row
-                           rec eff-st kids
-                           :now now :by-priority by-priority
-                           :folded folded :forced forced
-                           :width width)
-                          "\n")
-                  (unless folded
-                    (dolist (h kids)
-                      (insert (herdrel-agents--format-helper-row h by-priority width)
-                              "\n"))))))))))
+      ;; Render once with every column, learn which rows are visible, then
+      ;; drop all-blank columns and lay the rows out again when that changed
+      ;; anything.  A second pass keeps the columns stable.
+      (let ((herdrel-agents--empty-fields nil))
+        (herdrel-agents--insert-groups groups helpers-ht by-priority width now)
+        (let ((blank (herdrel-agents--blank-columns
+                      (herdrel-agents--visible-records groups helpers-ht))))
+          (when blank
+            (setq herdrel-agents--empty-fields blank)
+            (erase-buffer)
+            (herdrel-agents--insert-groups groups helpers-ht by-priority width now)))))
     ;; Restore point to the same agent or section header when possible.
     (goto-char (point-min))
     (if-let* ((pos (or (and prev-addr
@@ -942,7 +1127,7 @@ visible window, marks it dirty and defers rendering until next display."
 (define-derived-mode herdrel-agents-mode special-mode "Herdr"
   "Major mode displaying Herdr Core agents and terminals in a grouped view.
 Supports priority, group and machine sections, foldable sub-agents, group and
-finished-terminal filtering, and right-aligned status marks and durations.
+finished-terminal filtering, fixed-width columns and status marks.
 Press `?' for a menu.
 
 \\{herdrel-agents-mode-map}"

@@ -252,9 +252,37 @@ symbols in display order. These are the defaults.
       '(name program address))
 ```
 
-For full working directories, replace `cwd-name` with `cwd`. To show a live
-title alongside a name, add `title` after `name`. Press `g` to refresh the
+For full working directories, replace `cwd-name` with `cwd`; a full path
+under your home directory is shown with `~`. To show a live title
+alongside a name, add `title` after `name`. Press `g` to refresh the
 overview. Sub-agent rows keep their compact tree layout.
+
+Rows use the whole window width and render columns in exactly the
+configured order; no field is moved to the end of the line. Overlong
+values are shortened from the right, so a path keeps its most specific
+segments (`…/elpa/herdrel`) instead of its root prefix.
+
+### Fixed column widths
+
+Give a column an explicit width to keep every row aligned. Each entry may
+be a plain field, a `(FIELD . WIDTH)` cons or a `(FIELD WIDTH)` list:
+
+```elisp
+(setq herdrel-agents-columns
+      '((pin . 4) (program . 12) (group . 10) (name . 8)
+        (cwd-name . 16) address (status-duration . 5) (status . 3)))
+```
+
+A fixed-width column is truncated from the right when a value is too long
+and padded with spaces when it is shorter, so the following columns start
+at the same screen column in every row. Entries without a width size
+themselves to their content. Fixed widths count the cell only; Herdrel
+still inserts two spaces between columns.
+
+A column with no value in any visible row is dropped entirely, including
+its reserved width, so it takes no space. `pin`, `status` and
+`status-duration` always carry a value. The decision follows what is on
+screen, so filtering or folding rows can bring a hidden column back.
 
 The overview supports all 13 fields. Buffer names support the 10 marked
 **Both**. Arrows show the order in which Herdrel tries nonempty values.
