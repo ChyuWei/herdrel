@@ -62,11 +62,11 @@ Listeners should refetch watched documents after this fires.")
                (:constructor herdrel-state-create)
                (:copier nil))
   (seq 0 :documentation "Last applied Core event sequence number.")
-  (terminals (make-hash-table :test 'equal)
+  (terminals (make-hash-table :test #'equal)
              :documentation "Map terminal address (string) -> Terminal plist.")
   (order nil :documentation "List of terminal addresses in Core snapshot/arrival order.")
   (pending (unibyte-string) :documentation "Unparsed partial NDJSON line bytes.")
-  (seen-high (make-hash-table :test 'equal)
+  (seen-high (make-hash-table :test #'equal)
              :documentation "Highest `herdr.seen' integer observed per address since last drain.")
   (resynced nil
             :documentation "Non-nil if snapshot/missed replaced terminals since last take-seen.")
@@ -181,7 +181,8 @@ Falls back to the derived `herdrel.group' label only if no document is loaded."
     ((or 'agent 'program)
      (let* ((status (plist-get record :status))
             (app (herdrel--nonempty (and (listp status) (plist-get status :app)))))
-       (if (and (eq field 'agent) app) app
+       (if (and (eq field 'agent) app)
+           app
          (herdrel-programs-name record app))))
     ('process (herdrel--nonempty (plist-get (plist-get record :foreground) :name)))
     ('title (herdrel--nonempty (plist-get record :title)))
@@ -210,7 +211,7 @@ When LIVE-ONLY is non-nil, include only terminals with state \"live\"."
   "Return (SEEN-HASH . RESYNCED) since last call and reset tracking on STATE."
   (let ((seen (herdrel-state-seen-high state))
         (resynced (herdrel-state-resynced state)))
-    (setf (herdrel-state-seen-high state) (make-hash-table :test 'equal)
+    (setf (herdrel-state-seen-high state) (make-hash-table :test #'equal)
           (herdrel-state-resynced state) nil)
     (cons seen resynced)))
 

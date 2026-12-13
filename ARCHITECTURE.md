@@ -25,7 +25,9 @@ Boundary rules:
 
 1. [herdrel.el](herdrel.el) loads the full package. Individual commands can
    also autoload [herdrel-ui.el](herdrel-ui.el) directly. The grouped agent
-   overview uses `special-mode`. Only the machine list uses `tabulated-list-mode`.
+   overview derives from `special-mode` and uses `tabulated-list-print-entry`
+   for column alignment. Herdrel manages the shared header, section folding
+   and helper trees. The flat machine list uses `tabulated-list-mode`.
 2. [herdrel-session.el](herdrel-session.el) manages the connection, groups,
    and the address-to-buffer map. Opening a terminal reuses its live buffer
    or requests an attach through [herdrel-rpc.el](herdrel-rpc.el).

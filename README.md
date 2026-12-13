@@ -222,6 +222,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority`, `'group` or `'machine` |
 | `herdrel-programs-file` | `nil` | Optional local [program name overrides](#program-recognition) in Herdr App JSON format |
 | `herdrel-agents-columns` | `'(pin program group name cwd-name address status-duration status)` | [Terminal fields](#terminal-fields) in display order |
+| `herdrel-agents-column-separator` | `" │ "` | Divider between columns. Set to `"  "` for a borderless table. |
 | `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in all three views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
 | `herdrel-ui-popup-child-frame` | `nil` | Display `herdrel-agents` and `herdrel-list` in a centered built-in `child-frame` on GUI frames |
@@ -252,13 +253,56 @@ symbols in display order. These are the defaults.
       '(name program address))
 ```
 
-For full working directories, replace `cwd-name` with `cwd`. To show a live
-title alongside a name, add `title` after `name`. Press `g` to refresh the
-overview. Sub-agent rows keep their compact tree layout.
+For full working directories, replace `cwd-name` with `cwd`. The overview
+abbreviates your local home directory to `~` and leaves remote paths intact.
+To show a live title alongside a name, add `title` after `name`. Press `g`
+to refresh the overview. Sub-agent rows keep their compact tree layout.
+
+The overview shares one column header across all sections. Press `TAB` on
+a section heading to fold or expand it.
+Widths follow the visible rows, so folding a section can change the layout.
+The header disappears when all sections are folded. The default divider
+loses its trailing space in narrow windows. Widths count Emacs display
+columns. Missing values leave blank cells. The automatic `pin` column
+disappears when no visible terminal is pinned. Use `(pin 1)` to reserve it.
+
+| Entry | Width |
+| --- | --- |
+| `cwd` or `(cwd)` | Fit the header and visible values. Hide the column if all values are missing. |
+| `(cwd 20)` | Reserve 20 columns. |
+| `(cwd 10 40)` | Fit the content within 10 to 40 columns. |
+
+Append an optional formatter to any form, such as `(title upcase)`,
+`(title 20 upcase)` or `(title 10 40 upcase)`. It takes one display string
+and returns a string. The input is plain text. The column face applies
+beneath any styling the formatter returns. Herdrel skips missing values,
+measures the formatted text, then pads or truncates it. Errors and non-string
+results fall back to the original text. Each overview reports a given error
+type once per formatter.
+
+```elisp
+(defun my-herdrel-path (path)
+  "Show the last two directory names in PATH."
+  (let* ((dir (directory-file-name path))
+         (parent (file-name-directory dir)))
+    (if (and parent (file-name-directory (directory-file-name parent)))
+        (concat "…/" (file-name-nondirectory (directory-file-name parent))
+                "/" (file-name-nondirectory dir))
+      path)))
+
+(setq herdrel-agents-columns
+      '(pin program (group 10) name (cwd 10 40 my-herdrel-path)
+        address status-duration status title))
+```
+
+When the window narrows, columns share the space left after reserving
+fixed widths, minimum widths, addresses and status indicators. If those
+reservations exceed the window width, they shrink too. Truncated values
+end in `…`.
 
 The overview supports all 13 fields. Buffer names support the 10 marked
 **Both**. Arrows show the order in which Herdrel tries nonempty values.
-Missing fields are skipped. An empty label falls back to the terminal address.
+Buffer names skip missing fields. An empty label falls back to the terminal address.
 
 | Field | Where | Meaning and source |
 | --- | --- | --- |

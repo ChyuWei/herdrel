@@ -813,7 +813,7 @@
             (should-not herdrel-agents--show-finished)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "agy" txt))
-              (should (string-match-p "ops +api" txt))
+              (should (string-match-p "ops +│ +api" txt))
               (should-not (string-match-p "MySpace\\|Tab1" txt))
               (should (string-match-p "plain-cli" txt))
               (should (string-match-p "\\bt1\\b" txt))
@@ -945,7 +945,7 @@
               ;; blocked helper t2b is forced expanded; Idle starts open; plain shell hidden.
               (should (string-match-p "Pinned" txt))
               (should (string-match-p "Needs you" txt))
-              (should (string-match-p "Beta +Refactor" txt))
+              (should (string-match-p "Beta +│ +Refactor" txt))
               (should (string-match-p "helper-blocked" txt))
               (should (string-match-p "▾ Idle (1)" txt))
               (should (string-match-p "gemini" txt))
