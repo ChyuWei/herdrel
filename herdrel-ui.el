@@ -208,6 +208,15 @@ candidates to live terminals."
                      (herdrel-ui--completion-table ordered)
                      nil t)))
 
+(defcustom herdrel-run-inherit-machine t
+  "When non-nil, interactive `herdrel-run' inherits the buffer's machine.
+Use the terminal address in Herdrel buffers.  In other remote buffers,
+match the TRAMP prefix against `herdrel-machine-tramp-alist' and prompt
+if the match is missing or ambiguous.  Ignore the Agents and List views.
+A prefix argument always prompts.  Lisp calls use their MACHINE argument."
+  :type 'boolean
+  :group 'herdrel)
+
 ;;; Unified overview (`herdrel-agents-mode'): popup display & grouped view
 
 (defcustom herdrel-ui-popup-child-frame nil
@@ -1389,15 +1398,6 @@ Press `?' for an interactive keybinding menu.
 
 ;;; Interactive commands: terminal lifecycle
 
-(defcustom herdrel-run-inherit-machine t
-  "When non-nil, interactive `herdrel-run' inherits the buffer's machine.
-Use the terminal address in Herdrel buffers.  In other remote buffers,
-match the TRAMP prefix against `herdrel-machine-tramp-alist' and prompt
-if the match is missing or ambiguous.  Ignore the Agents and List views.
-A prefix argument always prompts.  Lisp calls use their MACHINE argument."
-  :type 'boolean
-  :group 'herdrel)
-
 (defun herdrel-ui--read-run-machine ()
   "Prompt for a Core machine, returning nil for local execution."
   (herdrel-refresh-machines)
@@ -1417,15 +1417,19 @@ A prefix argument always prompts.  Lisp calls use their MACHINE argument."
       (when-let* ((prefix (file-remote-p default-directory)))
         (let ((matches (cl-loop for (machine . target) in herdrel-machine-tramp-alist
                                 when (and (herdrel--nonempty machine)
+                                          (stringp target)
                                           (equal prefix (string-remove-suffix "/" target)))
                                 collect machine)))
-          (if (length= (delete-dups matches) 1) (car matches)
+          (if (length= (delete-dups matches) 1)
+              (car matches)
             (herdrel-ui--read-run-machine))))))))
 
 (defun herdrel-ui--read-command (machine)
   "Read a command for MACHINE, returning nil for the default shell."
   (herdrel--nonempty
-   (read-string (if machine (format "Command on %s (empty for default shell): " machine)
+   (read-string (if machine
+                      (format "Command on %s (empty for default shell): "
+                              machine)
                   "Command (empty for default shell): "))))
 
 ;;;###autoload
@@ -1450,28 +1454,35 @@ for a new command, leaving it empty for the default shell."
     (herdrel-create-terminal :on machine :cwd cwd :group group
                              :line (herdrel-ui--read-command machine))))
 
+(defun herdrel-ui--read-run-args (machine &optional group)
+  "Read interactive arguments for `herdrel-run' on MACHINE, defaulting to GROUP."
+  (let* ((cwd (unless machine
+                (read-directory-name "Working directory: "
+                                     (if (file-remote-p default-directory)
+                                         (expand-file-name "~/")
+                                       default-directory)
+                                     nil t)))
+         (line (herdrel-ui--read-command machine))
+         (group (or (herdrel--nonempty group)
+                    (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): ")))))
+    (list machine group cwd line)))
+
 ;;;###autoload
-(defun herdrel-run (&optional machine group)
+(defun herdrel-run (&optional machine group cwd line)
   "Start a new Herdr Core terminal on MACHINE, or locally if nil.
-Use GROUP when nonempty, otherwise prompt for an optional group.
+From Lisp, use GROUP, CWD and command LINE without prompting.  Omit
+CWD and LINE to use the Core defaults.  A nil GROUP leaves it ungrouped.
 Interactively, respect `herdrel-run-inherit-machine'.  With a prefix
 argument, choose the machine explicitly, leaving it empty for local."
   (interactive
    (progn
      (herdrel-ensure-connected)
-     (list (herdrel-ui--run-machine))))
-  (herdrel-ensure-connected)
-  (herdrel-create-terminal
-   :on machine
-   :cwd (unless machine
-          (read-directory-name "Working directory: "
-                               (if (file-remote-p default-directory)
-                                   (expand-file-name "~/")
-                                 default-directory)
-                               nil t))
-   :line (herdrel-ui--read-command machine)
-   :group (or (herdrel--nonempty group)
-              (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): ")))))
+     ;; A popup must not inherit the parent buffer's remote machine.
+     (herdrel-ui--read-run-args
+      (if (herdrel--dismiss-popup-frame)
+          (and current-prefix-arg (herdrel-ui--read-run-machine))
+        (herdrel-ui--run-machine)))))
+  (herdrel-create-terminal :on machine :cwd cwd :line line :group (herdrel--nonempty group)))
 
 (defun herdrel-agents-run (&optional prompt-all)
   "Start a terminal using the overview section or row at point.
@@ -1479,6 +1490,8 @@ In machine view use the selected machine.  In group view use the
 selected group.  Ask for missing values.  With prefix PROMPT-ALL,
 or in priority view, ask for both machine and group."
   (interactive "P")
+  (herdrel-ensure-connected)
+  (unless herdrel--state (user-error "Herdrel terminal state is unavailable"))
   (let* ((grouping herdrel-agents--sort)
          (pos (line-beginning-position))
          (addr (get-text-property pos 'herdrel-address))
@@ -1490,10 +1503,12 @@ or in priority view, ask for both machine and group."
                        ('group (when-let* ((rec (herdrel-state-terminal herdrel--state addr)))
                                  (herdrel-terminal-field rec 'group))))))))
     (herdrel--dismiss-popup-frame)
-    (herdrel-run (if (and target (eq grouping 'machine))
-                     (unless (eq target 'local) target)
-                   (herdrel-ui--read-run-machine))
-                 (and (eq grouping 'group) target))))
+    (apply #'herdrel-run
+           (herdrel-ui--read-run-args
+            (if (and target (eq grouping 'machine))
+                (unless (eq target 'local) target)
+              (herdrel-ui--read-run-machine))
+            (and (eq grouping 'group) target)))))
 
 ;;;###autoload
 (defun herdrel-run-template ()
@@ -1502,7 +1517,8 @@ or in priority view, ask for both machine and group."
   (herdrel-ensure-connected)
   (let ((valid (seq-filter (lambda (tpl) (not (plist-get tpl :error))) (herdrel-list-templates))))
     (unless valid (user-error "No valid Herdr Core templates found"))
-    (let* ((by-name (make-hash-table :test 'equal))
+    (herdrel--dismiss-popup-frame)
+    (let* ((by-name (make-hash-table :test #'equal))
            (names (mapcar (lambda (tpl)
                             (let ((n (plist-get tpl :name)))
                               (puthash n tpl by-name)

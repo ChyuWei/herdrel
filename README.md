@@ -424,8 +424,11 @@ mapping matches the TRAMP prefix, or several machines match, Herdrel asks
 you to choose. It never registers a new machine.
 
 Set `(setq herdrel-run-inherit-machine nil)` to disable automatic selection.
-Lisp calls such as `(herdrel-run "devbox")` always use the supplied machine.
-Project and template commands keep their existing behavior.
+Lisp calls skip all launch prompts. For example, `(herdrel-run "devbox" "ops")`
+starts the default shell in the default directory on `devbox` and assigns it
+to `ops`. Supply a directory and command with
+`(herdrel-run "devbox" "ops" "/srv/app" "codex")`. Use
+`(call-interactively #'herdrel-run)` for the interactive prompts.
 
 **Custom hook on agent status transitions**
 
