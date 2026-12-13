@@ -264,7 +264,9 @@ Widths follow the visible rows, so folding a section can change the layout.
 The header disappears when all sections are folded. The default divider
 loses its trailing space in narrow windows. Widths count Emacs display
 columns. Missing values leave blank cells. The automatic `pin` column
-disappears when no visible terminal is pinned. Use `(pin 1)` to reserve it.
+disappears when no visible terminal is pinned. Use `(pin 1 2)` to reserve it
+and accommodate a double-width star. If only one column is available,
+a double-width `★` is displayed as `*`.
 
 | Entry | Width |
 | --- | --- |
@@ -298,7 +300,7 @@ type once per formatter.
 When the window narrows, columns share the space left after reserving
 fixed widths, minimum widths, addresses and status indicators. If those
 reservations exceed the window width, they shrink too. Truncated values
-end in `…`.
+end in `…`, or `.` if the ellipsis is wider than the column.
 
 The overview supports all 13 fields. Buffer names support the 10 marked
 **Both**. Arrows show the order in which Herdrel tries nonempty values.

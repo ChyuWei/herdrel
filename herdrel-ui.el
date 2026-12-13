@@ -320,7 +320,7 @@ optional FORMATTER to any form, e.g. (cwd 10 40 my-format-path).
 FORMATTER takes one display string and returns a string.  Missing cells
 are skipped.  Column widths are measured after formatting.
 Empty automatic columns, including `pin', disappear.  To keep the star
-column visible, use (pin 1).  If the window cannot fit even the
+column visible, use (pin 1 2).  If the window cannot fit even the
 minimum widths, they shrink too.  Sub-agent trees stay compact.
 Use `cwd' for the working directory (local home abbreviated to ~) or
 `cwd-name' for its last component.  The `status-duration' field measures
@@ -472,8 +472,12 @@ to canonical status; LEAD accumulates ancestor tree connector strings."
              (raw-st (or (gethash caddr listed)
                          (let ((s (herdrel-agents--canonical-status child)))
                            (if (equal s "done") "idle" s))))
-             (prefix (concat (apply #'concat lead) (if last-p "└─ " "├─ ")))
-             (next-lead (append lead (list (if last-p "   " "│  ")))))
+             (branch (if last-p "└─ " "├─ "))
+             (prefix (concat (apply #'concat lead) branch))
+             (continuation (if last-p "" "│"))
+             (indent (truncate-string-to-width
+                      continuation (string-width branch) nil ?\s))
+             (next-lead (append lead (list indent))))
         (push (list child raw-st prefix) out)
         (dolist (desc (herdrel-agents--build-helpers caddr families listed next-lead))
           (push desc out))))
@@ -535,8 +539,9 @@ When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
   (cond
    ((<= max-width 0) "")
    ((<= (string-width str) max-width) str)
-   ((<= max-width 1) "…")
-   (t (concat (truncate-string-to-width str (1- max-width)) "…"))))
+   ;; Leave the next column's alignment space intact in CJK environments.
+   ((< max-width (string-width "…")) ".")
+   (t (truncate-string-to-width str max-width nil nil "…"))))
 
 (cl-defstruct (herdrel-agents--column (:constructor herdrel-agents--column)
                                      (:conc-name herdrel-agents--col-))
@@ -742,8 +747,13 @@ Show a count for FOLDED helpers."
                               (or (aref cells (herdrel-agents--col-index col))
                                   "")
                             (propertize (car descriptor) 'face 'bold))
-               collect (concat prefix (herdrel-agents--truncate
-                                       text (herdrel-agents--col-width col))))))
+               for width = (herdrel-agents--col-width col)
+               collect
+               (concat prefix
+                       (if (and (eq (herdrel-agents--col-field col) 'pin)
+                                (equal text "★") (> (string-width text) width))
+                           (propertize "*" 'face (get-text-property 0 'face text))
+                         (herdrel-agents--truncate text width))))))
     (unless address
       (remove-list-of-text-properties
        start (point) '(tabulated-list-entry tabulated-list-id))
