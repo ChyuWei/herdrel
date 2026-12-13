@@ -7,6 +7,11 @@
 (require 'ert)
 (require 'herdrel)
 
+(ert-deftest herdrel-programs-assets-follow-loaded-library ()
+  (let ((dir (file-name-directory (symbol-file 'herdrel-programs-reload 'defun))))
+    (should (file-equal-p herdrel-programs--assets (expand-file-name "assets/" dir)))
+    (should (file-readable-p (expand-file-name "programs.json" herdrel-programs--assets)))))
+
 (ert-deftest herdrel-programs-shell-to-agent-and-back ()
   (let ((rec (list :address "t7" :state "live" :argv ["zsh"] :template "shell")))
     (should (equal (herdrel-terminal-field rec 'program) "zsh"))
