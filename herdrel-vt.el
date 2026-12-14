@@ -610,24 +610,22 @@ callback in another terminal must still deliver normal user input."
 
 (defun herdrel-vt--restore-stream-cursor (buffer &optional apply-style)
   "Restore cursor visibility in BUFFER after streaming suppression ends.
-When APPLY-STYLE is non-nil and BUFFER is in a terminal input mode,
-reapplies `ghostel--apply-cursor-style'."
+When BUFFER is in a terminal input mode, restores the saved `cursor-type'
+if `ghostel-ignore-cursor-change' is non-nil; otherwise, when APPLY-STYLE
+is non-nil, reapplies `ghostel--apply-cursor-style'."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (herdrel-vt--cancel-timer herdrel-vt--cursor-restore-timer)
       (when herdrel-vt--streaming-cursor-hidden
         (setq herdrel-vt--streaming-cursor-hidden nil
               ghostel-ignore-cursor-change herdrel-vt--saved-ignore-cursor-change)
-        (let ((input-mode (and (fboundp 'ghostel--terminal-input-mode-p)
-                               (ghostel--terminal-input-mode-p))))
+        (when (and (fboundp 'ghostel--terminal-input-mode-p)
+                   (ghostel--terminal-input-mode-p))
           (cond
-           ((and apply-style input-mode)
-            (if ghostel-ignore-cursor-change
-                (setq cursor-type herdrel-vt--saved-cursor-type)
-              (when (fboundp 'ghostel--apply-cursor-style)
-                (ghostel--apply-cursor-style))))
-           ((and ghostel-ignore-cursor-change input-mode)
-            (setq cursor-type herdrel-vt--saved-cursor-type))))))))
+           (ghostel-ignore-cursor-change
+            (setq cursor-type herdrel-vt--saved-cursor-type))
+           ((and apply-style (fboundp 'ghostel--apply-cursor-style))
+            (ghostel--apply-cursor-style))))))))
 
 (defun herdrel-vt--hide-cursor-for-stream (buffer)
   "Temporarily hide the Emacs cursor in BUFFER during non-interactive streaming."
@@ -661,9 +659,14 @@ reapplies `ghostel--apply-cursor-style'."
   "Reapply terminal cursor style upon returning to live terminal input mode."
   (when (and (not buffer-read-only)
              (not herdrel-vt--streaming-cursor-hidden)
-             (ghostel--terminal-input-mode-p)
-             (fboundp 'ghostel--apply-cursor-style))
-    (ghostel--apply-cursor-style)))
+             (fboundp 'ghostel--terminal-input-mode-p)
+             (ghostel--terminal-input-mode-p))
+    (if ghostel-ignore-cursor-change
+        (when (null cursor-type)
+          (setq cursor-type (or herdrel-vt--saved-cursor-type
+                                (default-value 'cursor-type))))
+      (when (fboundp 'ghostel--apply-cursor-style)
+        (ghostel--apply-cursor-style)))))
 
 ;;; FIFO Rx Queue, Chunked Drain & Batched CREDIT
 

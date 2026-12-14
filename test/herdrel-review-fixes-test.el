@@ -800,7 +800,26 @@
             (should (null cursor-type))
             (ghostel-send-string "a" t)
             (should-not herdrel-vt--streaming-cursor-hidden)
-            (should (eq cursor-type 'box))))
+            (should (eq cursor-type 'box))
+            ;; Entering and leaving readonly mode during a burst must not
+            ;; leave `cursor-type' stuck at nil or poison later restores.
+            (setq herdrel-vt--last-user-input-time nil
+                  cursor-type '(bar . 2))
+            (herdrel-vt--feed-vt-chunk (unibyte-string ?y))
+            (should herdrel-vt--streaming-cursor-hidden)
+            (should (null cursor-type))
+            (let ((inhibit-message t))
+              (ghostel-emacs-mode))
+            (should-not herdrel-vt--streaming-cursor-hidden)
+            (let ((inhibit-message t))
+              (ghostel-emacs-mode))
+            (should (equal cursor-type '(bar . 2)))
+            (herdrel-vt--feed-vt-chunk (unibyte-string ?z))
+            (should herdrel-vt--streaming-cursor-hidden)
+            (should (null cursor-type))
+            (sleep-for 0.08)
+            (should-not herdrel-vt--streaming-cursor-hidden)
+            (should (equal cursor-type '(bar . 2)))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (ert-deftest herdrel-fix-16-unified-list-parameters-and-finished-filter ()
