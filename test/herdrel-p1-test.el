@@ -561,6 +561,13 @@
                           (setq herdrel-agents--sort view)
                           (let ((current-prefix-arg prefix))
                             (call-interactively (if (symbolp key) key (key-binding (kbd key))))))))
+            (with-temp-buffer
+              (insert (propertize "row" 'herdrel-address "box/t2"))
+              (herdrel-agents-mode)
+              (setq herdrel-agents--sort 'group)
+              (should (equal (herdrel-read-run-args :line "claude")
+                             '("lab" "dev" nil "claude")))
+              (should (eq (current-buffer) parent)))
             (dolist (view '(group machine priority))
               (should (equal (launch view "n") (launch view 'herdrel-run))))
             (should (equal (launch 'machine "n" '(4)) (launch 'machine 'herdrel-run '(4))))

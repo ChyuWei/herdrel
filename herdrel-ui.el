@@ -1302,7 +1302,7 @@ Bind it to your preferred prefix, e.g.:
   (declare (obsolete herdrel-run "2026-12-14") (completion ignore))
   (interactive)
   (when (and (derived-mode-p 'herdrel-machines-mode) (herdrel-machine-at-point))
-    (apply #'herdrel-run (herdrel--read-run-args nil))))
+    (apply #'herdrel-run (herdrel-read-run-args :prompt-all nil))))
 
 (defun herdrel-agents-observe ()
   "Observe the terminal at point, if any."

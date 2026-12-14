@@ -298,18 +298,22 @@ When LIVE-ONLY is non-nil, include only live terminals."
 ;;;###autoload
 (defun herdrel-project-run (&optional line)
   "Start a new Herdr Core terminal in the current `project.el' root.
-When LINE is non-nil, use it as the command instead of prompting; an
-empty LINE starts a plain shell."
+Use LINE when supplied.  An empty LINE starts a plain shell.
+For a TRAMP root, use its unique remote machine mapping or ask for one."
   (interactive)
   (herdrel-ensure-connected)
   (let* ((root (or (herdrel-project-root)
                    (user-error "Not inside a `project.el' project")))
          (pname (herdrel-project-name root))
-         (line (or line (read-string (format "Command in %s (empty for shell): " pname)))))
+         (prefix (file-remote-p root))
+         (cwd (or (file-remote-p root 'localname) root)))
     (herdrel--dismiss-popup-frame)
-    (herdrel-create-terminal :cwd root
-                             :line (unless (string-empty-p line) line)
-                             :group (when herdrel-project-auto-group pname))))
+    (let ((machine (when prefix
+                     (or (herdrel--tramp-machine prefix)
+                         (herdrel-read-machine (format "Remote machine for %s: " prefix) t))))
+          (command (or line (read-string (format "Command in %s (empty for shell): " pname)))))
+      (herdrel-create-terminal :on machine :cwd cwd :line (herdrel--nonempty command)
+                               :group (when herdrel-project-auto-group pname)))))
 
 ;;;###autoload
 (defun herdrel-project-run-agent ()
@@ -318,11 +322,7 @@ The terminal is created in the current `project.el' root and tagged
 with the project name like `herdrel-project-run'.  With a prefix
 argument, prompt for the command instead of using the default."
   (interactive)
-  (let ((line (if current-prefix-arg
-                  (read-string (format "Command in %s: "
-                                       (or (herdrel-project-name) "project")))
-                herdrel-agent-command)))
-    (herdrel-project-run line)))
+  (herdrel-project-run (unless current-prefix-arg herdrel-agent-command)))
 
 ;;;###autoload
 (defun herdrel-project-switch ()

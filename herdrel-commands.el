@@ -71,6 +71,17 @@ Return nil for ungrouped terminals and outside this grouping."
 Signal a user error if the buffer belongs to another Core."
   (herdrel--current-buffer-address))
 
+(defun herdrel--tramp-machine (prefix)
+  "Return the unique machine mapped to TRAMP PREFIX, or nil."
+  (let ((matches
+         (cl-loop for (machine . target) in herdrel-machine-tramp-alist
+                  when (and (herdrel--nonempty machine)
+                            (stringp target)
+                            (equal prefix (string-remove-suffix "/" target)))
+                  collect machine)))
+    (when (length= (delete-dups matches) 1)
+      (car matches))))
+
 (defun herdrel-current-machine ()
   "Return the current machine name, the symbol `local', or nil if unknown.
 A VT address takes precedence over `default-directory'.  A TRAMP prefix
@@ -78,14 +89,7 @@ must identify exactly one machine in `herdrel-machine-tramp-alist'."
   (if-let* ((address (herdrel-current-terminal)))
       (or (herdrel-address-machine address) 'local)
     (if-let* ((prefix (file-remote-p default-directory)))
-        (let ((matches
-               (cl-loop for (machine . target) in herdrel-machine-tramp-alist
-                        when (and (herdrel--nonempty machine)
-                                  (stringp target)
-                                  (equal prefix (string-remove-suffix "/" target)))
-                        collect machine)))
-          (when (length= (delete-dups matches) 1)
-            (car matches)))
+        (herdrel--tramp-machine prefix)
       'local)))
 
 (defun herdrel-current-directory ()
@@ -496,28 +500,41 @@ Leave a Herdrel popup before completion or when LEAVE-POPUP is non-nil."
       ('nil (herdrel-read-machine))
       (machine machine))))
 
-(defun herdrel--read-run-args (prompt-all)
-  "Read launch arguments, ignoring context defaults when PROMPT-ALL."
+;;;###autoload
+(cl-defun herdrel-read-run-args
+    (&key (machine nil machine-p) (group nil group-p)
+          (cwd nil cwd-p) (line nil line-p) (prompt-all current-prefix-arg))
+  "Return (MACHINE GROUP CWD LINE) for `herdrel-run' without launching.
+Supplied keywords skip their prompts, including explicit nil values.
+For MACHINE, nil and `local' both mean local execution.  Omitted fields
+follow the interactive launch defaults.  PROMPT-ALL defaults to the
+current prefix argument and disables inference for omitted fields.
+Capture overview defaults before dismissing a Herdrel popup."
   (let* ((agents (derived-mode-p 'herdrel-agents-mode))
          (machines (derived-mode-p 'herdrel-machines-mode))
          (overview (or agents machines))
-         (target (unless prompt-all (herdrel-machine-at-point))))
+         (target (cond (machine-p (or machine 'local))
+                       ((not prompt-all) (herdrel-machine-at-point)))))
+    (unless (or (null target) (eq target 'local)
+                (and (stringp target) (not (string-blank-p target))))
+      (user-error "Expected a machine name, 'local or nil"))
     (when (and machines (not prompt-all) (not target))
       (user-error "Select a machine row"))
     (herdrel-ensure-connected)
     (when (and agents (not herdrel--state))
       (user-error "Herdrel terminal state is unavailable"))
-    (let ((group (unless prompt-all (herdrel-group-at-point))))
-      (when overview (herdrel--dismiss-popup-frame))
-      (let ((machine (cond ((eq target 'local) nil)
-                           (target target)
-                           ((or prompt-all overview) (herdrel-read-machine))
-                           (t (herdrel--run-machine)))))
-        (list machine
-              (or (herdrel--nonempty group)
-                  (herdrel--nonempty (herdrel-read-group "Group (optional): ")))
-              (unless machine (herdrel-read-directory))
-              (herdrel-read-command machine))))))
+    (unless (or group-p prompt-all)
+      (setq group (herdrel-group-at-point)))
+    (when overview (herdrel--dismiss-popup-frame))
+    (setq machine (cond ((eq target 'local) nil)
+                        (target target)
+                        ((or prompt-all overview) (herdrel-read-machine))
+                        (t (herdrel--run-machine))))
+    (unless (or group-p (herdrel--nonempty group))
+      (setq group (herdrel-read-group "Group (optional): ")))
+    (list machine (herdrel--nonempty group)
+          (if cwd-p cwd (unless machine (herdrel-read-directory)))
+          (if line-p line (herdrel-read-command machine)))))
 
 ;;;###autoload
 (defun herdrel-run (&optional machine group cwd line)
@@ -527,7 +544,7 @@ CWD and LINE to use the Core defaults.  Expand local CWD in Emacs and
 pass remote CWD unchanged.  A nil GROUP leaves it ungrouped.
 Interactively use overview defaults or `herdrel-run-inherit-machine'.
 With a prefix argument, always ask for both machine and group."
-  (interactive (herdrel--read-run-args current-prefix-arg))
+  (interactive (herdrel-read-run-args))
   (when (and (not (herdrel--nonempty machine)) (herdrel--nonempty cwd))
     (setq cwd (expand-file-name cwd)))
   (herdrel-create-terminal :on machine :cwd cwd :line line :group (herdrel--nonempty group)))
