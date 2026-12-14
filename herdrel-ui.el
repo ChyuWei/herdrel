@@ -1,4 +1,4 @@
-;;; herdrel-ui.el --- Native Emacs UI & interactive commands for herdrel -*- lexical-binding: t; -*-
+;;; herdrel-ui.el --- Terminal and machine overviews for Herdrel -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -8,9 +8,8 @@
 ;; Provides Emacs-native workflows over Herdr Core without external UI
 ;; dependencies:
 ;; - `herdrel-agents' / `herdrel-list': unified grouped overview of agents & terminals
-;; - `herdrel-switch': `completing-read' with custom `completion-metadata'
-;; - `herdrel-next-attention': jump to next blocked/error/unread-done agent
-;; - Full terminal lifecycle, logical group, remote machine, file & diff commands
+;; - `herdrel-machines': remote machine overview
+;; - View-specific actions, popup management and Transient menus
 ;; - Composable `herdrel-command-map' (claims zero global keybindings by default)
 
 ;;; Code:
@@ -19,9 +18,8 @@
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
-(require 'diff-mode)
 (require 'transient)
-(require 'herdrel-session)
+(require 'herdrel-commands)
 
 ;; Optional P2 commands defined in `herdrel-extras.el' (autoloaded).
 (declare-function herdrel-send-region "herdrel-extras" (beg end address &optional instruction))
@@ -34,31 +32,6 @@
 
 ;;; Faces (using standard built-in inheritances)
 
-(defface herdrel-status-blocked
-  '((t :inherit error :weight bold))
-  "Face for `blocked' or `error' OSC 7501 status."
-  :group 'herdrel)
-
-(defface herdrel-status-working
-  '((t :inherit warning :weight bold))
-  "Face for `working' OSC 7501 status."
-  :group 'herdrel)
-
-(defface herdrel-status-done
-  '((t :inherit success :weight bold))
-  "Face for unread `done' status (`turn > herdr.seen')."
-  :group 'herdrel)
-
-(defface herdrel-status-idle
-  '((t :inherit shadow))
-  "Face for `idle' or finished terminal status."
-  :group 'herdrel)
-
-(defface herdrel-pinned
-  '((t :inherit font-lock-keyword-face :weight bold))
-  "Face for pinned terminal marker."
-  :group 'herdrel)
-
 (defface herdrel-agents-section
   '((t :inherit bold))
   "Face for section headings in `herdrel-agents'."
@@ -67,154 +40,6 @@
 (defface herdrel-agents-badge-blocked
   '((t :inherit error :weight bold :inverse-video t))
   "Face for the `Needs you' urgency badge in `herdrel-agents'."
-  :group 'herdrel)
-
-;;; Formatting & Ordering helpers (pure, unit-testable)
-
-(defun herdrel-ui--prompt-group (prompt &optional require-match)
-  "Prompt for a logical group name with PROMPT.
-When REQUIRE-MATCH is nil, includes empty string to clear/skip."
-  (herdrel-ensure-connected)
-  (let ((names (herdrel-group-names)))
-    (completing-read prompt (if require-match names (cons "" names)) nil require-match)))
-
-(defun herdrel-ui--format-status (record)
-  "Return a propertized status string for terminal RECORD."
-  (let* ((state (plist-get record :state))
-         (reason (plist-get record :reason))
-         (word (herdrel-terminal-status-word record))
-         (turn (or (plist-get record :turn) 0)))
-    (pcase-let ((`(,txt . ,face)
-                 (cond
-                  ((equal state "finished")
-                   (cons (format "fin:%s" (or reason "exit")) 'herdrel-status-idle))
-                  ((equal reason "signaled") (cons "lost" 'herdrel-status-blocked))
-                  ((equal reason "spawn_pending") (cons "spawning" 'herdrel-status-working))
-                  ((member word '("blocked" "error")) (cons word 'herdrel-status-blocked))
-                  ((equal word "working") (cons "working" 'herdrel-status-working))
-                  ((equal word "done") (cons (format "done#%d" turn) 'herdrel-status-done))
-                  ((herdrel--nonempty word) (cons word 'herdrel-status-idle))
-                  (t (cons "live" 'herdrel-status-idle)))))
-      (propertize txt 'face face))))
-
-(defun herdrel-ui--sort-key (record)
-  "Return numeric priority key for sorting RECORD (pinned & urgent first)."
-  (+ (if (herdrel-terminal-pinned-p record) 0 100)
-     (if (equal (plist-get record :state) "live") 0 10)
-     (pcase (herdrel-terminal-status-word record)
-       ((or "blocked" "error") 0)
-       ("done" 1)
-       ("working" 2)
-       (_ 3))))
-
-(defun herdrel-ui-ordered-terminals (&optional live-only group-filter status-filter)
-  "Return sorted terminal records, placing sub-agents under parents.
-When LIVE-ONLY is non-nil, include only live terminals.  Optional
-GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
-  (let* ((all (and herdrel--state (herdrel-state-terminals-list herdrel--state live-only)))
-         (filtered
-          (seq-filter
-           (lambda (r)
-             (and (or (null group-filter)
-                      (equal (herdrel-terminal-group r) group-filter))
-                  (or (null status-filter)
-                      (equal (herdrel-terminal-status-word r) status-filter))))
-           all))
-         (by-addr (make-hash-table :test #'equal))
-         (children (make-hash-table :test #'equal))
-         (sort-recs (lambda (xs)
-                      (sort (copy-sequence xs)
-                            (lambda (a b) (< (herdrel-ui--sort-key a) (herdrel-ui--sort-key b))))))
-         roots result)
-    (dolist (r filtered) (puthash (plist-get r :address) r by-addr))
-    (dolist (r filtered)
-      (let ((parent (herdrel-normalize-parent (plist-get r :parent))))
-        (if (and parent (gethash parent by-addr))
-            (push r (gethash parent children))
-          (push r roots))))
-    (cl-labels ((walk (rec depth)
-                  (push (cons rec depth) result)
-                  (dolist (k (funcall sort-recs (gethash (plist-get rec :address) children)))
-                    (walk k (1+ depth)))))
-      (dolist (r (funcall sort-recs roots)) (walk r 0)))
-    (nreverse result)))
-
-;;; Rich `completion-metadata' for `completing-read'
-
-(defun herdrel-ui--completion-table (records)
-  "Build a `completing-read' table from RECORDS with `herdrel-terminal' metadata."
-  (let ((by-addr (make-hash-table :test #'equal))
-        (cands nil))
-    (dolist (pair records)
-      (let* ((rec (if (consp pair) (car pair) pair))
-             (addr (plist-get rec :address)))
-        (puthash addr rec by-addr)
-        (push addr cands)))
-    (setq cands (nreverse cands))
-    (lambda (string pred action)
-      (if (eq action 'metadata)
-          `(metadata
-            (category . herdrel-terminal)
-            (display-sort-function . identity)
-            (group-function
-             . ,(lambda (cand transform)
-                  (if transform
-                      cand
-                    (if-let* ((rec (gethash cand by-addr)))
-                        (or (herdrel-terminal-group rec)
-                            (when-let* ((m (herdrel-address-machine cand)))
-                              (format "Machine: %s" m))
-                            "Ungrouped")
-                      "Ungrouped"))))
-            (affixation-function
-             . ,(lambda (candidates)
-                  (mapcar
-                   (lambda (cand)
-                     (let* ((rec (gethash cand by-addr))
-                            (pin (if (and rec (herdrel-terminal-pinned-p rec))
-                                     (propertize "★ " 'face 'herdrel-pinned)
-                                   "  "))
-                            (st (if rec (herdrel-ui--format-status rec) ""))
-                            (name (if rec (herdrel-terminal-display-name rec) ""))
-                            (cwd (if rec
-                                     (abbreviate-file-name
-                                      (or (herdrel-terminal-cwd rec) ""))
-                                   ""))
-                            (suffix (format "  %-10s  %-22s  %s"
-                                            st
-                                            (if (equal name cand) "" name)
-                                            (propertize cwd 'face 'shadow))))
-                       (list cand pin suffix)))
-                   candidates))))
-        (complete-with-action action cands string pred)))))
-
-(defun herdrel-ui--current-or-prompt-address (&optional prompt live-only)
-  "Return terminal address for current buffer/row, or prompt via `completing-read'.
-Optional PROMPT and LIVE-ONLY are forwarded to `herdrel-read-terminal'."
-  (or (and (derived-mode-p 'herdrel-agents-mode)
-           (get-text-property (line-beginning-position) 'herdrel-address))
-      (herdrel--current-buffer-address)
-      (herdrel-read-terminal (or prompt "Terminal: ") live-only)))
-
-(defun herdrel-read-terminal (&optional prompt live-only)
-  "Prompt user for a Core terminal address with rich completion metadata.
-Optional PROMPT customizes the minibuffer prompt; LIVE-ONLY restricts
-candidates to live terminals."
-  (herdrel-ensure-connected)
-  (let ((ordered (herdrel-ui-ordered-terminals live-only)))
-    (unless ordered
-      (user-error "No matching Herdr Core terminals"))
-    (completing-read (or prompt "Herdr terminal: ")
-                     (herdrel-ui--completion-table ordered)
-                     nil t)))
-
-(defcustom herdrel-run-inherit-machine t
-  "When non-nil, interactive `herdrel-run' inherits the buffer's machine.
-Use the terminal address in Herdrel buffers.  In other remote buffers,
-match the TRAMP prefix against `herdrel-machine-tramp-alist' and prompt
-if the match is missing or ambiguous.  Ignore the Agents and List views.
-A prefix argument always prompts.  Lisp calls use their MACHINE argument."
-  :type 'boolean
   :group 'herdrel)
 
 ;;; Unified overview (`herdrel-agents-mode'): popup display & grouped view
@@ -285,7 +110,7 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
         (select-window win))
       win))))
 
-(defun herdrel-ui-quit-window ()
+(defun herdrel-ui--quit-window ()
   "Close the popup child-frame if inside one, otherwise call `quit-window'."
   (interactive)
   (unless (herdrel--dismiss-popup-frame)
@@ -1019,19 +844,23 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
             (insert (herdrel-agents--format-helper-row h by-priority width)
                     "\n")))))))
 
+(defun herdrel-agents--require-mode ()
+  "Signal a user error outside an Agents or List buffer."
+  (unless (derived-mode-p 'herdrel-agents-mode)
+    (user-error "This command requires an Agents or List buffer")))
+
 (defun herdrel-agents--render ()
   "Render `*herdrel-agents*' contents in place, preserving cursor target."
+  (herdrel-agents--require-mode)
   (let* ((bol (line-beginning-position))
-         (prev-addr (get-text-property bol 'herdrel-address))
+         (prev-addr (herdrel-terminal-at-point))
          (prev-sec (get-text-property bol 'herdrel-agents-section))
          (prev-line (line-number-at-pos))
          (width (herdrel-agents--width))
          (columns (herdrel-agents--parse-columns))
          (by-priority (eq herdrel-agents--sort 'priority))
          (now (float-time))
-         (all (when herdrel--state
-                (herdrel-state-terminals-list
-                 herdrel--state (not herdrel-agents--show-finished))))
+         (all (herdrel-terminals :live (not herdrel-agents--show-finished)))
          (model (herdrel-agents--build-groups
                  all now :grouping herdrel-agents--sort
                  :include-all herdrel-agents--show-all
@@ -1103,7 +932,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
   "Redraw the overview from the current Core state."
   (herdrel-agents--render))
 
-(defun herdrel-agents-refresh (&optional force)
+(defun herdrel-ui--agents-refresh (&optional force)
   "Refresh the `*herdrel-agents*' buffer.
 When called non-interactively without FORCE while `*herdrel-agents*' has no
 visible window, marks it dirty and defers rendering until next display."
@@ -1130,9 +959,10 @@ visible window, marks it dirty and defers rendering until next display."
     (cancel-timer herdrel-agents--age-timer)
     (setq herdrel-agents--age-timer nil)))
 
-(defun herdrel-agents-toggle-fold ()
+(defun herdrel-ui--agents-toggle-fold ()
   "Toggle collapse state of the section or parent agent's helpers at point."
-  (interactive)
+  (interactive nil herdrel-agents-mode)
+  (herdrel-agents--require-mode)
   (let* ((pos (line-beginning-position))
          (sec (get-text-property pos 'herdrel-agents-section))
          (key (or sec (get-text-property pos 'herdrel-agents-parent)))
@@ -1141,25 +971,21 @@ visible window, marks it dirty and defers rendering until next display."
       (puthash key (not (gethash key folds herdrel-agents-fold)) folds)
       (herdrel-agents--render))))
 
-(defun herdrel-agents-open ()
+(defun herdrel-ui--agents-open ()
   "Open/attach the terminal at point, or toggle fold when on a section header."
-  (interactive)
+  (interactive nil herdrel-agents-mode)
+  (herdrel-agents--require-mode)
   (cond
    ((get-text-property (line-beginning-position) 'herdrel-agents-section)
-    (herdrel-agents-toggle-fold))
-   ((when-let* ((addr (get-text-property (line-beginning-position) 'herdrel-address)))
-      (herdrel-open-terminal addr)
+    (herdrel-ui--agents-toggle-fold))
+   ((when-let* ((addr (herdrel-terminal-at-point)))
+      (herdrel-ui--open-terminal addr)
       t))))
 
-(defun herdrel-agents-observe ()
-  "Open the terminal at point in read-only observe mode."
-  (interactive)
-  (when-let* ((addr (get-text-property (line-beginning-position) 'herdrel-address)))
-    (herdrel-open-terminal addr :observe t)))
-
-(defun herdrel-agents-toggle-sort ()
+(defun herdrel-ui--agents-toggle-sort ()
   "Cycle the overview through priority, group and machine sections."
-  (interactive)
+  (interactive nil herdrel-agents-mode)
+  (herdrel-agents--require-mode)
   (setq herdrel-agents--sort
         (pcase herdrel-agents--sort
           ('priority 'group)
@@ -1167,38 +993,53 @@ visible window, marks it dirty and defers rendering until next display."
           (_ 'priority)))
   (herdrel-agents--render))
 
-(defun herdrel-agents-toggle-all ()
+(defun herdrel-ui--agents-toggle-all ()
   "Toggle showing only agents vs all terminals in `*herdrel-agents*'."
-  (interactive)
+  (interactive nil herdrel-agents-mode)
+  (herdrel-agents--require-mode)
   (setq herdrel-agents--show-all (not herdrel-agents--show-all))
   (herdrel-agents--render))
 
-(defun herdrel-agents-toggle-finished ()
+(defun herdrel-ui--agents-toggle-finished ()
   "Toggle visibility of finished terminals in `*herdrel-agents*'."
-  (interactive)
+  (interactive nil herdrel-agents-mode)
+  (herdrel-agents--require-mode)
   (setq herdrel-agents--show-finished (not herdrel-agents--show-finished))
   (herdrel-agents--render))
 
-(defun herdrel-agents-filter-group (group)
+(defun herdrel-ui--agents-filter-group (group)
   "Filter `*herdrel-agents*' by logical GROUP (empty clears filter)."
-  (interactive (list (herdrel-ui--prompt-group "Filter group (empty for all): ")))
+  (interactive
+   (progn
+     (herdrel-agents--require-mode)
+     (list (herdrel-read-group "Filter group (empty for all): ")))
+   herdrel-agents-mode)
+  (herdrel-agents--require-mode)
   (setq herdrel-agents--group-filter (herdrel--nonempty group))
   (herdrel-agents--render))
 
-(defvaralias 'herdrel-list-mode-map 'herdrel-agents-mode-map)
+;;; Overview display and launch arguments
+
+(defun herdrel-ui--open-terminal (address &rest options)
+  "Dismiss the overview popup and open ADDRESS with OPTIONS in its parent."
+  (herdrel--dismiss-popup-frame)
+  (apply #'herdrel-open-terminal address options))
+
+(define-obsolete-variable-alias 'herdrel-list-mode-map 'herdrel-agents-mode-map
+  "2026-12-14")
 
 (defvar herdrel-agents-mode-map
   (herdrel-ui--bind-keys
-   `(("RET"   . ,#'herdrel-agents-open)
-     ("TAB"   . ,#'herdrel-agents-toggle-fold)
-     ("<tab>" . ,#'herdrel-agents-toggle-fold)
-     ("o"     . ,#'herdrel-agents-observe)
-     ("s"     . ,#'herdrel-agents-toggle-sort)
-     ("a"     . ,#'herdrel-agents-toggle-all)
-     ("f"     . ,#'herdrel-agents-toggle-finished)
-     ("G"     . ,#'herdrel-agents-filter-group)
+   `(("RET"   . ,#'herdrel-ui--agents-open)
+     ("TAB"   . ,#'herdrel-ui--agents-toggle-fold)
+     ("<tab>" . ,#'herdrel-ui--agents-toggle-fold)
+     ("o"     . ,#'herdrel-observe)
+     ("s"     . ,#'herdrel-ui--agents-toggle-sort)
+     ("a"     . ,#'herdrel-ui--agents-toggle-all)
+     ("f"     . ,#'herdrel-ui--agents-toggle-finished)
+     ("G"     . ,#'herdrel-ui--agents-filter-group)
      ("m"     . ,#'herdrel-set-group)
-     ("n"     . ,#'herdrel-agents-run)
+     ("n"     . ,#'herdrel-run)
      ("N"     . ,#'herdrel-duplicate)
      ("t"     . ,#'herdrel-run-template)
      ("p"     . ,#'herdrel-toggle-pin)
@@ -1210,9 +1051,9 @@ visible window, marks it dirty and defers rendering until next display."
      ("i"     . ,#'herdrel-interrupt)
      ("k"     . ,#'herdrel-kill)
      ("x"     . ,#'herdrel-rm)
-     ("g"     . ,#'herdrel-agents-refresh)
-     ("q"     . ,#'herdrel-ui-quit-window)
-     ("?"     . ,#'herdrel-agents-menu)))
+     ("g"     . ,#'herdrel-ui--agents-refresh)
+     ("q"     . ,#'herdrel-ui--quit-window)
+     ("?"     . ,#'herdrel-ui--agents-menu)))
   "Keymap for `herdrel-agents-mode'.")
 
 ;;;###autoload
@@ -1234,12 +1075,12 @@ Press `?' for a menu.
               herdrel-agents--helper-folds (make-hash-table :test #'equal))
   (hl-line-mode 1)
   (setq-local herdrel-agents--dirty nil)
-  (add-hook 'herdrel-ui-refresh-hook #'herdrel-agents-refresh)
+  (add-hook 'herdrel-ui-refresh-hook #'herdrel-ui--agents-refresh)
   (add-hook 'pre-redisplay-functions #'herdrel-agents--on-pre-redisplay nil t)
   (add-hook 'change-major-mode-hook #'herdrel-agents--cleanup nil t)
   (add-hook 'kill-buffer-hook #'herdrel-agents--cleanup nil t)
   (unless herdrel-agents--age-timer
-    (setq herdrel-agents--age-timer (run-with-timer 30 30 #'herdrel-agents-refresh))))
+    (setq herdrel-agents--age-timer (run-with-timer 30 30 #'herdrel-ui--agents-refresh))))
 
 (cl-defun herdrel-ui--open-overview (&key (all nil all-p) finished group sort)
   "Open the unified `*herdrel-agents*' overview with optional view parameters.
@@ -1281,17 +1122,14 @@ GROUP, and SORT filter or sort the initial view."
   (interactive)
   (herdrel-ui--open-overview :all all :finished finished :group group :sort sort))
 
-(defalias 'herdrel-list-mode #'herdrel-agents-mode)
-(defalias 'herdrel-list-refresh #'herdrel-agents-refresh)
-
 ;;; `herdrel-machines-mode' (`tabulated-list-mode')
 
 (defvar herdrel-machines-mode-map
   (herdrel-ui--bind-keys
    `(("a" . ,#'herdrel-machine-add) ("c" . ,#'herdrel-machine-connect)
      ("r" . ,#'herdrel-machine-rename) ("D" . ,#'herdrel-machine-rm)
-     ("n" . ,#'herdrel-machines-run-on) ("g" . ,#'herdrel-machines-refresh)
-     ("?" . ,#'herdrel-machines-menu)))
+     ("n" . ,#'herdrel-run) ("g" . ,#'herdrel-refresh-machines)
+     ("q" . ,#'quit-window) ("?" . ,#'herdrel-ui--machines-menu)))
   "Keymap for `herdrel-machines-mode'.")
 
 ;;;###autoload
@@ -1315,20 +1153,19 @@ Press `?' for an interactive keybinding menu.
                                           '(:name :state :target :host :version :why))))))
           herdrel--machines))
 
-(defun herdrel-machines-refresh ()
-  "Refresh remote machine list from Core."
-  (interactive)
-  (herdrel-refresh-machines)
+(defvar-local herdrel-machines--rendered nil
+  "Machine snapshot last displayed in this buffer.")
+
+(defun herdrel-ui--redraw-machines ()
+  "Redraw the Machines view when its cached snapshot changes."
   (when-let* ((buf (get-buffer "*herdrel-machines*")))
     (with-current-buffer buf
-      (when (derived-mode-p 'herdrel-machines-mode)
-        (tabulated-list-revert t)))))
+      (when (and (derived-mode-p 'herdrel-machines-mode)
+                 (not (eq herdrel-machines--rendered herdrel--machines)))
+        (tabulated-list-revert t)
+        (setq herdrel-machines--rendered herdrel--machines)))))
 
-(defun herdrel-machines-run-on ()
-  "Start a new terminal on the machine at point."
-  (interactive)
-  (when-let* ((machine (tabulated-list-get-id)))
-    (apply #'herdrel-run (herdrel-ui--read-run-args machine))))
+(add-hook 'herdrel-ui-refresh-hook #'herdrel-ui--redraw-machines)
 
 ;;;###autoload
 (defun herdrel-machines ()
@@ -1339,460 +1176,9 @@ Press `?' for an interactive keybinding menu.
     (with-current-buffer buf
       (unless (derived-mode-p 'herdrel-machines-mode)
         (herdrel-machines-mode))
-      (herdrel-machines-refresh))
+      (herdrel-refresh-machines))
     (pop-to-buffer buf)
     (message "herdrel-machines: ? menu | a add | c connect | r rename | D forget | n run")))
-
-;;; Interactive commands: switching, navigation & attention
-
-;;;###autoload
-(defun herdrel-switch (address)
-  "Switch to or attach Core terminal ADDRESS via `completing-read'."
-  (interactive (list (herdrel-read-terminal "Switch to Herdr terminal: " t)))
-  (herdrel-open-terminal address))
-
-;;;###autoload
-(defun herdrel-attach (address &optional resumed)
-  "Attach to Core terminal ADDRESS (with prefix arg RESUMED, join passively)."
-  (interactive (list (herdrel-read-terminal "Attach terminal: " t)
-                     current-prefix-arg))
-  (herdrel-open-terminal address :resumed (and resumed t)))
-
-;;;###autoload
-(defun herdrel-observe (address)
-  "Open Core terminal ADDRESS in read-only observe mode (never takes size)."
-  (interactive (list (herdrel-read-terminal "Observe terminal: " t)))
-  (herdrel-open-terminal address :observe t))
-
-;;;###autoload
-(defun herdrel-next-attention ()
-  "Jump to the next live terminal needing attention (blocked/error > unread done)."
-  (interactive)
-  (herdrel-ensure-connected)
-  (let* ((cur (bound-and-true-p herdrel-vt--address))
-         (cands (seq-filter (lambda (pair) (herdrel-terminal-attention-rank (car pair)))
-                            (herdrel-ui-ordered-terminals t)))
-         (addrs (mapcar (lambda (p) (plist-get (car p) :address))
-                        (sort cands (lambda (a b)
-                                      (< (herdrel-terminal-attention-rank (car a))
-                                         (herdrel-terminal-attention-rank (car b))))))))
-    (unless addrs (user-error "No Herdr terminals currently need attention"))
-    (let ((pos (and cur (seq-position addrs cur #'equal))))
-      (herdrel-open-terminal (if (and pos (< (1+ pos) (length addrs)))
-                                 (nth (1+ pos) addrs)
-                               (car addrs))))))
-
-(defun herdrel--cycle (delta)
-  "Cycle through live Core terminals by DELTA (+1 or -1)."
-  (herdrel-ensure-connected)
-  (let* ((addrs (mapcar (lambda (p) (plist-get (car p) :address))
-                        (herdrel-ui-ordered-terminals t)))
-         (n (length addrs)))
-    (when (zerop n) (user-error "No live Herdr terminals"))
-    (let* ((cur (bound-and-true-p herdrel-vt--address))
-           (idx (or (and cur (seq-position addrs cur #'equal)) -1)))
-      (herdrel-open-terminal (nth (mod (+ idx delta) n) addrs)))))
-
-;;;###autoload
-(defun herdrel-next ()
-  "Switch to the next live Herdr terminal."
-  (interactive)
-  (herdrel--cycle 1))
-
-;;;###autoload
-(defun herdrel-prev ()
-  "Switch to the previous live Herdr terminal."
-  (interactive)
-  (herdrel--cycle -1))
-
-;;; Interactive commands: terminal lifecycle
-
-(defun herdrel-ui--read-run-machine ()
-  "Prompt for a Core machine, returning nil for local execution."
-  (herdrel-refresh-machines)
-  (herdrel--nonempty
-   (completing-read "Machine (empty for local): "
-                    (cons "" (mapcar (lambda (m) (plist-get m :name)) herdrel--machines))
-                    nil t)))
-
-(defun herdrel-ui--run-machine ()
-  "Choose the interactive launch machine from the current buffer."
-  (cond
-   (current-prefix-arg (herdrel-ui--read-run-machine))
-   ((or (not herdrel-run-inherit-machine) (derived-mode-p 'herdrel-agents-mode)) nil)
-   (t
-    (if-let* ((address (herdrel--current-buffer-address)))
-        (herdrel-address-machine address)
-      (when-let* ((prefix (file-remote-p default-directory)))
-        (let ((matches (cl-loop for (machine . target) in herdrel-machine-tramp-alist
-                                when (and (herdrel--nonempty machine)
-                                          (stringp target)
-                                          (equal prefix (string-remove-suffix "/" target)))
-                                collect machine)))
-          (if (length= (delete-dups matches) 1)
-              (car matches)
-            (herdrel-ui--read-run-machine))))))))
-
-(defun herdrel-ui--read-command (machine)
-  "Read a command for MACHINE, returning nil for the default shell."
-  (herdrel--nonempty
-   (read-string (if machine
-                      (format "Command on %s (empty for default shell): "
-                              machine)
-                  "Command (empty for default shell): "))))
-
-;;;###autoload
-(defun herdrel-duplicate ()
-  "Start a new terminal in the current terminal's machine, group and directory.
-Use the terminal row at point or the current VT buffer.  Prompt only
-for a new command, leaving it empty for the default shell."
-  (interactive)
-  (herdrel-ensure-connected)
-  (let* ((address (if (derived-mode-p 'herdrel-agents-mode)
-                      (get-text-property (line-beginning-position) 'herdrel-address)
-                    (herdrel--current-buffer-address)))
-         (record (and address herdrel--state (herdrel-state-terminal herdrel--state address)))
-         (cwd (herdrel-terminal-cwd record))
-         (group (herdrel-terminal-field record 'group))
-         (machine (herdrel-address-machine address)))
-    (unless record
-      (user-error "Select a terminal row or switch to a current Herdrel terminal"))
-    (unless cwd
-      (user-error "No working directory reported for %s" address))
-    (herdrel--dismiss-popup-frame)
-    (herdrel-create-terminal :on machine :cwd cwd :group group
-                             :line (herdrel-ui--read-command machine))))
-
-(defun herdrel-ui--read-run-args (machine &optional group)
-  "Read interactive arguments for `herdrel-run' on MACHINE, defaulting to GROUP."
-  (list machine
-        (or (herdrel--nonempty group)
-            (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): ")))
-        (unless machine
-          (read-directory-name "Working directory: "
-                               (if (file-remote-p default-directory)
-                                   (expand-file-name "~/")
-                                 default-directory)
-                               nil t))
-        (herdrel-ui--read-command machine)))
-
-;;;###autoload
-(defun herdrel-run (&optional machine group cwd line)
-  "Start a new Herdr Core terminal on MACHINE, or locally if nil.
-From Lisp, use GROUP, CWD and command LINE without prompting.  Omit
-CWD and LINE to use the Core defaults.  A nil GROUP leaves it ungrouped.
-Interactively, respect `herdrel-run-inherit-machine'.  With a prefix
-argument, choose the machine explicitly, leaving it empty for local."
-  (interactive
-   (progn
-     (herdrel-ensure-connected)
-     ;; A popup must not inherit the parent buffer's remote machine.
-     (herdrel-ui--read-run-args
-      (if (herdrel--dismiss-popup-frame)
-          (and current-prefix-arg (herdrel-ui--read-run-machine))
-        (herdrel-ui--run-machine)))))
-  (herdrel-create-terminal :on machine :cwd cwd :line line :group (herdrel--nonempty group)))
-
-(defun herdrel-agents-run (&optional prompt-all)
-  "Start a terminal using the overview section or row at point.
-In machine view use the selected machine.  In group view use the
-selected group.  Ask for missing values.  With prefix PROMPT-ALL,
-or in priority view, ask for both machine and group."
-  (interactive "P")
-  (herdrel-ensure-connected)
-  (unless herdrel--state (user-error "Herdrel terminal state is unavailable"))
-  (let* ((grouping herdrel-agents--sort)
-         (pos (line-beginning-position))
-         (addr (get-text-property pos 'herdrel-address))
-         (target (unless prompt-all
-                   (if (null addr)
-                       (get-text-property pos 'herdrel-agents-target)
-                     (pcase grouping
-                       ('machine (or (herdrel-address-machine addr) 'local))
-                       ('group (when-let* ((rec (herdrel-state-terminal herdrel--state addr)))
-                                 (herdrel-terminal-field rec 'group))))))))
-    (herdrel--dismiss-popup-frame)
-    (apply #'herdrel-run
-           (herdrel-ui--read-run-args
-            (if (and target (eq grouping 'machine))
-                (unless (eq target 'local) target)
-              (herdrel-ui--read-run-machine))
-            (and (eq grouping 'group) target)))))
-
-;;;###autoload
-(defun herdrel-run-template ()
-  "Start a new Core terminal from a configured `templates.list' template."
-  (interactive)
-  (herdrel-ensure-connected)
-  (let ((valid (seq-filter (lambda (tpl) (not (plist-get tpl :error))) (herdrel-list-templates))))
-    (unless valid (user-error "No valid Herdr Core templates found"))
-    (herdrel--dismiss-popup-frame)
-    (let* ((by-name (make-hash-table :test #'equal))
-           (names (mapcar (lambda (tpl)
-                            (let ((n (plist-get tpl :name)))
-                              (puthash n tpl by-name)
-                              n))
-                          valid))
-           (completion-extra-properties
-            (list :annotation-function
-                  (lambda (cand)
-                    (when-let* ((desc (plist-get (gethash cand by-name) :description)))
-                      (format "  %s" (propertize desc 'face 'shadow))))))
-           (chosen (completing-read "Template: " names nil t))
-           (cmd (plist-get (gethash chosen by-name) :command)))
-      (herdrel-create-terminal
-       :argv (when (vectorp cmd) (append cmd nil))
-       :line (when (stringp cmd) cmd)
-       :cwd (read-directory-name "Working directory: " default-directory nil t)
-       :name chosen
-       :task (herdrel--nonempty (read-string "Initial message/task (optional): "))
-       :group (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): "))))))
-
-;;;###autoload
-(defun herdrel-send (address text)
-  "Send TEXT to Core terminal ADDRESS via `terminal.send'."
-  (interactive
-   (let* ((addr (herdrel-ui--current-or-prompt-address "Send to terminal: " t))
-          (msg (read-string (format "Send to %s: " addr))))
-     (list addr msg)))
-  (herdrel-send-text address text)
-  (message "herdrel: sent to %s" address))
-
-;;;###autoload
-(defun herdrel-interrupt (address)
-  "Interrupt foreground program in Core terminal ADDRESS."
-  (interactive (list (herdrel-ui--current-or-prompt-address "Interrupt terminal: " t)))
-  (herdrel-interrupt-terminal address)
-  (message "herdrel: interrupted %s" address))
-
-;;;###autoload
-(defun herdrel-kill (address)
-  "Explicitly terminate Core terminal ADDRESS after confirmation."
-  (interactive (list (herdrel-ui--current-or-prompt-address "Kill terminal: " t)))
-  (let* ((children (when herdrel--state
-                     (seq-filter
-                      (lambda (r)
-                        (and (equal (plist-get r :state) "live")
-                             (equal (herdrel-normalize-parent (plist-get r :parent)) address)))
-                      (herdrel-state-terminals-list herdrel--state t))))
-         (prompt (if children
-                     (format "Kill terminal %s (and %d live sub-agent(s))? "
-                             address (length children))
-                   (format "Kill terminal %s? " address))))
-    (when (yes-or-no-p prompt)
-      (herdrel-kill-terminal address)
-      (message "herdrel: killed %s" address))))
-
-;;;###autoload
-(defun herdrel-rm (address)
-  "Remove finished terminal record ADDRESS from Core."
-  (interactive (list (herdrel-ui--current-or-prompt-address "Remove finished terminal: " nil)))
-  (herdrel-remove-terminal address)
-  (message "herdrel: removed %s" address))
-
-;;;###autoload
-(defun herdrel-rename (address new-name)
-  "Rename terminal ADDRESS to NEW-NAME using the `herdrel.name' label."
-  (interactive
-   (let* ((addr (herdrel-ui--current-or-prompt-address "Rename terminal: " nil))
-          (rec (and herdrel--state (herdrel-state-terminal herdrel--state addr)))
-          (cur (if rec (herdrel-terminal-display-name rec) "")))
-     (list addr (read-string (format "New name for %s: " addr) cur))))
-  (herdrel-rename-terminal address new-name)
-  (message "herdrel: renamed %s -> %s" address new-name))
-
-;;;###autoload
-(defun herdrel-toggle-pin (address)
-  "Toggle shared `herdr.pinned' state on terminal ADDRESS."
-  (interactive (list (herdrel-ui--current-or-prompt-address "Pin/unpin terminal: " t)))
-  (herdrel-ensure-connected)
-  (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
-         (next (not (and rec (herdrel-terminal-pinned-p rec)))))
-    (herdrel-set-pinned address next)
-    (message "herdrel: %s %s" (if next "pinned" "unpinned") address)))
-
-;;;###autoload
-(defun herdrel-mark-unread-command (address)
-  "Mark terminal ADDRESS unread (`herdr.seen=<turn - 1>')."
-  (interactive (list (herdrel-ui--current-or-prompt-address "Mark unread: " t)))
-  (herdrel-mark-unread address)
-  (message "herdrel: marked %s unread" address))
-
-;;; Interactive commands: logical groups & restart recovery
-
-;;;###autoload
-(defun herdrel-group-new (name)
-  "Create a new logical group NAME in the `herdrel' Core document."
-  (interactive (list (read-string "New group name: ")))
-  (herdrel-group-create name)
-  (message "herdrel: created group %s" name))
-
-;;;###autoload
-(defun herdrel-group-rename-command (old-name new-name)
-  "Rename logical group OLD-NAME to NEW-NAME."
-  (interactive
-   (let* ((old (herdrel-ui--prompt-group "Rename group: " t))
-          (new (read-string (format "New name for %s: " old) old)))
-     (list old new)))
-  (herdrel-group-rename old-name new-name)
-  (message "herdrel: renamed group %s -> %s" old-name new-name))
-
-;;;###autoload
-(defun herdrel-group-remove (name)
-  "Delete logical group NAME (terminals inside keep running)."
-  (interactive (list (herdrel-ui--prompt-group "Delete group: " t)))
-  (when (yes-or-no-p (format "Delete group %s (terminals stay alive)? " name))
-    (herdrel-group-delete name)
-    (message "herdrel: deleted group %s" name)))
-
-;;;###autoload
-(defun herdrel-set-group (address group)
-  "Assign terminal ADDRESS to logical GROUP (empty clears group)."
-  (interactive
-   (let ((addr (herdrel-ui--current-or-prompt-address "Assign group for terminal: " t)))
-     (list addr (herdrel-ui--prompt-group (format "Group for %s (empty clears): " addr)))))
-  (herdrel-terminal-set-group address group)
-  (message "herdrel: assigned %s -> %s" address (or (herdrel--nonempty group) "(none)")))
-
-;;;###autoload
-(defun herdrel-restore-group (group)
-  "Passively attach (`:resumed t') all live terminals belonging to GROUP."
-  (interactive (list (herdrel-ui--prompt-group "Restore group: " t)))
-  (let ((matches (herdrel-ui-ordered-terminals t group)))
-    (unless matches (user-error "No live terminals in group %s" group))
-    (dolist (pair matches)
-      (herdrel-open-terminal (plist-get (car pair) :address) :resumed t))
-    (message "herdrel: restored %d terminal(s) in group %s" (length matches) group)))
-
-;;; Interactive commands: remote machines
-
-(defun herdrel-ui--current-or-prompt-machine (prompt)
-  "Return machine at point in `*herdrel-machines*', or prompt with PROMPT."
-  (or (and (derived-mode-p 'herdrel-machines-mode) (tabulated-list-get-id))
-      (progn
-        (herdrel-ensure-connected)
-        (herdrel-refresh-machines)
-        (completing-read prompt
-                         (mapcar (lambda (m) (plist-get m :name)) herdrel--machines)
-                         nil t))))
-
-(defun herdrel-ui--maybe-refresh-machines ()
-  "Refresh `*herdrel-machines*' buffer if open."
-  (when (get-buffer "*herdrel-machines*") (herdrel-machines-refresh)))
-
-;;;###autoload
-(defun herdrel-machine-add (target &optional name via)
-  "Add a remote Herdr Core machine TARGET (e.g. `ssh-host').
-Optional NAME sets the display alias and VIA specifies a jump host."
-  (interactive
-   (list (read-string "Machine target (SSH host): ")
-         (herdrel--nonempty (read-string "Display name (optional): "))
-         (herdrel--nonempty (read-string "Via command (optional): "))))
-  (herdrel-add-machine target :name name :via via)
-  (herdrel-ui--maybe-refresh-machines)
-  (message "herdrel: added machine %s" (or name target)))
-
-;;;###autoload
-(defun herdrel-machine-connect (machine)
-  "Connect or reconnect remote MACHINE."
-  (interactive (list (herdrel-ui--current-or-prompt-machine "Connect machine: ")))
-  (herdrel-connect-machine machine)
-  (herdrel-ui--maybe-refresh-machines)
-  (message "herdrel: connected machine %s" machine))
-
-;;;###autoload
-(defun herdrel-machine-rename (machine new-name)
-  "Rename remote MACHINE to NEW-NAME."
-  (interactive
-   (let ((m (herdrel-ui--current-or-prompt-machine "Rename machine: ")))
-     (list m (read-string (format "New name for %s: " m) m))))
-  (herdrel-rename-machine machine new-name)
-  (herdrel-ui--maybe-refresh-machines)
-  (message "herdrel: renamed machine %s -> %s" machine new-name))
-
-;;;###autoload
-(defun herdrel-machine-rm (machine)
-  "Forget remote MACHINE (remote programs keep running)."
-  (interactive (list (herdrel-ui--current-or-prompt-machine "Forget machine: ")))
-  (when (yes-or-no-p (format "Forget machine %s (remote terminals stay alive)? " machine))
-    (herdrel-remove-machine machine)
-    (herdrel-ui--maybe-refresh-machines)
-    (message "herdrel: removed machine %s" machine)))
-
-;;; Interactive commands: files & git diff (local native + remote via Core)
-
-(defun herdrel-ui--show-readonly-buffer (buf-name text setup-fn &optional line-num)
-  "Populate read-only BUF-NAME with TEXT, run SETUP-FN, and display it.
-When LINE-NUM is a positive integer, jump to that line."
-  (let ((buf (get-buffer-create buf-name)))
-    (with-current-buffer buf
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert (or text "")))
-      (funcall setup-fn)
-      (setq buffer-read-only t)
-      (goto-char (point-min)))
-    (pop-to-buffer buf)
-    (when (and line-num (> line-num 0))
-      (goto-char (point-min))
-      (forward-line (1- line-num)))
-    buf))
-
-;;;###autoload
-(defun herdrel-diff (address)
-  "Show git diff for terminal ADDRESS's current working directory.
-Runs `git diff' via Core `machine.exec' and displays it in `diff-mode'."
-  (interactive (list (herdrel-ui--current-or-prompt-address "Diff for terminal: " t)))
-  (herdrel-ensure-connected)
-  (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
-         (cwd (and rec (herdrel-terminal-cwd rec)))
-         (machine (herdrel-address-machine address))
-         (res (herdrel-exec-via-core '("git" "diff") :machine machine :cwd cwd :timeout 15))
-         (out (plist-get res :stdout)))
-    (unless (eql (plist-get res :code) 0)
-      (user-error "Git diff failed in %s: %s"
-                  (or cwd address) (string-trim (or (plist-get res :stderr) ""))))
-    (if (string-empty-p out)
-        (message "herdrel: no unstaged git changes in %s" (or cwd address))
-      (herdrel--dismiss-popup-frame)
-      (herdrel-ui--show-readonly-buffer
-       (format "*herdrel-diff: %s*" address) out
-       (lambda ()
-         (diff-mode)
-         (when (and (not machine) cwd (file-directory-p cwd))
-           (setq-local default-directory (file-name-as-directory cwd))))))))
-
-(defun herdrel-ui--show-remote-file (machine path text &optional line-num)
-  "Display remote file TEXT from MACHINE at PATH in a read-only buffer.
-When LINE-NUM is a positive integer, move point to that line."
-  (herdrel-ui--show-readonly-buffer
-   (format "*herdrel-file: %s:%s*" machine path) text
-   (lambda () (let ((buffer-file-name path)) (set-auto-mode t)))
-   line-num))
-
-;;;###autoload
-(defun herdrel-find-file (address)
-  "Open a file relative to terminal ADDRESS's working directory.
-Use `find-file' locally or through a configured TRAMP mapping.
-For unmapped remote machines, read files through Core in read-only mode."
-  (interactive (list (herdrel-ui--current-or-prompt-address "File in terminal: " t)))
-  (herdrel-ensure-connected)
-  (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
-         (cwd (and rec (herdrel-terminal-cwd rec)))
-         (machine (herdrel-address-machine address))
-         (tramp-dir (and machine
-                         (herdrel-tramp-path machine (or cwd "/")))))
-    (herdrel--dismiss-popup-frame)
-    (if (or (not machine) tramp-dir)
-        (let ((default-directory
-               (cond (tramp-dir (file-name-as-directory tramp-dir))
-                     ((and cwd (file-directory-p cwd)) (file-name-as-directory cwd))
-                     (t default-directory))))
-          (call-interactively #'find-file))
-      (let* ((path (read-string (format "Remote file on %s (cwd %s): "
-                                        machine (or cwd "~"))))
-             (res (herdrel-read-file-via-core path :machine machine :cwd cwd)))
-        (herdrel-ui--show-remote-file machine path (plist-get res :text))))))
 
 ;;; Composable prefix keymap (user opts in; zero global bindings claimed)
 
@@ -1818,16 +1204,16 @@ Bind it to your preferred prefix, e.g.:
 ;;; Built-in `transient' interactive keybinding menus (zero external deps)
 
 ;;;###autoload (autoload 'herdrel-agents-menu "herdrel-ui" nil t)
-(transient-define-prefix herdrel-agents-menu ()
+(transient-define-prefix herdrel-ui--agents-menu ()
   "Interactive keybinding menu for `herdrel-agents-mode'."
   [["View & Filter"
-    ("RET" "Open / toggle section" herdrel-agents-open)
-    ("TAB" "Toggle fold (section/helpers)" herdrel-agents-toggle-fold)
-    ("o"   "Observe (read-only)" herdrel-agents-observe)
-    ("s"   "Cycle Priority / Group / Machine" herdrel-agents-toggle-sort)
-    ("a"   "Toggle Agents-only / All" herdrel-agents-toggle-all)
-    ("f"   "Toggle finished" herdrel-agents-toggle-finished)
-    ("G"   "Filter by group" herdrel-agents-filter-group)]
+    ("RET" "Open / toggle section" herdrel-ui--agents-open)
+    ("TAB" "Toggle fold (section/helpers)" herdrel-ui--agents-toggle-fold)
+    ("o"   "Observe (read-only)" herdrel-observe)
+    ("s"   "Cycle Priority / Group / Machine" herdrel-ui--agents-toggle-sort)
+    ("a"   "Toggle Agents-only / All" herdrel-ui--agents-toggle-all)
+    ("f"   "Toggle finished" herdrel-ui--agents-toggle-finished)
+    ("G"   "Filter by group" herdrel-ui--agents-filter-group)]
    ["Actions"
     ("p" "Toggle pin" herdrel-toggle-pin)
     ("u" "Mark unread" herdrel-mark-unread-command)
@@ -1837,27 +1223,25 @@ Bind it to your preferred prefix, e.g.:
     ("d" "Git diff" herdrel-diff)
     ("F" "Find file" herdrel-find-file)]
    ["Lifecycle"
-    ("n" "New terminal" herdrel-agents-run)
+    ("n" "New terminal" herdrel-run)
     ("N" "Duplicate terminal" herdrel-duplicate)
     ("t" "New from template" herdrel-run-template)
     ("i" "Interrupt" herdrel-interrupt)
     ("k" "Kill terminal" herdrel-kill)
     ("x" "Remove finished" herdrel-rm)
-    ("g" "Refresh" herdrel-agents-refresh)
-    ("q" "Quit window" herdrel-ui-quit-window)]])
-
-(defalias 'herdrel-list-menu #'herdrel-agents-menu)
+    ("g" "Refresh" herdrel-ui--agents-refresh)
+    ("q" "Quit window" herdrel-ui--quit-window)]])
 
 ;;;###autoload (autoload 'herdrel-machines-menu "herdrel-ui" nil t)
-(transient-define-prefix herdrel-machines-menu ()
+(transient-define-prefix herdrel-ui--machines-menu ()
   "Interactive keybinding menu for `herdrel-machines-mode'."
   [["Remote Machines"
     ("a" "Add machine" herdrel-machine-add)
     ("c" "Connect / reconnect" herdrel-machine-connect)
     ("r" "Rename machine" herdrel-machine-rename)
     ("D" "Forget machine" herdrel-machine-rm)
-    ("n" "Run terminal on machine" herdrel-machines-run-on)
-    ("g" "Refresh" herdrel-machines-refresh)
+    ("n" "Run terminal on machine" herdrel-run)
+    ("g" "Refresh" herdrel-refresh-machines)
     ("q" "Quit window" quit-window)]])
 
 ;;;###autoload (autoload 'herdrel-menu "herdrel-ui" nil t)
@@ -1896,6 +1280,59 @@ Bind it to your preferred prefix, e.g.:
     ("m" "Remote machines" herdrel-machines)
     ("c" "Connect" herdrel-connect)
     ("q" "Disconnect" herdrel-disconnect)]])
+
+;;; Obsolete names retained for existing configurations
+
+(define-obsolete-function-alias 'herdrel-list-mode #'herdrel-agents-mode "2026-12-14")
+(define-obsolete-function-alias 'herdrel-ui-ordered-terminals
+  #'herdrel--ordered-terminals "2026-12-14")
+(define-obsolete-function-alias 'herdrel-ui--completion-table
+  #'herdrel--completion-table "2026-12-14")
+
+;; These old commands accepted different arguments from the shared commands.
+(defun herdrel-agents-run (&optional prompt-all)
+  "Invoke `herdrel-run' interactively, asking for machine and group if PROMPT-ALL."
+  (declare (obsolete herdrel-run "2026-12-14") (completion ignore))
+  (interactive "P")
+  (let ((current-prefix-arg prompt-all))
+    (call-interactively #'herdrel-run)))
+
+(defun herdrel-machines-run-on ()
+  "Start a terminal on the machine at point, if any."
+  (declare (obsolete herdrel-run "2026-12-14") (completion ignore))
+  (interactive)
+  (when (and (derived-mode-p 'herdrel-machines-mode) (herdrel-machine-at-point))
+    (apply #'herdrel-run (herdrel--read-run-args nil))))
+
+(defun herdrel-agents-observe ()
+  "Observe the terminal at point, if any."
+  (declare (obsolete herdrel-observe "2026-12-14") (completion ignore))
+  (interactive)
+  (when-let* ((address (herdrel-terminal-at-point)))
+    (herdrel--dismiss-popup-frame)
+    (herdrel-observe address)))
+
+(define-obsolete-function-alias 'herdrel-machines-refresh #'herdrel-refresh-machines
+  "2026-12-14")
+(put 'herdrel-machines-refresh 'completion-predicate #'ignore)
+
+;; Hide both names of view actions from completion where supported.
+(dolist (entry
+         '((herdrel-list-refresh . herdrel-ui--agents-refresh)
+           (herdrel-list-menu . herdrel-ui--agents-menu)
+           (herdrel-ui-quit-window . herdrel-ui--quit-window)
+           (herdrel-agents-refresh . herdrel-ui--agents-refresh)
+           (herdrel-agents-toggle-fold . herdrel-ui--agents-toggle-fold)
+           (herdrel-agents-open . herdrel-ui--agents-open)
+           (herdrel-agents-toggle-sort . herdrel-ui--agents-toggle-sort)
+           (herdrel-agents-toggle-all . herdrel-ui--agents-toggle-all)
+           (herdrel-agents-toggle-finished . herdrel-ui--agents-toggle-finished)
+           (herdrel-agents-filter-group . herdrel-ui--agents-filter-group)
+           (herdrel-agents-menu . herdrel-ui--agents-menu)
+           (herdrel-machines-menu . herdrel-ui--machines-menu)))
+  (define-obsolete-function-alias (car entry) (cdr entry) "2026-12-14")
+  (put (car entry) 'completion-predicate #'ignore)
+  (put (cdr entry) 'completion-predicate #'ignore))
 
 (provide 'herdrel-ui)
 ;;; herdrel-ui.el ends here

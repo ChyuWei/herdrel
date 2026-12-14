@@ -25,7 +25,7 @@
 (require 'goto-addr)
 (require 'ffap)
 (require 'notifications)
-(require 'herdrel-session)
+(require 'herdrel-core)
 (require 'herdrel-ui)
 
 (declare-function ghostel-desktop-restore-buffer "ghostel" (file-name buffer-name misc-data))
@@ -47,11 +47,6 @@ you prefer, e.g. \"opencode\" or \"claude\"."
 (defcustom herdrel-mode-line-show-when-idle nil
   "When non-nil, show `[H: 0]' in `global-mode-string' even when idle."
   :type 'boolean
-  :group 'herdrel)
-
-(defcustom herdrel-put-chunk-size (* 512 1024)
-  "Raw byte chunk size for `terminal.put_chunk' uploads (max 1 MiB)."
-  :type 'integer
   :group 'herdrel)
 
 (defcustom herdrel-vt-readonly-goto-address t
@@ -238,7 +233,8 @@ With prefix arg, also prompt for an accompanying INSTRUCTION."
   "Open a dedicated compose buffer to draft a prompt for terminal ADDRESS.
 If a region is active, pre-populates the buffer with the formatted region."
   (interactive
-   (list (or (herdrel--current-buffer-address)
+   (list (or (herdrel-terminal-at-point)
+             (herdrel-current-terminal)
              (herdrel-read-terminal "Compose prompt for terminal: " t))))
   (let* ((core-id (or (and (boundp 'herdrel-vt--core-id) herdrel-vt--core-id)
                       herdrel--core-id))
@@ -256,6 +252,8 @@ If a region is active, pre-populates the buffer with the formatted region."
         (erase-buffer)
         (insert prefill)
         (goto-char (point-max))))
+    (when (called-interactively-p 'any)
+      (herdrel--dismiss-popup-frame))
     (pop-to-buffer buf)))
 
 ;;; =====================================================================
@@ -295,7 +293,7 @@ When LIVE-ONLY is non-nil, include only live terminals."
            (and (not (herdrel-address-machine addr))
                 (stringp cwd)
                 (herdrel--path-under-p cwd target))))
-       (herdrel-ui-ordered-terminals live-only)))))
+       (herdrel--ordered-terminals live-only)))))
 
 ;;;###autoload
 (defun herdrel-project-run (&optional line)
@@ -308,6 +306,7 @@ empty LINE starts a plain shell."
                    (user-error "Not inside a `project.el' project")))
          (pname (herdrel-project-name root))
          (line (or line (read-string (format "Command in %s (empty for shell): " pname)))))
+    (herdrel--dismiss-popup-frame)
     (herdrel-create-terminal :cwd root
                              :line (unless (string-empty-p line) line)
                              :group (when herdrel-project-auto-group pname))))
@@ -340,9 +339,9 @@ argument, prompt for the command instead of using the default."
           (message "herdrel: canceled"))
       (let ((addr (completing-read
                    (format "Herdr terminal (%s): " (herdrel-project-name root))
-                   (herdrel-ui--completion-table matches)
+                   (herdrel--completion-table matches)
                    nil t)))
-        (herdrel-open-terminal addr)))))
+        (herdrel-ui--open-terminal addr)))))
 
 ;;;###autoload
 (defun herdrel-project-list ()
@@ -382,7 +381,7 @@ argument, prompt for the command instead of using the default."
     (when (and core-id herdrel--core-id (not (equal core-id herdrel--core-id)))
       (user-error "Bookmark %s belongs to Core %s, not active Core %s"
                   addr core-id herdrel--core-id))
-    (herdrel-open-terminal addr :observe obs :resumed (not obs))))
+    (herdrel-ui--open-terminal addr :observe obs :resumed (not obs))))
 
 ;;;###autoload
 (defun herdrel-desktop-save-buffer (_desktop-dirname)
@@ -584,68 +583,13 @@ RECORD provides display metadata for the notification title."
 ;;; P2.5: `terminal.put_*` Upload & Read-Mode Navigation
 ;;; =====================================================================
 
-(defun herdrel--random-hex-id ()
-  "Generate a 32-char lowercase hex transfer ID for `terminal.put_begin'."
-  (mapconcat (lambda (_) (format "%08x" (random #x100000000))) '(1 2 3 4) ""))
-
-(defun herdrel-put-bytes (address filename raw-bytes)
-  "Upload unibyte RAW-BYTES named FILENAME to Core terminal ADDRESS.
-Uses chunked `terminal.put_begin/chunk/finish' for local terminals when
-`put_chunks' is advertised, else `terminal.put'.  Returns `PutResult'."
-  (herdrel-ensure-connected)
-  (let* ((raw (herdrel-transport--as-unibyte raw-bytes))
-         (total (string-bytes raw))
-         (use-chunks (and (not (herdrel-address-machine address))
-                          (herdrel-rpc-feature-p herdrel--conn "put_chunks")
-                          (> total 0))))
-    (when (> total (* 8 1024 1024))
-      (user-error "File %s (%d bytes) exceeds Core 8 MiB upload limit" filename total))
-    (if use-chunks
-        (let ((transfer (herdrel--random-hex-id))
-              (chunk-sz (min (* 1024 1024) (max 1024 herdrel-put-chunk-size)))
-              (offset 0)
-              (finished nil))
-          (herdrel--rpc 'terminal.put_begin
-                        (list :terminal address :name filename
-                              :bytes total :transfer transfer))
-          (unwind-protect
-              (progn
-                (while (< offset total)
-                  (let ((end (min total (+ offset chunk-sz))))
-                    (herdrel--rpc 'terminal.put_chunk
-                                  (list :transfer transfer :offset offset
-                                        :data (base64-encode-string
-                                               (substring raw offset end) t))
-                                  30)
-                    (setq offset end)))
-                (prog1 (herdrel--rpc 'terminal.put_finish
-                                     (list :transfer transfer) 30)
-                  (setq finished t)))
-            (unless finished
-              (ignore-errors
-                (herdrel--rpc 'terminal.put_abort (list :transfer transfer))))))
-      (herdrel--rpc 'terminal.put
-                    (list :terminal address :name filename
-                          :data (base64-encode-string raw t))
-                    30))))
-
-(defun herdrel-put-local-file (address local-file)
-  "Upload LOCAL-FILE to Core terminal ADDRESS and return `PutResult' plist."
-  (let* ((expanded (expand-file-name local-file))
-         (fname (file-name-nondirectory expanded))
-         (bytes (with-temp-buffer
-                  (set-buffer-multibyte nil)
-                  (insert-file-contents-literally expanded)
-                  (buffer-string))))
-    (herdrel-put-bytes address fname bytes)))
-
 ;;;###autoload
 (defun herdrel-put-file (address local-file &optional insert-path)
   "Upload LOCAL-FILE to Core terminal ADDRESS via `terminal.put_*'.
 When INSERT-PATH is non-nil (default interactively), sends the uploaded
 remote path into the terminal."
   (interactive
-   (list (herdrel-ui--current-or-prompt-address "Upload file to terminal: " t)
+   (list (herdrel--current-or-read-terminal "Upload file to terminal: " t t)
          (read-file-name "Local file to upload: " nil nil t)
          t))
   (let* ((res (herdrel-put-local-file address local-file))
@@ -728,7 +672,7 @@ terminals reads via Core `file.read'."
                 (goto-char (point-min))
                 (forward-line (1- line-num))))
           (let ((res (herdrel-read-file-via-core file :machine mach :cwd cwd)))
-            (herdrel-ui--show-remote-file mach file (plist-get res :text) line-num)))))))
+            (herdrel--show-remote-file mach file (plist-get res :text) line-num)))))))
 
 ;;; =====================================================================
 ;;; P2.6: Optional Evil Modal-Editing Adaptation (Zero Hard Dependency)
@@ -743,16 +687,16 @@ terminals reads via Core `file.read'."
     (evil-set-initial-state 'herdrel-compose-mode 'insert)
     (dolist (spec
              `((,herdrel-agents-mode-map
-                ("RET" . ,#'herdrel-agents-open)
-                ("TAB" . ,#'herdrel-agents-toggle-fold)
-                ("<tab>" . ,#'herdrel-agents-toggle-fold)
-                ("o" . ,#'herdrel-agents-observe)
-                ("s" . ,#'herdrel-agents-toggle-sort)
-                ("a" . ,#'herdrel-agents-toggle-all)
-                ("f" . ,#'herdrel-agents-toggle-finished)
-                ("gG" . ,#'herdrel-agents-filter-group)
+                ("RET" . ,#'herdrel-ui--agents-open)
+                ("TAB" . ,#'herdrel-ui--agents-toggle-fold)
+                ("<tab>" . ,#'herdrel-ui--agents-toggle-fold)
+                ("o" . ,#'herdrel-observe)
+                ("s" . ,#'herdrel-ui--agents-toggle-sort)
+                ("a" . ,#'herdrel-ui--agents-toggle-all)
+                ("f" . ,#'herdrel-ui--agents-toggle-finished)
+                ("gG" . ,#'herdrel-ui--agents-filter-group)
                 ("m" . ,#'herdrel-set-group)
-                ("n" . ,#'herdrel-agents-run)
+                ("n" . ,#'herdrel-run)
                 ("N" . ,#'herdrel-duplicate)
                 ("t" . ,#'herdrel-run-template)
                 ("p" . ,#'herdrel-toggle-pin)
@@ -764,19 +708,19 @@ terminals reads via Core `file.read'."
                 ("I" . ,#'herdrel-interrupt)
                 ("D" . ,#'herdrel-kill)
                 ("x" . ,#'herdrel-rm)
-                ("gr" . ,#'herdrel-agents-refresh)
-                ("g?" . ,#'herdrel-agents-menu)
-                ("H" . ,#'herdrel-agents-menu)
-                ("q" . ,#'herdrel-ui-quit-window))
+                ("gr" . ,#'herdrel-ui--agents-refresh)
+                ("g?" . ,#'herdrel-ui--agents-menu)
+                ("H" . ,#'herdrel-ui--agents-menu)
+                ("q" . ,#'herdrel-ui--quit-window))
                (,herdrel-machines-mode-map
                 ("a" . ,#'herdrel-machine-add)
                 ("c" . ,#'herdrel-machine-connect)
                 ("r" . ,#'herdrel-machine-rename)
                 ("D" . ,#'herdrel-machine-rm)
-                ("N" . ,#'herdrel-machines-run-on)
-                ("gr" . ,#'herdrel-machines-refresh)
-                ("g?" . ,#'herdrel-machines-menu)
-                ("H" . ,#'herdrel-machines-menu)
+                ("N" . ,#'herdrel-run)
+                ("gr" . ,#'herdrel-refresh-machines)
+                ("g?" . ,#'herdrel-ui--machines-menu)
+                ("H" . ,#'herdrel-ui--machines-menu)
                 ("q" . ,#'quit-window))))
       (let ((map (car spec)))
         (dolist (pair (cdr spec))

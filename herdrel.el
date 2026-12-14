@@ -13,18 +13,21 @@
 ;; Native Emacs frontend for Herdr Core (`hc connect').
 ;;
 ;; This top-level entry point loads the full `herdrel' package:
-;; - `herdrel-session': Core connection, event state, groups, and RPC APIs
-;; - `herdrel-ui': terminal/machine list buffers, completion, and menus
+;; - `herdrel-core': terminal, group, machine and file operations
+;; - `herdrel-session': connection, event subscriptions and recovery
+;; - `herdrel-commands': general commands, buffer context and readers
+;; - `herdrel-ui': terminal/machine list buffers and menus
 ;; - `herdrel-extras': compose, `project.el', bookmarks/desktop, mode-line,
 ;;   TRAMP, file upload, and optional Evil integration
 ;;
-;; Autoloaded commands in `herdrel-session', `herdrel-ui', and
+;; Autoloaded commands in `herdrel-session', `herdrel-commands', `herdrel-ui' and
 ;; `herdrel-extras' can also be invoked independently without loading this
 ;; umbrella file first.
 
 ;;; Code:
 
-(require 'herdrel-session)
+(require 'herdrel-core)
+(require 'herdrel-commands)
 (require 'herdrel-ui)
 (require 'herdrel-extras)
 

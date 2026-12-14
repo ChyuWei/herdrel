@@ -138,7 +138,7 @@ Listeners should refetch watched documents after this fires.")
   (when (and (stringp address) (string-match "\\`\\([^/]+\\)/" address))
     (match-string 1 address)))
 
-(defun herdrel-terminal-group (record)
+(defun herdrel-state--terminal-group (record)
   "Return logical group name for RECORD.
 When the `herdrel' Core document has been loaded, it is authoritative.
 Falls back to the derived `herdrel.group' label only if no document is loaded."
@@ -149,13 +149,44 @@ Falls back to the derived `herdrel.group' label only if no document is loaded."
                                         (seq-position (plist-get g :terminals) addr #'equal))
                                       (plist-get herdrel--doc :groups)))))
           (plist-get g :name))
-      (let ((lbl (herdrel-state-label record "herdrel.group")))
-        (and (stringp lbl) (not (string-empty-p lbl)) lbl)))))
+      (herdrel-state-label record "herdrel.group"))))
 
-(defun herdrel-terminal-cwd (record)
+(defun herdrel-state--terminal-cwd (record)
   "Return the foreground directory of RECORD or its launch directory."
   (or (herdrel--nonempty (plist-get (plist-get record :foreground) :cwd))
       (herdrel--nonempty (plist-get record :cwd))))
+
+(defun herdrel-state--seen-turn (record)
+  "Return integer `herdr.seen' turn from RECORD, or nil if absent/invalid.
+Per the shared Herdr label convention, a missing label is NOT 0."
+  (let ((val (herdrel-state-label record "herdr.seen")))
+    (when (and (stringp val) (string-match-p "\\`[0-9]+\\'" val))
+      (string-to-number val))))
+
+(defun herdrel-state--raw-status (record)
+  "Return the raw OSC 7501 status state string on RECORD, or nil."
+  (let ((st (plist-get record :status)))
+    (cond
+     ((stringp st) st)
+     ((listp st) (plist-get st :state))
+     (t nil))))
+
+(defun herdrel-state--status-word (record)
+  "Compute user-facing status word for RECORD per Herdr label conventions.
+Returns \"blocked\", \"error\", \"working\", \"done\", \"idle\",
+raw status, or nil.
+Use only Core's OSC 7501 status and turn counter."
+  (let* ((raw (herdrel-state--raw-status record))
+         (turn (or (plist-get record :turn) 0))
+         (seen (herdrel-state--seen-turn record)))
+    (cond
+     ((member raw '("blocked" "error")) raw)
+     ((equal raw "working") "working")
+     ((and (integerp seen) (> turn seen)) "done")
+     ((and raw (not (string-empty-p raw)))
+      (if (equal raw "done") "idle" raw))
+     ((eq (plist-get record :reported) t) "idle")
+     (t nil))))
 
 (defconst herdrel-terminal-field-choices
   '((const :tag "Terminal address" address)
@@ -171,11 +202,20 @@ Falls back to the derived `herdrel.group' label only if no document is loaded."
   "Custom choices shared by terminal buffer names and overview rows.")
 
 (defun herdrel-terminal-field (record field)
-  "Return the text of FIELD in terminal RECORD, or nil if unavailable."
+  "Return FIELD from a cached terminal RECORD, or nil if unavailable.
+Text fields include those in `herdrel-terminal-field-choices', the raw
+OSC 7501 `raw-status' and the derived `status'.  The `seen-turn' field
+is an integer or nil.  Both `pinned' and `unread' return booleans.
+A terminal is unread when its derived status is \"done\"."
   (pcase field
     ('address (plist-get record :address))
+    ('raw-status (herdrel-state--raw-status record))
+    ('seen-turn (herdrel-state--seen-turn record))
+    ('status (herdrel-state--status-word record))
+    ('unread (equal (herdrel-state--status-word record) "done"))
+    ('pinned (and (herdrel--nonempty (herdrel-state-label record "herdr.pinned")) t))
     ('machine (herdrel-address-machine (plist-get record :address)))
-    ('group (herdrel--nonempty (herdrel-terminal-group record)))
+    ('group (herdrel--nonempty (herdrel-state--terminal-group record)))
     ('name (or (herdrel--nonempty (herdrel-state-label record "herdrel.name"))
                (herdrel--nonempty (plist-get record :name))))
     ((or 'agent 'program)
@@ -186,9 +226,9 @@ Falls back to the derived `herdrel.group' label only if no document is loaded."
          (herdrel-programs-name record app))))
     ('process (herdrel--nonempty (plist-get (plist-get record :foreground) :name)))
     ('title (herdrel--nonempty (plist-get record :title)))
-    ('cwd (herdrel-terminal-cwd record))
+    ('cwd (herdrel-state--terminal-cwd record))
     ('cwd-name
-     (when-let* ((cwd (herdrel-terminal-cwd record)))
+     (when-let* ((cwd (herdrel-state--terminal-cwd record)))
        (or (herdrel--nonempty (file-name-nondirectory (directory-file-name cwd)))
            cwd)))))
 

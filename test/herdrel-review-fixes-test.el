@@ -560,7 +560,7 @@
 
           ;; Running a current-buffer command inside `buf-a' while connected to Core B MUST error.
           (with-current-buffer buf-a
-            (should-error (herdrel-ui--current-or-prompt-address "Send: " t)
+            (should-error (herdrel--current-or-read-terminal "Send: " t)
                           :type 'user-error)))
       (when (buffer-live-p buf-a) (kill-buffer buf-a)))))
 
@@ -821,14 +821,14 @@
               (should-not (string-match-p "done-job" txt)))
 
             ;; 2. Toggle finished (`f') -> Finished section appears with t3.
-            (herdrel-agents-toggle-finished)
+            (herdrel-ui--agents-toggle-finished)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "Finished" txt))
               (should (string-match-p "done-job" txt))
               (should (string-match-p "\\bt3\\b" txt)))
 
             ;; 3. Filter by group (`G') -> keeps ops (t1, t3), hides other (t2).
-            (herdrel-agents-filter-group "ops")
+            (herdrel-ui--agents-filter-group "ops")
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "g:ops" header-line-format))
               (should (string-match-p "agy" txt))
@@ -867,7 +867,7 @@
       (should (herdrel-agents--find-prop 'herdrel-agents-section "status-done"))
       (should (herdrel-agents--find-prop 'herdrel-address "b"))
       (goto-char (herdrel-agents--find-prop 'herdrel-address "a"))
-      (herdrel-agents-toggle-fold)
+      (herdrel-ui--agents-toggle-fold)
       (herdrel-agents--render)
       (should-not (herdrel-agents--find-prop 'herdrel-address "b")))
     (let ((herdrel-agents-fold t))
@@ -877,14 +877,14 @@
         (should-not (herdrel-agents--find-prop 'herdrel-address "a"))
         (should-not (herdrel-agents--find-prop 'herdrel-address "c"))
         (goto-char (herdrel-agents--find-prop 'herdrel-agents-section "status-idle"))
-        (herdrel-agents-toggle-fold)
+        (herdrel-ui--agents-toggle-fold)
         (herdrel-agents--render)
         (should-not (herdrel-agents--find-prop 'herdrel-address "b"))
         (goto-char (herdrel-agents--find-prop 'herdrel-address "a"))
-        (herdrel-agents-toggle-fold)
+        (herdrel-ui--agents-toggle-fold)
         (should (herdrel-agents--find-prop 'herdrel-address "b"))
         (should-not (herdrel-agents--find-prop 'herdrel-address "c"))
-        (herdrel-agents-toggle-sort)
+        (herdrel-ui--agents-toggle-sort)
         (should (herdrel-agents--find-prop 'herdrel-agents-section "ungrouped"))
         (should-not (herdrel-agents--find-prop 'herdrel-address "a"))))))
 
@@ -953,11 +953,11 @@
 
             ;; Fold Idle to hide gemini.
             (goto-char (herdrel-agents--find-prop 'herdrel-agents-section "status-idle"))
-            (herdrel-agents-toggle-fold)
+            (herdrel-ui--agents-toggle-fold)
             (should-not (string-match-p "gemini" (buffer-string)))
 
             ;; Group by Herdrel membership even when the App supplied a different label.
-            (herdrel-agents-toggle-sort)
+            (herdrel-ui--agents-toggle-sort)
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p "▾ Beta" txt))
               (should-not (string-match-p "AppTab" txt))
@@ -965,16 +965,16 @@
               (should (string-match-p "▾ Alpha" txt)))
 
             ;; The directory is a row hint, never a group.
-            (herdrel-agents-toggle-all)
+            (herdrel-ui--agents-toggle-all)
             (should (string-match-p "▾ Ungrouped" (buffer-string)))
             (should-not (string-match-p "▾ Other" (buffer-string)))
             (should-not (string-match-p "▾ plain-shell" (buffer-string)))
             (should (string-match-p "plain-shell"
                                     (buffer-substring-no-properties (point-min) (point-max))))
 
-            ;; `herdrel-ui--current-or-prompt-address' picks agent under point.
+            ;; `herdrel--current-or-read-terminal' picks agent under point.
             (goto-char (herdrel-agents--find-prop 'herdrel-address "t2"))
-            (should (equal (herdrel-ui--current-or-prompt-address) "t2"))))
+            (should (equal (herdrel--current-or-read-terminal) "t2"))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (ert-deftest herdrel-fix-18-notify-sound-options-and-fallback ()
@@ -1086,6 +1086,8 @@
                  (other (generate-new-buffer "*rf-other*")))
             (unwind-protect
                 (cl-letf (((symbol-function 'herdrel-ensure-connected) (lambda () herdrel--conn))
+                          ((symbol-function 'herdrel--dismiss-popup-frame)
+                           (lambda () (ert-fail "Session code dismissed a UI popup")))
                           ((symbol-function 'herdrel-vt-sync-focus) (lambda (&rest _) nil))
                           ((symbol-function 'herdrel-maybe-mark-seen) (lambda (&rest _) nil)))
                   (with-current-buffer buf
@@ -1399,7 +1401,7 @@
                        (funcall orig-render))))
             (with-current-buffer buf
               (herdrel-agents-mode)
-              (herdrel-agents-refresh)
+              (herdrel-ui--agents-refresh)
               (should (= renders 0))
               (should herdrel-agents--dirty)
               (herdrel-agents--on-pre-redisplay nil)

@@ -128,6 +128,7 @@ command prompt to run the command or start the default shell if empty.
 | Priority | Ask | Ask |
 | By Group | Ask | Use the selected group, or ask if ungrouped |
 | By Machine | Use the selected machine, including Local | Ask |
+| Machines | Use the selected remote machine | Ask |
 
 **`C-u n`** always asks for both. Leave Machine empty for local execution or
 Group empty to skip grouping. Pinned rows use the terminal's own machine or
@@ -436,6 +437,93 @@ starts the default shell in the default directory on `devbox` and assigns it
 to `ops`. Supply a directory and command with
 `(herdrel-run "devbox" "ops" "/srv/app" "codex")`. Use
 `(call-interactively #'herdrel-run)` for the interactive prompts.
+
+**Build interactive commands**
+
+Use `(require 'herdrel-commands)` for [general commands, buffer context and minibuffer readers](docs/function-layers.md#context-and-prompts).
+For example, `(or (herdrel-current-terminal) (herdrel-read-terminal))`
+uses the current VT address or asks for a terminal in other buffers.
+
+For custom launch commands, `(herdrel-machine-at-point)` and
+`(herdrel-group-at-point)` return the defaults in the table above without
+prompting. A machine value of `'local` means local execution. A `nil` result
+from either function means the overview supplies no default for that field.
+
+For custom Agents/List bindings, `(herdrel-terminal-at-point)` returns
+the address on a terminal or sub-agent row. It returns `nil` on headings,
+blank lines and outside the overview. Guard the address before querying
+the cache, since a nil address would select all terminals.
+
+```elisp
+(when-let* ((address (herdrel-terminal-at-point)))
+  (car (herdrel-terminals :address address)))
+```
+
+Overview keys, `M-x` and custom bindings share target selection. For
+example, `M-x herdrel-send` uses the Agents/List row or current VT and
+asks for a terminal if neither is available. In Machines,
+`M-x herdrel-machine-connect` uses the selected machine. Both
+overviews bind `n` directly to `herdrel-run`. In Machines, select a machine
+row before running it. In Agents/List, `o` runs `herdrel-observe` and asks
+for a terminal when point is on a heading or blank line.
+
+Commands capture the target before leaving a Herdrel popup to ask for
+more input. Ordinary overview buffers stay open. Explicit Lisp arguments
+bypass row selection.
+
+Three Lisp calls now take explicit arguments. To keep prompting, use
+`call-interactively` or invoke the command with `M-x`.
+
+```elisp
+(herdrel-duplicate "devbox/t1" "codex")
+(herdrel-run-template "review" "/srv/app" "Review the diff" "ops")
+(herdrel-find-file "devbox/t1" "README.md")
+```
+
+**Query cached terminals from Lisp**
+
+Use `(require 'herdrel-core)` for the [non-interactive API](herdrel-core.el)
+or `(require 'herdrel)` for the full package. If you previously loaded only
+`herdrel-session` for terminal operations, switch to `herdrel-core`.
+
+`herdrel-terminals` returns a list of records in snapshot order. Use
+`:live t` for running terminals or `:address "box/t1"` for a single
+address. The filters can be combined. An empty result or unavailable
+cache returns `nil`. Treat the records as read-only.
+
+```elisp
+(dolist (record (herdrel-terminals :live t))
+  (when (herdrel-terminal-field record 'unread)
+    (message "%s finished a turn in %s"
+             (herdrel-terminal-field record 'address)
+             (herdrel-terminal-field record 'cwd))))
+```
+
+`herdrel-terminal-field` supports the ten shared [text fields](#terminal-fields)
+and five additional queries. `status` returns a derived status string,
+`raw-status` the reported state and `seen-turn` the last seen turn number.
+Missing values return `nil`. The boolean fields are `pinned` and `unread`.
+The latter is true when the derived status is `"done"`. The overview
+renders `pin` and `status` using its own symbols and faces.
+
+**Launch a Core template from Lisp**
+
+Use `M-x herdrel-run-template` (or `t` in Agents) to select a template.
+For a scripted launch, pass its name and optional task to the same
+terminal creation function:
+
+```elisp
+(herdrel-create-terminal :template "reviewer"
+                         :cwd "/srv/app"
+                         :task "Review src/main.rs")
+```
+
+Use a template installed on the target machine. Core resolves the first
+argument as a template name and can run it as a program if no template
+matches. Core combines the template body and task and waits for readiness.
+If Core reports that delivery failed, Herdrel warns and opens the terminal
+without resending. For ordinary `:line` or `:argv` launches, `:task` still
+sends text after attachment.
 
 **Custom hook on agent status transitions**
 

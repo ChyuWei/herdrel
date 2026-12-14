@@ -23,18 +23,30 @@ Boundary rules:
 
 ## From an Emacs command to a terminal
 
+See [Function layers](docs/function-layers.md) for command entry points,
+argument collection and the underlying operations.
+
 1. [herdrel.el](herdrel.el) loads the full package. Individual commands can
    also autoload [herdrel-ui.el](herdrel-ui.el) directly. The grouped agent
    overview derives from `special-mode` and uses `tabulated-list-print-entry`
    for column alignment. Herdrel manages the shared header, section folding
    and helper trees. The flat machine list uses `tabulated-list-mode`.
-2. [herdrel-session.el](herdrel-session.el) manages the connection, groups,
-   and the address-to-buffer map. Opening a terminal reuses its live buffer
-   or requests an attach through [herdrel-rpc.el](herdrel-rpc.el).
-3. [herdrel-transport.el](herdrel-transport.el) routes channel 0 to RPC,
+   [herdrel-commands.el](herdrel-commands.el) provides general interactive
+   commands, buffer context and minibuffer readers. Interactive commands
+   resolve the target before dismissing a Herdrel popup. The shared reader for
+   `herdrel-run` takes launch defaults from the row or heading at point.
+   Commands can load without the overview UI.
+2. [herdrel-core.el](herdrel-core.el) provides the non-interactive API for
+   terminal queries, creation and attachment, groups, machines, file transfers
+   and command execution. Opening a terminal reuses its live buffer or
+   requests an attach through [herdrel-rpc.el](herdrel-rpc.el).
+3. [herdrel-session.el](herdrel-session.el) owns the connection, subscriptions,
+   cache refresh, address-to-buffer map and recovery. Session can load on its
+   own. Core depends on Session and can load without UI or Extras.
+4. [herdrel-transport.el](herdrel-transport.el) routes channel 0 to RPC,
    subscription bytes to [herdrel-state.el](herdrel-state.el), and attached
    terminal streams to [herdrel-vt.el](herdrel-vt.el).
-4. The VT layer feeds Ghostel, synchronizes the working directory (including
+5. The VT layer feeds Ghostel, synchronizes the working directory (including
    explicit TRAMP mappings), and uses [herdrel-color.el](herdrel-color.el) to
    adapt contrast. These operations work before the optional commands in
    [herdrel-extras.el](herdrel-extras.el) load.

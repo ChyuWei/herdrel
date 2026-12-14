@@ -1,14 +1,13 @@
-;;; herdrel-session.el --- Herdr Core session, groups, and RPC APIs -*- lexical-binding: t; -*-
+;;; herdrel-session.el --- Core connection and session lifecycle -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
-;; Core session management, automatic reconnection, OSC 7501 status and
-;; `herdr.seen' / `herdr.pinned' synchronization, logical groups in the
-;; `herdrel' Core document, remote machine operations, and terminal
-;; lifecycle APIs.
+;; Owns the Core connection, event subscriptions, cached session data,
+;; terminal buffer registry and recovery.  See herdrel-core.el for the
+;; operations built on this session.
 
 ;;; Code:
 
@@ -38,14 +37,6 @@ Never use `herdr-app', which is private to Herdr App."
   :type 'string
   :group 'herdrel)
 
-(defcustom herdrel-default-env
-  '(:TERM "xterm-256color" :COLORTERM "truecolor" :TERM_PROGRAM "herdr")
-  "Default environment plist passed to `terminal.run'.
-Uses `xterm-256color' (matching Herdr App) so system utilities like macOS
-`/usr/bin/vim' and remote hosts work without needing `xterm-ghostty' terminfo."
-  :type 'plist
-  :group 'herdrel)
-
 (defcustom herdrel-status-change-hook nil
   "Hook run with (ADDRESS OLD-STATUS NEW-STATUS RECORD) on status transitions."
   :type 'hook
@@ -64,20 +55,6 @@ or a temporary loss of the connection does not end the terminal."
   :type '(choice (const :tag "Keep the buffer" nil)
                  (const :tag "Kill on successful exit" success)
                  (const :tag "Kill on any final exit" t))
-  :group 'herdrel)
-
-(defcustom herdrel-open-terminal-display 'same-window
-  "How `herdrel-open-terminal' displays a terminal when no explicit action is set.
-User rules in `display-buffer-alist' always take precedence.
-- `same-window' (default): reuse an existing visible window if shown;
-  otherwise display in the current window (full-frame when unsplit,
-  preserving existing splits without forcing a 50/50 split).
-- `fullscreen': reuse an existing visible window if shown; otherwise display
-  and call `delete-other-windows' to occupy the full frame.
-- `default': delegate directly to Emacs's standard `pop-to-buffer'."
-  :type '(choice (const :tag "Reuse visible or current window" same-window)
-                 (const :tag "Reuse visible or full frame" fullscreen)
-                 (const :tag "Standard pop-to-buffer" default))
   :group 'herdrel)
 
 (defvar herdrel-ui-refresh-hook nil
@@ -123,94 +100,6 @@ User rules in `display-buffer-alist' always take precedence.
                        (lambda ()
                          (setq herdrel--ui-refresh-timer nil)
                          (run-hooks 'herdrel-ui-refresh-hook))))))
-
-;;; Pure helpers: address, status, seen, pinned, groups
-
-(defun herdrel-terminal-pinned-p (record)
-  "Return non-nil if terminal RECORD has shared label `herdr.pinned' set."
-  (let ((val (herdrel-state-label record "herdr.pinned")))
-    (and (stringp val) (not (string-empty-p val)))))
-
-(defun herdrel-terminal-seen-turn (record)
-  "Return integer `herdr.seen' turn from RECORD, or nil if absent/invalid.
-Per the shared Herdr label convention, a missing label is NOT 0."
-  (let ((val (herdrel-state-label record "herdr.seen")))
-    (when (and (stringp val) (string-match-p "\\`[0-9]+\\'" val))
-      (string-to-number val))))
-
-(defun herdrel-terminal-raw-status (record)
-  "Return the raw OSC 7501 status state string on RECORD, or nil."
-  (let ((st (plist-get record :status)))
-    (cond
-     ((stringp st) st)
-     ((listp st) (plist-get st :state))
-     (t nil))))
-
-(defun herdrel-terminal-status-word (record)
-  "Compute user-facing status word for RECORD per Herdr label conventions.
-Returns \"blocked\", \"error\", \"working\", \"done\", \"idle\",
-raw status, or nil.
-Use only Core's OSC 7501 status and turn counter."
-  (let* ((raw (herdrel-terminal-raw-status record))
-         (turn (or (plist-get record :turn) 0))
-         (seen (herdrel-terminal-seen-turn record)))
-    (cond
-     ((member raw '("blocked" "error")) raw)
-     ((equal raw "working") "working")
-     ((and (integerp seen) (> turn seen)) "done")
-     ((and raw (not (string-empty-p raw)))
-      (if (equal raw "done") "idle" raw))
-     ((eq (plist-get record :reported) t) "idle")
-     (t nil))))
-
-(defun herdrel-terminal-unread-p (record)
-  "Return non-nil if RECORD is in unread `done' state (`turn > herdr.seen')."
-  (equal (herdrel-terminal-status-word record) "done"))
-
-(defun herdrel-terminal-attention-rank (record)
-  "Return numeric attention priority for RECORD (lower = more urgent), or nil.
-0 = blocked/error, 1 = unread done, nil = no attention needed."
-  (when (equal (plist-get record :state) "live")
-    (pcase (herdrel-terminal-status-word record)
-      ("blocked" 0)
-      ("error" 0)
-      ("done" 1)
-      (_ nil))))
-
-(defun herdrel-terminal-display-name (record)
-  "Return human-readable label for terminal RECORD."
-  (or (herdrel-terminal-field record 'name)
-      (herdrel-terminal-field record 'title)
-      (plist-get record :address)
-      ""))
-
-(defun herdrel-normalize-parent (parent)
-  "Normalize PARENT terminal address to match viewing Core's address space."
-  (when (herdrel--nonempty parent)
-    (if (string-match "\\`\\([^/]+\\)/\\(.+\\)\\'" parent)
-        (let* ((prefix (match-string 1 parent))
-               (id (match-string 2 parent))
-               (core (plist-get (and herdrel--conn
-                                     (herdrel-rpc-hello-result herdrel--conn))
-                                :core)))
-          (if (or (equal prefix (plist-get core :id))
-                  (equal prefix (plist-get core :name)))
-              id
-            (let ((match
-                   (or (seq-find (lambda (m)
-                                   (or (equal (plist-get m :name) prefix)
-                                       (equal (plist-get m :id) prefix)))
-                                 herdrel--machines)
-                       (let ((by-host (seq-filter
-                                       (lambda (m)
-                                         (equal (plist-get m :host) prefix))
-                                       herdrel--machines)))
-                         (when (= (length by-host) 1)
-                           (car by-host))))))
-              (if-let* ((mname (and match (plist-get match :name))))
-                  (concat mname "/" id)
-                parent))))
-      parent)))
 
 ;;; Connection lifecycle & automatic recovery
 
@@ -266,6 +155,14 @@ Use only Core's OSC 7501 status and turn counter."
     (let ((old herdrel--conn))
       (setq herdrel--conn nil)
       (ignore-errors (jsonrpc-shutdown old)))))
+
+;;; Terminal buffer lifecycle and reattachment
+
+(defun herdrel--on-terminal-buffer-kill ()
+  "Remove current terminal buffer from `herdrel--buffers' when killed."
+  (when (and herdrel-vt--address
+             (eq (gethash herdrel-vt--address herdrel--buffers) (current-buffer)))
+    (remhash herdrel-vt--address herdrel--buffers)))
 
 (defun herdrel--reattach-buffer (addr buf &optional resumed)
   "Reattach live VT buffer BUF to terminal ADDR preserving its observe mode.
@@ -378,8 +275,6 @@ Otherwise, recover a live terminal after `size_control_lost' or `missed'."
       (message "herdrel: disconnected from Core (%s); will reconnect" event)
       (herdrel--schedule-reconnect))))
 
-;;; State event handlers & foreground `herdr.seen' sync
-
 (defun herdrel--live-buffer (address)
   "Return the live Emacs VT buffer for ADDRESS belonging to the current Core."
   (when-let* ((buf (and address (gethash address herdrel--buffers))))
@@ -400,6 +295,8 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                     (buffer-name) buf-core herdrel--core-id))
       herdrel-vt--address)))
 
+;;; State events and recovery
+
 (defun herdrel--on-state-change (state reason detail)
   "React to terminal snapshot or event REASON with DETAIL on STATE."
   (when (eq state herdrel--state)
@@ -415,7 +312,7 @@ Signals `user-error' if the buffer belongs to a different Core instance."
          ;; Sync `default-directory' on foreground/created/restarted.
          (when (and buf rec
                     (member type '("foreground" "created" "restarted")))
-           (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
+           (herdrel-vt-sync-cwd buf (herdrel-terminal-field rec 'cwd)
                                 (herdrel-address-machine addr)))
          ;; Keep buffer name & per-agent OSC 52 allowlist synced.
          (when (and buf rec
@@ -428,7 +325,7 @@ Signals `user-error' if the buffer belongs to a different Core instance."
          ;; Status transition hook.
          (when (and addr rec (member type '("status" "turn" "labels" "created" "restarted")))
            (let ((prev (gethash addr herdrel--last-status))
-                 (cur (herdrel-terminal-status-word rec)))
+                 (cur (herdrel-terminal-field rec 'status)))
              (unless (equal prev cur)
                (puthash addr cur herdrel--last-status)
                (run-hook-with-args 'herdrel-status-change-hook addr prev cur rec))))
@@ -445,11 +342,11 @@ Signals `user-error' if the buffer belongs to a different Core instance."
        (clrhash herdrel--last-status)
        (dolist (rec (herdrel-state-terminals-list state))
          (puthash (plist-get rec :address)
-                  (herdrel-terminal-status-word rec)
+                  (herdrel-terminal-field rec 'status)
                   herdrel--last-status)
          (when-let* ((addr (plist-get rec :address))
                      (buf (herdrel--live-buffer addr)))
-           (herdrel-vt-sync-cwd buf (herdrel-terminal-cwd rec)
+           (herdrel-vt-sync-cwd buf (herdrel-terminal-field rec 'cwd)
                                 (herdrel-address-machine addr))
            (herdrel-vt-sync-buffer-name buf rec)
            (herdrel-vt-sync-osc52 buf rec))))
@@ -527,6 +424,8 @@ subsequently drains and closes while the terminal is still live."
                          (error (message "herdrel: reattach restarted %s failed: %s"
                                          addr (error-message-string err))))))))))
 
+;;; Focus and seen synchronization
+
 (defun herdrel--buffer-visible-in-focused-frame-p (buffer)
   "Return non-nil if BUFFER is visibly displayed in an actively focused frame."
   (when (buffer-live-p buffer)
@@ -544,7 +443,7 @@ Writes at most once per turn unless FORCE is non-nil."
                 (buf (herdrel--live-buffer address))
                 ((or force (herdrel--buffer-visible-in-focused-frame-p buf))))
       (let* ((turn (or (plist-get rec :turn) 0))
-             (cur-seen (herdrel-terminal-seen-turn rec))
+             (cur-seen (herdrel-terminal-field rec 'seen-turn))
              (written (gethash address herdrel--seen-written)))
         (when (and (or force (not (eql written turn)))
                    (or (null cur-seen) (> turn cur-seen)))
@@ -561,6 +460,8 @@ Writes at most once per turn unless FORCE is non-nil."
                (when (herdrel--buffer-visible-in-focused-frame-p buf)
                  (herdrel-maybe-mark-seen addr)))
              herdrel--buffers)))
+
+;;; Session hooks
 
 (defun herdrel--install-hooks ()
   "Register session hooks once."
@@ -635,7 +536,12 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
     (herdrel--connect-using-saved))
   herdrel--conn)
 
-;;; Documents & Logical Groups (`herdrel` document)
+(defun herdrel--rpc (method &optional params timeout)
+  "Ensure Core connection and invoke JSON-RPC METHOD with PARAMS and TIMEOUT."
+  (herdrel-ensure-connected)
+  (herdrel-rpc-request herdrel--conn method params timeout))
+
+;;; Session cache refresh
 
 (defun herdrel-refresh-doc ()
   "Fetch the latest `herdrel' logical-group document from Core."
@@ -645,334 +551,13 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
       (run-hooks 'herdrel-ui-refresh-hook)
       herdrel--doc)))
 
-(defun herdrel-groups ()
-  "Return list of group plists `(:name STRING :terminals VECTOR)' from cached doc."
-  (let ((gs (plist-get herdrel--doc :groups)))
-    (if (sequencep gs) (append gs nil) nil)))
-
-(defun herdrel-group-names ()
-  "Return list of logical group names."
-  (mapcar (lambda (g) (plist-get g :name)) (herdrel-groups)))
-
-(defun herdrel--update-doc (transform-fn)
-  "Apply TRANSFORM-FN to the `herdrel' document via CAS and update local cache."
-  (herdrel-ensure-connected)
-  (when (equal herdrel-document-name "herdr-app")
-    (user-error "The herdr-app document is reserved for Herdr App"))
-  (let ((res (herdrel-state-doc-cas-update
-              herdrel--conn herdrel-document-name
-              (lambda (cur)
-                (funcall transform-fn (or cur '(:groups [])))))))
-    (herdrel--cache-doc res)
-    (run-hooks 'herdrel-ui-refresh-hook)
-    herdrel--doc))
-
-(defun herdrel-group-create (name)
-  "Create logical group NAME in the `herdrel' Core document if absent."
-  (when (or (not (stringp name)) (string-empty-p (string-trim name)))
-    (user-error "Group name cannot be empty"))
-  (let ((clean (string-trim name)))
-    (herdrel--update-doc
-     (lambda (doc)
-       (let ((groups (append (plist-get doc :groups) nil)))
-         (unless (seq-some (lambda (g) (equal (plist-get g :name) clean)) groups)
-           (setq groups (append groups (list (list :name clean :terminals [])))))
-         (list :groups (vconcat groups)))))))
-
-(defun herdrel--relabel-group (old-name new-value)
-  "Set `herdrel.group' to NEW-VALUE on all live terminals labeled OLD-NAME."
-  (when herdrel--state
-    (dolist (rec (herdrel-state-terminals-list herdrel--state t))
-      (when (equal (herdrel-state-label rec "herdrel.group") old-name)
-        (herdrel-rpc-async-request
-         herdrel--conn 'terminal.label
-         (list :terminal (plist-get rec :address)
-               :labels (list :herdrel.group new-value)))))))
-
-(defun herdrel-group-rename (old-name new-name)
-  "Rename logical group OLD-NAME to NEW-NAME and update matching terminal labels."
-  (let ((clean (string-trim new-name)))
-    (when (string-empty-p clean)
-      (user-error "New group name cannot be empty"))
-    (herdrel--update-doc
-     (lambda (doc)
-       (list :groups
-             (vconcat (mapcar (lambda (g)
-                                (if (equal (plist-get g :name) old-name)
-                                    (list :name clean :terminals (plist-get g :terminals))
-                                  g))
-                              (append (plist-get doc :groups) nil))))))
-    (herdrel--relabel-group old-name clean)))
-
-(defun herdrel-group-delete (name)
-  "Remove logical group NAME from the `herdrel' document (terminals keep running)."
-  (herdrel--update-doc
-   (lambda (doc)
-     (list :groups
-           (vconcat (seq-remove (lambda (g) (equal (plist-get g :name) name))
-                                (append (plist-get doc :groups) nil))))))
-  (herdrel--relabel-group name ""))
-
-(defun herdrel-terminal-set-group (address group)
-  "Assign terminal ADDRESS to logical GROUP.
-Pass nil or an empty string to remove the group.
-Writes the authoritative `herdrel' document via CAS first and only updates
-the derived `herdrel.group' label after the document write succeeds."
-  (herdrel-ensure-connected)
-  (let ((clean (and (stringp group) (string-trim group))))
-    (when (and clean (string-empty-p clean)) (setq clean nil))
-    (herdrel--update-doc
-     (lambda (doc)
-       (let* ((found nil)
-              (groups
-               (mapcar
-                (lambda (g)
-                  (let* ((gname (plist-get g :name))
-                         (terms (seq-remove (lambda (a) (equal a address))
-                                            (append (plist-get g :terminals) nil))))
-                    (when (and clean (equal gname clean))
-                      (setq found t
-                            terms (append terms (list address))))
-                    (list :name gname :terminals (vconcat terms))))
-                (append (plist-get doc :groups) nil))))
-         (when (and clean (not found))
-           (setq groups (append groups (list (list :name clean :terminals (vector address))))))
-         (list :groups (vconcat groups)))))
-    (herdrel-rpc-async-request
-     herdrel--conn 'terminal.label
-     (list :terminal address
-           :labels (list :herdrel.group (or clean ""))))))
-
-;;; Terminal operations
-
-(defun herdrel--on-terminal-buffer-kill ()
-  "Remove current terminal buffer from `herdrel--buffers' when killed."
-  (when (and herdrel-vt--address
-             (eq (gethash herdrel-vt--address herdrel--buffers) (current-buffer)))
-    (remhash herdrel-vt--address herdrel--buffers)))
-
-(defun herdrel--dismiss-popup-frame ()
-  "Delete the selected frame if it is a `herdrel' popup child-frame.
-Returns non-nil when a popup child-frame was dismissed and its parent
-frame was refocused."
-  (let* ((fr (selected-frame))
-         (parent (and (frame-live-p fr)
-                      (frame-parameter fr 'herdrel-popup)
-                      (frame-parent fr))))
-    (when (and parent (frame-live-p parent))
-      (delete-frame fr)
-      (select-frame-set-input-focus parent)
-      t)))
-
-(cl-defun herdrel-open-terminal (address &key observe resumed display-action)
-  "Open or attach to Core terminal ADDRESS and display via `pop-to-buffer'.
-OBSERVE attaches read-only without sizing; RESUMED joins passively without
-claiming size control; DISPLAY-ACTION overrides `herdrel-open-terminal-display'.
-Returns the terminal buffer."
-  (herdrel-ensure-connected)
-  (herdrel--dismiss-popup-frame)
-  (let* ((existing (herdrel--live-buffer address))
-         (already-visible (and existing (get-buffer-window existing t)))
-         (reuse (and existing
-                     (buffer-local-value 'herdrel-vt--channel existing)
-                     (eq (buffer-local-value 'herdrel-vt--conn existing) herdrel--conn)
-                     (eq (buffer-local-value 'herdrel-vt--observe-p existing) (and observe t))))
-         (buf (if reuse existing
-                (let* ((sz (herdrel-vt-window-grid-size (selected-window)))
-                       (new-buf (herdrel-vt-attach
-                                 herdrel--conn address
-                                 :buffer existing
-                                 :cols (or (car sz) 80) :rows (or (cdr sz) 24)
-                                 :observe observe :resumed resumed
-                                 :on-close #'herdrel--on-vt-close)))
-                  (puthash address new-buf herdrel--buffers)
-                  (with-current-buffer new-buf
-                    (add-hook 'kill-buffer-hook #'herdrel--on-terminal-buffer-kill nil t))
-                  new-buf)))
-         (action (or display-action
-                     (unless (eq herdrel-open-terminal-display 'default)
-                       '((display-buffer-reuse-window
-                          display-buffer-same-window
-                          display-buffer-use-some-window)
-                         (reusable-frames . visible)))))
-         (win (progn
-                (pop-to-buffer buf action)
-                (selected-window))))
-    (when (and (eq herdrel-open-terminal-display 'fullscreen)
-               (not already-visible) (null display-action)
-               (window-live-p win) (eq (window-buffer win) buf)
-               (not (window-parameter win 'window-side)))
-      (delete-other-windows win))
-    (unless observe
-      (herdrel-vt-sync-focus buf)
-      (herdrel-maybe-mark-seen address))
-    buf))
-
-(cl-defun herdrel-create-terminal (&key argv line cwd name group on task
-                                        (keep t) display-action)
-  "Create a new Core terminal, attach to it, and display via `pop-to-buffer'.
-ARGV or LINE sets the command, CWD working directory, NAME terminal name,
-GROUP logical group, ON remote machine, TASK initial text, KEEP (default t)
-process retention, and DISPLAY-ACTION placement.  Returns (ADDRESS . BUF)."
-  (herdrel-vt-ensure-ghostel)
-  (herdrel-ensure-connected)
-  (let* ((sz (herdrel-vt-window-grid-size (selected-window)))
-         (facts (herdrel-vt-collect-facts (selected-frame)))
-         (env (copy-sequence herdrel-default-env))
-         (bg (and (listp facts) (plist-get facts :bg)))
-         (clean-name (and (stringp name) (let ((s (string-trim name)))
-                                           (unless (string-empty-p s) s))))
-         (labels (list :herdrel.client "emacs" :herdr.seen "0"))
-         (params (list :env (if (and bg (not (plist-member env :COLORFGBG)))
-                                (plist-put env :COLORFGBG
-                                           (if (herdrel-color-light-p bg) "0;15" "15;0"))
-                              env)
-                       :keep (if keep t :json-false)
-                       :size (list :cols (or (car sz) 80) :rows (or (cdr sz) 24))
-                       :display facts)))
-    (when clean-name
-      (setq labels (plist-put labels :herdrel.name clean-name)
-            params (plist-put params :name clean-name)))
-    (setq params (plist-put params :labels labels))
-    (cond (argv (setq params (plist-put params :argv (vconcat argv))))
-          ((and (stringp line) (not (string-empty-p line)))
-           (setq params (plist-put params :line line))))
-    (when (and (stringp cwd) (not (string-empty-p cwd)))
-      (setq params (plist-put params :cwd (expand-file-name cwd))))
-    (when (and (stringp on) (not (string-empty-p on)))
-      (setq params (plist-put params :on on)))
-    (let* ((res (herdrel-rpc-request herdrel--conn 'terminal.run params))
-           (addr (or (and (stringp (plist-get res :address)) (plist-get res :address))
-                     (error "Herdrel: terminal.run returned no address: %S" res))))
-      (when (and (stringp group) (not (string-empty-p (string-trim group))))
-        (condition-case err
-            (herdrel-terminal-set-group addr group)
-          (error
-           (display-warning
-            'herdrel
-            (format "Created terminal %s, but could not confirm group %S: %s"
-                    addr group (error-message-string err))))))
-      (let ((buf (herdrel-open-terminal addr :display-action display-action)))
-        (when (and (stringp task) (not (string-empty-p task)))
-          (herdrel-send-text addr task))
-        (cons addr buf)))))
-
-(defun herdrel--rpc (method &optional params timeout)
-  "Ensure Core connection and invoke JSON-RPC METHOD with PARAMS and TIMEOUT."
-  (herdrel-ensure-connected)
-  (herdrel-rpc-request herdrel--conn method params timeout))
-
-(defun herdrel--machine-rpc (method params &optional timeout)
-  "Invoke machine RPC METHOD with PARAMS/TIMEOUT and refresh machine list."
-  (prog1 (herdrel--rpc method params timeout)
-    (ignore-errors (herdrel-refresh-machines))))
-
-(defun herdrel-list-templates ()
-  "Return list of `TemplateInfo' plists from Core `templates.list'."
-  (append (plist-get (herdrel--rpc 'templates.list) :templates) nil))
-
-(defun herdrel-send-text (address text &optional force)
-  "Send TEXT to Core terminal ADDRESS via `terminal.send'.
-When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
-  (let ((params (list :terminal address :text text)))
-    (when force (setq params (plist-put params :force t)))
-    (herdrel--rpc 'terminal.send params)))
-
-(defun herdrel-interrupt-terminal (address)
-  "Send an interrupt signal to Core terminal ADDRESS."
-  (herdrel--rpc 'terminal.interrupt (list :terminal address)))
-
-(defun herdrel-kill-terminal (address)
-  "Explicitly terminate Core terminal ADDRESS (ending its program)."
-  (herdrel--rpc 'terminal.kill (list :terminal address)))
-
-(defun herdrel-remove-terminal (address)
-  "Remove finished terminal record ADDRESS from Core."
-  (herdrel--rpc 'terminal.rm (list :terminal address)))
-
-(defun herdrel-rename-terminal (address new-name)
-  "Set display name label `herdrel.name' to NEW-NAME for terminal ADDRESS."
-  (herdrel--rpc 'terminal.label
-                (list :terminal address :labels (list :herdrel.name (or new-name "")))))
-
-(defun herdrel-mark-unread (address)
-  "Mark terminal ADDRESS unread by writing `herdr.seen=<turn - 1>'."
-  (herdrel-ensure-connected)
-  (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
-         (turn (or (plist-get rec :turn) 0)))
-    (when (<= turn 0)
-      (user-error "Terminal %s has no completed turn to mark unread" address))
-    (puthash address (1- turn) herdrel--seen-written)
-    (herdrel--rpc 'terminal.label
-                  (list :terminal address
-                        :labels (list :herdr.seen (number-to-string (1- turn)))))))
-
-(defun herdrel-set-pinned (address pinned)
-  "Pin (PINNED non-nil -> `herdr.pinned=1') or unpin (`herdr.pinned=') ADDRESS."
-  (herdrel--rpc 'terminal.label
-                (list :terminal address :labels (list :herdr.pinned (if pinned "1" "")))))
-
-;;; Remote machine operations
-
+;;;###autoload
 (defun herdrel-refresh-machines ()
-  "Fetch the latest `machine.list' from Core."
+  "Fetch the latest `machine.list' from Core and notify open views."
+  (interactive)
   (setq herdrel--machines (append (plist-get (herdrel--rpc 'machine.list) :machines) nil))
   (run-hooks 'herdrel-ui-refresh-hook)
   herdrel--machines)
-
-(cl-defun herdrel-add-machine (target &key name via session temporary)
-  "Register a remote machine TARGET in Core via `machine.add'.
-Optional keywords set display NAME, SSH jump host VIA, remote Core SESSION,
-and whether the machine entry is TEMPORARY."
-  (let ((params (list :target target)))
-    (dolist (pair (list (cons :name name) (cons :via via) (cons :session session)))
-      (when (and (stringp (cdr pair)) (not (string-empty-p (cdr pair))))
-        (setq params (plist-put params (car pair) (cdr pair)))))
-    (when temporary (setq params (plist-put params :temporary t)))
-    (herdrel--machine-rpc 'machine.add params 30)))
-
-(defun herdrel-connect-machine (machine)
-  "Reconnect remote MACHINE via `machine.connect'."
-  (herdrel--machine-rpc 'machine.connect (list :machine machine) 30))
-
-(defun herdrel-rename-machine (machine new-name)
-  "Rename remote MACHINE to NEW-NAME via `machine.rename'."
-  (herdrel--machine-rpc 'machine.rename (list :machine machine :new_name new-name)))
-
-(defun herdrel-remove-machine (machine)
-  "Forget remote MACHINE via `machine.rm' (remote programs keep running)."
-  (herdrel--machine-rpc 'machine.rm (list :machine machine)))
-
-;;; Remote file & diff helpers (via Core `file.read` and `machine.exec`)
-
-(cl-defun herdrel-read-file-via-core (path &key machine cwd offset limit)
-  "Read file PATH through Core `file.read'.
-Optional keywords MACHINE selects a remote host, CWD resolves relative
-paths, OFFSET sets the starting byte offset, and LIMIT caps bytes read."
-  (let ((params (list :path path)))
-    (dolist (pair (list (cons :on machine) (cons :cwd cwd)
-                        (cons :offset offset) (cons :limit limit)))
-      (when (cdr pair) (setq params (plist-put params (car pair) (cdr pair)))))
-    (herdrel--rpc 'file.read params)))
-
-(cl-defun herdrel-exec-via-core (argv &key machine cwd (timeout 15))
-  "Execute ARGV via Core `machine.exec' and return decoded stdout/stderr plist.
-Optional keywords MACHINE targets a remote host, CWD sets the working
-directory, and TIMEOUT sets execution timeout in seconds (default 15)."
-  (let ((params (list :argv (vconcat argv))))
-    (dolist (pair (list (cons :on machine) (cons :cwd cwd) (cons :timeout timeout)))
-      (when (cdr pair) (setq params (plist-put params (car pair) (cdr pair)))))
-    (let ((res (herdrel--rpc 'machine.exec params (or timeout 15))))
-      (list :code (plist-get res :code)
-            :signal (plist-get res :signal)
-            :stdout (decode-coding-string
-                     (base64-decode-string (or (plist-get res :stdout) ""))
-                     'utf-8)
-            :stderr (decode-coding-string
-                     (base64-decode-string (or (plist-get res :stderr) ""))
-                     'utf-8)
-            :truncated (plist-get res :truncated)
-            :timed_out (plist-get res :timed_out)))))
 
 (provide 'herdrel-session)
 ;;; herdrel-session.el ends here
