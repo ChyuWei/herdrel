@@ -735,6 +735,44 @@
         (funcall pending)
         (should (buffer-live-p buf))))))
 
+(ert-deftest herdrel-terminal-set-field-validation ()
+  "Reject invalid writes before connecting to Core."
+  (cl-letf (((symbol-function 'herdrel-ensure-connected)
+             (lambda () (ert-fail "Unexpected Core connection"))))
+    (dolist (address '(nil 42 "" " " "bad name" "/t1" "box/" "a/b/c"))
+      (dolist (field '(group name pinned unread))
+        (should-error (herdrel-terminal-set-field address field nil) :type 'user-error))
+      (should-error (herdrel-terminal-set-group address "ops") :type 'user-error))
+    (dolist (pair '((cwd "/tmp") (status "idle") (machine "lab") (unknown nil)
+                    (group 1) (name t) (pinned "0") (unread 0)))
+      (should-error (apply #'herdrel-terminal-set-field "t1" pair) :type 'user-error))))
+
+(ert-deftest herdrel-terminal-set-field-without-vt ()
+  "Write labels without opening a VT or changing the snapshot."
+  (let ((herdrel--state (herdrel-state-create))
+        (herdrel--seen-written (make-hash-table :test 'equal))
+        (record '(:address "box/t1" :turn 3)))
+    (puthash "box/t1" record (herdrel-state-terminals herdrel--state))
+    (puthash "t2" '(:address "t2" :turn 0) (herdrel-state-terminals herdrel--state))
+    (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel--rpc)
+               (lambda (method params)
+                 (should (eq method 'terminal.label))
+                 (should (equal (plist-get params :terminal) "box/t1"))
+                 (plist-get params :labels))))
+      (dolist (spec '((name "review" (:herdrel.name "review"))
+                      (name nil (:herdrel.name ""))
+                      (pinned t (:herdr.pinned "1"))
+                      (pinned nil (:herdr.pinned ""))
+                      (unread t (:herdr.seen "2"))
+                      (unread nil (:herdr.seen "3"))))
+        (should (equal (herdrel-terminal-set-field "box/t1" (car spec) (cadr spec))
+                       (caddr spec))))
+      (should (eql (gethash "box/t1" herdrel--seen-written) 3))
+      (should-not (plist-get record :labels))
+      (should-error (herdrel-terminal-set-field "t2" 'unread t) :type 'user-error)
+      (should-error (herdrel-terminal-set-field "missing" 'unread nil) :type 'user-error))))
+
 (ert-deftest herdrel-terminal-field-query ()
   "Read typed status fields independently of the overview and buffer names."
   (let ((herdrel--doc '(:groups [(:name "ops" :terminals ["box/t1"])]))
@@ -905,9 +943,9 @@
               (should (string-match-p "g:agents" header-line-format))))
 
           ;; 5. Pin, mark unread, rename -> verify Core labels update via event stream.
-          (herdrel-set-pinned addr t)
-          (herdrel-mark-unread addr)
-          (herdrel-rename-terminal addr "renamed-agent")
+          (herdrel-terminal-set-field addr 'pinned t)
+          (herdrel-terminal-set-field addr 'unread t)
+          (herdrel-terminal-set-field addr 'name "renamed-agent")
           (should (herdrel-p1-test--wait-until
                    (lambda ()
                      (let ((rec (herdrel-state-terminal herdrel--state addr)))
@@ -915,6 +953,13 @@
                             (herdrel-terminal-pinned-p rec)
                             (herdrel-terminal-unread-p rec)
                             (equal (herdrel-terminal-display-name rec) "renamed-agent"))))
+                   4.0))
+          (herdrel-terminal-set-field addr 'unread nil)
+          (should (herdrel-p1-test--wait-until
+                   (lambda ()
+                     (let ((rec (herdrel-state-terminal herdrel--state addr)))
+                       (and rec (eql (herdrel-terminal-field rec 'seen-turn)
+                                     (plist-get rec :turn)))))
                    4.0))
           ;; Duplicate a pinned VT into a separate, unpinned Core terminal.
           (let* ((pair (with-current-buffer vt-buf

@@ -632,7 +632,7 @@ command or nil LINE starts the default shell."
   (interactive
    (herdrel--read-rename-args
     (herdrel--current-or-read-terminal "Rename terminal: " nil t)))
-  (herdrel-rename-terminal address new-name)
+  (herdrel-terminal-set-field address 'name new-name)
   (message "herdrel: renamed %s -> %s" address new-name))
 
 ;;;###autoload
@@ -642,14 +642,14 @@ command or nil LINE starts the default shell."
   (herdrel-ensure-connected)
   (let* ((rec (car (herdrel-terminals :address address)))
          (next (not (and rec (herdrel-terminal-pinned-p rec)))))
-    (herdrel-set-pinned address next)
+    (herdrel-terminal-set-field address 'pinned next)
     (message "herdrel: %s %s" (if next "pinned" "unpinned") address)))
 
 ;;;###autoload
 (defun herdrel-mark-unread-command (address)
   "Mark terminal ADDRESS unread (`herdr.seen=<turn - 1>')."
   (interactive (list (herdrel--current-or-read-terminal "Mark unread: " t)))
-  (herdrel-mark-unread address)
+  (herdrel-terminal-set-field address 'unread t)
   (message "herdrel: marked %s unread" address))
 
 ;;; Logical groups and restart recovery
@@ -689,7 +689,7 @@ command or nil LINE starts the default shell."
   (interactive
    (herdrel--read-set-group-args
     (herdrel--current-or-read-terminal "Assign group for terminal: " t t)))
-  (herdrel-terminal-set-group address group)
+  (herdrel-terminal-set-field address 'group group)
   (message "herdrel: assigned %s -> %s" address (or (herdrel--nonempty group) "(none)")))
 
 ;;;###autoload

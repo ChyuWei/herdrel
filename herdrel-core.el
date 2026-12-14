@@ -190,25 +190,40 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
 
 ;;; Terminal names, unread state and pins
 
+(defun herdrel--check-field-address (address)
+  "Require a local or machine-qualified terminal ADDRESS before writing."
+  (unless (and (stringp address)
+               (string-match-p "\\`[^/[:space:]]+\\(?:/[^/[:space:]]+\\)?\\'" address))
+    (user-error "Invalid terminal address: %S" address)))
+
 (defun herdrel-rename-terminal (address new-name)
   "Set display name label `herdrel.name' to NEW-NAME for terminal ADDRESS."
+  (herdrel--check-field-address address)
   (herdrel--rpc 'terminal.label
                 (list :terminal address :labels (list :herdrel.name (or new-name "")))))
 
+(defun herdrel--set-unread (address unread)
+  "Set the seen turn for ADDRESS according to UNREAD, even without a VT."
+  (herdrel--check-field-address address)
+  (herdrel-ensure-connected)
+  (let* ((rec (car (herdrel-terminals :address address)))
+         (turn (or (plist-get rec :turn) 0)))
+    (unless rec (user-error "Unknown terminal: %s" address))
+    (when (and unread (<= turn 0))
+      (user-error "Terminal %s has no completed turn to mark unread" address))
+    (let ((seen (if unread (1- turn) turn)))
+      (prog1 (herdrel--rpc 'terminal.label
+                           (list :terminal address
+                                 :labels (list :herdr.seen (number-to-string seen))))
+        (puthash address seen herdrel--seen-written)))))
+
 (defun herdrel-mark-unread (address)
   "Mark terminal ADDRESS unread by writing `herdr.seen=<turn - 1>'."
-  (herdrel-ensure-connected)
-  (let* ((rec (and herdrel--state (herdrel-state-terminal herdrel--state address)))
-         (turn (or (plist-get rec :turn) 0)))
-    (when (<= turn 0)
-      (user-error "Terminal %s has no completed turn to mark unread" address))
-    (puthash address (1- turn) herdrel--seen-written)
-    (herdrel--rpc 'terminal.label
-                  (list :terminal address
-                        :labels (list :herdr.seen (number-to-string (1- turn)))))))
+  (herdrel--set-unread address t))
 
 (defun herdrel-set-pinned (address pinned)
   "Pin (PINNED non-nil -> `herdr.pinned=1') or unpin (`herdr.pinned=') ADDRESS."
+  (herdrel--check-field-address address)
   (herdrel--rpc 'terminal.label
                 (list :terminal address :labels (list :herdr.pinned (if pinned "1" "")))))
 
@@ -287,6 +302,7 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
 Pass nil or an empty string to remove the group.
 Writes the authoritative `herdrel' document via CAS first and only updates
 the derived `herdrel.group' label after the document write succeeds."
+  (herdrel--check-field-address address)
   (herdrel-ensure-connected)
   (let ((clean (and (stringp group) (string-trim group))))
     (when (and clean (string-empty-p clean)) (setq clean nil))
@@ -311,6 +327,30 @@ the derived `herdrel.group' label after the document write succeeds."
      herdrel--conn 'terminal.label
      (list :terminal address
            :labels (list :herdrel.group (or clean ""))))))
+
+;;; Writable terminal fields
+
+(defun herdrel-terminal-set-field (address field value)
+  "Set FIELD on terminal ADDRESS to VALUE without prompting.
+Use a string for `name' or `group', or nil to clear the override.
+Use t or nil for `pinned' and `unread'.  Marking unread requires a
+completed turn.  Marking read acknowledges the current cached turn.
+Other fields from `herdrel-terminal-field' are read-only.
+Core events update cached terminal records asynchronously."
+  (pcase field
+    ((or 'name 'group)
+     (unless (or (null value) (stringp value))
+       (user-error "Expected a string or nil for %s" field))
+     (if (eq field 'group)
+         (herdrel-terminal-set-group address value)
+       (herdrel-rename-terminal address value)))
+    ((or 'pinned 'unread)
+     (unless (booleanp value)
+       (user-error "Expected t or nil for %s" field))
+     (cond ((eq field 'pinned) (herdrel-set-pinned address value))
+           (value (herdrel-mark-unread address))
+           (t (herdrel--set-unread address nil))))
+    (_ (user-error "Unknown or read-only terminal field: %S" field))))
 
 ;;; Remote machines
 

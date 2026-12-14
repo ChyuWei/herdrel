@@ -389,11 +389,13 @@
             (rec '(:address "t1" :labels (:where "Backend / API" :herdr.space "s1"
                                           :herdr.tab "tb1"))))
         (should-not (herdrel-terminal-group rec))
-        (herdrel-terminal-set-group "t1" "new-grp")
+        (herdrel-terminal-set-field "t1" 'group "new-grp")
         (should (equal (nreverse calls)
                        '("herdrel" (terminal.label (:terminal "t1" :labels
                                                     (:herdrel.group "new-grp"))))))
-        (should (equal (herdrel-terminal-group rec) "new-grp"))))))
+        (should (equal (herdrel-terminal-group rec) "new-grp"))
+        (herdrel-terminal-set-field "t1" 'group nil)
+        (should-not (herdrel-terminal-group rec))))))
 
 ;;; =====================================================================
 ;;; Follow-up Fixes: Per-event snapshots, channel CLOSE recovery,
