@@ -17,7 +17,7 @@ be loaded directly. The dependency chain for the overviews is
 | Module | Responsibility | Examples |
 | --- | --- | --- |
 | [Session](../herdrel-session.el) | Maintain the connection, subscriptions, caches, buffer registry and recovery. Some connection and refresh functions are also commands. | `herdrel-connect`, `herdrel-refresh-machines` |
-| [Core](../herdrel-core.el) | Execute operations with explicit inputs. Creation and attachment also display VT buffers. | `herdrel-create-terminal`, `herdrel-terminal-set-group` |
+| [Core](../herdrel-core.el) | Execute operations with explicit inputs. Creation and attachment also display VT buffers. | `herdrel-create-terminal`, `herdrel-terminal-set-field` |
 | [Commands](../herdrel-commands.el) | Resolve buffer and row context, read arguments, confirm actions and report results. Loads independently of the overview UI. | `herdrel-run`, `herdrel-set-group` |
 | [UI](../herdrel-ui.el) | Open and render overviews, define keymaps and menus, and manage view state. | `herdrel-agents`, `herdrel-machines`, `herdrel-ui--agents-toggle-fold` |
 | [Extras](../herdrel-extras.el) | Integrate with projects, regions, drafts, bookmarks, desktop sessions, notifications and Evil. Loads Core and UI. | `herdrel-project-run`, `herdrel-compose` |
@@ -29,9 +29,9 @@ attachment and terminal I/O.
 
 ## Choosing an entry point
 
-- **Explicit operations.** Load `herdrel-core`. `herdrel-terminals` returns
-  a list of cached records, optionally filtered by `:address` or `:live`.
-  `herdrel-terminal-field` in State reads a field from one record.
+- **Explicit operations.** Load `herdrel-core` to query terminals, write
+  fields and manage resources from Lisp. Callers supply the target and
+  values. These operations work independently of the selected overview row.
 - **Commands and custom bindings.** Load `herdrel-commands`. Invoking a
   command through a key, `M-x` or `call-interactively` runs its `interactive`
   form. A direct Lisp call skips that form. Confirmations in the function
@@ -41,7 +41,76 @@ attachment and terminal I/O.
   `herdrel-machines` opens the remote machine table. The `herdrel-ui--`
   commands are internal to these views.
 
-### Context and prompts
+## Core operations
+
+The table lists the public functions in [herdrel-core.el](../herdrel-core.el)
+by task. The field reader comes from [herdrel-state.el](../herdrel-state.el),
+which loads with Core.
+
+| Task | Functions |
+| --- | --- |
+| Query terminals and read fields | `herdrel-terminals`, `herdrel-terminal-field` |
+| Write terminal fields | `herdrel-terminal-set-field` |
+| Launch and attach | `herdrel-create-terminal`, `herdrel-open-terminal`, `herdrel-list-templates` |
+| Send input or interrupt | `herdrel-send-text`, `herdrel-interrupt-terminal` |
+| End a program or remove a finished record | `herdrel-kill-terminal`, `herdrel-remove-terminal` |
+| Read and manage groups | `herdrel-groups`, `herdrel-group-names`, `herdrel-group-create`, `herdrel-group-rename`, `herdrel-group-delete` |
+| Manage machines | `herdrel-add-machine`, `herdrel-connect-machine`, `herdrel-rename-machine`, `herdrel-remove-machine` |
+| Read and upload files | `herdrel-read-file-via-core`, `herdrel-put-local-file`, `herdrel-put-bytes` |
+| Run a command and collect output | `herdrel-exec-via-core` |
+
+### Terminal fields
+
+`herdrel-terminals` returns a list of cached records, optionally filtered
+by `:address` or `:live`. Read from a **record** and write to an **address**.
+For example, this function pins a known terminal if it is currently unpinned.
+
+```elisp
+(require 'herdrel-core)
+
+(defun my-herdrel-pin (address)
+  (when-let* ((record (and address (car (herdrel-terminals :address address)))))
+    (unless (herdrel-terminal-field record 'pinned)
+      (herdrel-terminal-set-field address 'pinned t))))
+```
+
+Treat records as read-only. To observe a label change, query the cache
+again after Core delivers the update. Group membership is available from
+the cached document as soon as the document write succeeds.
+
+| Field | Value | Effect |
+| --- | --- | --- |
+| `name` | String or nil | Set the display name override. Clearing it reveals the underlying name. |
+| `group` | String or nil | Move the terminal to a group, creating it if needed. Write the document before updating the derived label. |
+| `pinned` | t or nil | Set or clear the shared `herdr.pinned` label. |
+| `unread` | t or nil | Write the previous turn for unread or the current turn for read to `herdr.seen`. Marking unread requires a completed turn. |
+
+An empty string or nil clears a name override or group membership. Unknown
+fields, read-only fields and invalid value types signal `user-error`.
+The `unread` query reflects the derived status. An agent reporting
+`working`, `blocked` or `error` keeps that status even after a seen-turn change.
+
+The individual functions `herdrel-rename-terminal`, `herdrel-terminal-set-group`,
+`herdrel-set-pinned` and `herdrel-mark-unread` remain available.
+
+### Registering a machine
+
+In Machines, `a` runs `herdrel-machine-add` and asks for an SSH target and
+optional name. With a prefix argument it also asks for the connection
+method, remote session and temporary flag. Lisp callers can use
+`herdrel-add-machine` directly. Supply exactly one connection method.
+
+```elisp
+(herdrel-add-machine "devbox")
+(herdrel-add-machine nil :via "ssh -i ~/.ssh/work user@host"
+                     :name "lab" :session "work" :temporary t)
+```
+
+For Via, pass nil as the target and supply a name. Omitting `:session`
+uses the remote default. The temporary flag labels a short-lived machine
+for clients. Use `herdrel-remove-machine` to forget it.
+
+## Context and prompts
 
 Load `herdrel-commands` to build an interactive command without loading
 the overview UI. Context helpers read the current buffer without prompting.
@@ -71,10 +140,13 @@ An empty remote path returns nil. Callers decide which prompts to skip.
 
 ## Launching a terminal
 
-The interactive form of `herdrel-run` calls `herdrel--read-run-args`.
+The interactive form of `herdrel-run` calls `herdrel-read-run-args`.
+This public reader returns `(MACHINE GROUP CWD LINE)` for use with
+`apply`. Explicit keywords, including nil values, skip their prompts.
 It captures the overview defaults before dismissing a Herdrel popup.
-An ordinary overview buffer stays open. A prefix argument skips machine
-and group inference in every context.
+An ordinary overview buffer stays open. The `:prompt-all` option defaults
+to the current prefix argument and skips machine and group inference
+for omitted fields.
 
 | Context | Machine | Group |
 | --- | --- | --- |
@@ -103,6 +175,9 @@ For example, a custom binding can prompt for inputs or supply them directly.
 ;; Ask for inputs using the current buffer's context.
 (call-interactively #'herdrel-run)
 
+;; Ask for missing values, always launching a shell without a group.
+(apply #'herdrel-run (herdrel-read-run-args :group nil :line nil))
+
 ;; Use exactly these launch values. No launch prompts or machine inference.
 (herdrel-run "devbox" "backend" "/srv/app" "codex")
 ```
@@ -129,7 +204,7 @@ location.
 | --- | --- |
 | `herdrel-duplicate` | Agents/List `N` or `M-x` in a VT selects the source. The command inherits its machine, group and directory and reads a new command. |
 | `herdrel-run-template` | Reads a template name, directory, task and group. `herdrel-create-terminal` passes the template name and optional task in the argument vector. Herdr Core handles the first message. |
-| `herdrel-project-run` | Uses the project root, optionally groups by project name and reads a command if needed. |
+| `herdrel-project-run` | Uses the project root, optionally groups by project name and reads a command if needed. For TRAMP roots, resolves the remote machine or asks for one and passes the remote path to Core. |
 | `herdrel-project-run-agent` | Calls `herdrel-project-run` with the configured agent command unless a prefix requests a prompt. |
 
 ## Commands and capabilities
@@ -140,14 +215,18 @@ The following tables omit the common `herdrel-` prefix.
 | --- | --- | --- |
 | `send`, `interrupt` | `send-text`, `interrupt-terminal` | Resolve the target, read text when needed and report success |
 | `kill`, `rm` | `kill-terminal`, `remove-terminal` | Confirm termination including live children, or select a finished record for removal |
-| `rename`, `mark-unread-command` | `rename-terminal`, `mark-unread` | Collect the new name or select the target |
-| `toggle-pin` | `terminal-pinned-p`, `set-pinned` | Determine the next value |
+| `rename`, `mark-unread-command` | `terminal-set-field` | Collect the new name or select the target |
+| `toggle-pin` | `terminal-pinned-p`, `terminal-set-field` | Determine the next value |
 | `group-new`, `group-rename-command`, `group-remove` | `group-create`, `group-rename`, `group-delete` | Read names and confirm deletion |
-| `set-group` | `terminal-set-group` | Select a terminal and group, allowing an empty group |
+| `set-group` | `terminal-set-field` | Select a terminal and group, allowing an empty group |
 | `machine-add`, `machine-connect` | `add-machine`, `connect-machine` | Read connection details or select a machine |
 | `machine-rename`, `machine-rm` | `rename-machine`, `remove-machine` | Read the new name or confirm removal |
 | `send-region`, `put-file` | `format-region-context`, `send-text`, `put-local-file`, `put-bytes` | Read a region or file and decide what to send |
 | `diff`, `find-file` | `exec-via-core`, `read-file-via-core`, `tramp-path` | Choose the file access path and present the result |
+
+The UI module installs overview bindings when Evil loads. The header and
+opening message show `g?` for the menu in Evil normal and motion states,
+where `?` searches backward. In plain Emacs, `?` opens the menu.
 
 Local keys, Evil and Transient share general commands with `M-x`.
 Agents `S` runs `herdrel-send`. Its interactive form resolves the row or
@@ -177,8 +256,10 @@ checks its mode independently of the calling buffer.
 
 Agents `o` uses `herdrel-observe`, prompting when no terminal is selected.
 Machines `g` runs `herdrel-refresh-machines`, which refreshes the cache and
-notifies views. Agents `q` handles popup dismissal through
-`herdrel-ui--quit-window`. Machines `q` uses Emacs's `quit-window`.
+notifies views. Agents, List and Machines use `herdrel-ui--display-buffer` to
+share a popup when `herdrel-ui-popup-child-frame` is enabled on a graphical
+display. In each view, `q` calls `herdrel-ui--quit-window` to dismiss the
+popup or call Emacs's `quit-window` in an ordinary window.
 
 ## Compatibility for Lisp configurations
 

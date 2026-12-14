@@ -98,7 +98,7 @@ shell leaves the buffer open until the shell itself exits.
 ### 1. Discover everything with built-in `transient` menus
 
 - Run **`M-x herdrel-menu`** (or **`C-c h ?`**) for the top-level command hub.
-- Inside `*herdrel-agents*` or `*herdrel-machines*`, press **`?`** (or **`g?`** / **`H`** in Evil) to open a contextual keybinding menu.
+- Inside `*herdrel-agents*` or `*herdrel-machines*`, press **`?`** to open the shortcut menu or **`q`** to quit the view. In Evil normal and motion states, **`g?`** or **`H`** opens the menu and **`?`** searches backward. The header and opening message show the active shortcuts.
 
 ### 2. Monitor and jump between agents
 
@@ -115,6 +115,7 @@ Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `
 - **`a`** toggles between agents-only and all terminals; **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
 - **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
 - **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
+- **`x`** removes a finished terminal record. **`k`** (`D` in Evil) asks for confirmation before terminating a running terminal.
 
 Press **`n`** on a section heading or terminal row to use the current view's launch defaults.
 
@@ -156,12 +157,15 @@ history and pin stay with the original terminal.
 Inside any Git repository or worktree:
 - **`M-x herdrel-project-run`** (`C-c h J`) launches a terminal at `project-root` and tags it with the project group.
 - **`M-x herdrel-project-run-agent`** (`C-c h K`) starts `herdrel-agent-command` (default `opencode`) in the project root; `C-u` prompts for the command instead.
+  Both project launch commands map a TRAMP project root through `herdrel-machine-tramp-alist`. If no machine matches or several match, choose a remote machine. Core receives the path on that machine, such as `/srv/app/` for `/ssh:dev:/srv/app/`.
 - **`M-x herdrel-project-switch`** (`C-c h j`) switches only among terminals in the current project.
 - **`M-x herdrel-project-list`** (`C-c h L`) opens `*herdrel-agents*` (all terminals) filtered to the current project group.
 
 ### 5. Remote machines, files & uploads
 
-- **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `D` forget). Press **`n`** (`N` in Evil) on a machine to choose an optional group, then enter a command.
+- **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `x` forget). Forgetting a machine leaves remote programs running. Press **`n`** on a machine to choose an optional group, then enter a command.
+- **`a`** asks for an SSH target such as `devbox` from `~/.ssh/config` or `user@host:2222`, then an optional machine name. Leave the name empty to use the host name.
+- **`C-u a`** lets you choose SSH or Via, specify a remote `hc` session and mark the machine as temporary. Via takes a custom connection command such as `ssh -i ~/.ssh/work user@host` and requires a machine name. The command must accept the remote shell line as its last argument and pass bytes in both directions without prompting. Temporary machines stay registered until removed.
 - **`M-x herdrel-run`** inherits the current Herdrel terminal's machine or a uniquely mapped TRAMP machine. The command prompt shows the remote target.
 - **`C-u M-x herdrel-run`** (`C-u C-c h r`) overrides inheritance. Choose a Core machine or leave the selection empty to run locally.
 - **`M-x herdrel-diff`** (`C-c h d`) runs `git diff` via Core `machine.exec` and opens `diff-mode` for both local and remote terminals.
@@ -231,7 +235,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-agents-column-separator` | `" │ "` | Divider between columns. Set to `"  "` for a borderless table. |
 | `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in all three views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
-| `herdrel-ui-popup-child-frame` | `nil` | Display `herdrel-agents` and `herdrel-list` in a centered built-in `child-frame` on GUI frames |
+| `herdrel-ui-popup-child-frame` | `nil` | Display Agents, List and Machines in a shared child frame on graphical displays |
 | `herdrel-ui-child-frame-parameters` | `((width . 0.72) (height . 0.60) ...)` | Frame parameters for `herdrel-ui-popup-child-frame` |
 | `herdrel-notify-sound` | `nil` | Optional sound alerts in `herdrel-notify-mode`: `nil`, `t` (`done` & `blocked`), `'done`, or `'blocked` |
 | `herdrel-notify-sound-when-visible` | `nil` | Play attention sound even when the terminal buffer is visible in a focused frame |
@@ -244,7 +248,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-run-inherit-machine` | `t` | Inherit the current buffer’s machine for interactive `herdrel-run`. Set to `nil` to default to local execution. |
 | `herdrel-machine-tramp-alist` | `nil` | Optional `(MACHINE . "/ssh:host:")` mapping for remote TRAMP cwd & editing |
 | `herdrel-put-chunk-size` | `524288` (512 KiB) | Chunk size for `terminal.put_chunk` uploads (Core max 1 MiB) |
-| `herdrel-evil-setup` | `t` | Install non-conflicting Evil bindings when `evil` is loaded |
+| `herdrel-evil-setup` | `t` | Install overview and compose bindings when `evil` is loaded |
 
 ### Terminal fields
 
@@ -397,6 +401,12 @@ list replaces the built-in aliases for that entry. Top-level `shells` and
 
 **Floating child-frame popups & sound alerts**
 
+With popups enabled, Agents and Machines share a child frame by default.
+Rules in `display-buffer-alist` take precedence even when a popup is open.
+Press `q` to close it or `n` to start a terminal. Herdrel
+returns focus to the parent frame before asking for launch details.
+On text terminals the overviews open in ordinary windows.
+
 ```elisp
 (setopt herdrel-ui-popup-child-frame t
         herdrel-open-terminal-display 'same-window
@@ -439,6 +449,21 @@ to `ops`. Supply a directory and command with
 `(call-interactively #'herdrel-run)` for the interactive prompts.
 
 **Build interactive commands**
+
+Use `herdrel-read-run-args` to fix one or more launch values and let
+Herdrel collect the rest. This command skips the command prompt while
+keeping the usual machine, group and directory behavior.
+
+```elisp
+(defun my-herdrel-claude ()
+  (interactive)
+  (apply #'herdrel-run (herdrel-read-run-args :line "claude")))
+```
+
+The keywords are `:machine`, `:group`, `:cwd` and `:line`. Explicit `nil`
+selects local execution, no group, the default directory or the default
+shell respectively. A prefix argument overrides inference for omitted
+fields only. Pass `:prompt-all nil` to ignore the prefix.
 
 Use `(require 'herdrel-commands)` for [general commands, buffer context and minibuffer readers](docs/function-layers.md#context-and-prompts).
 For example, `(or (herdrel-current-terminal) (herdrel-read-terminal))`
@@ -505,6 +530,28 @@ and five additional queries. `status` returns a derived status string,
 Missing values return `nil`. The boolean fields are `pinned` and `unread`.
 The latter is true when the derived status is `"done"`. The overview
 renders `pin` and `status` using its own symbols and faces.
+
+**Set terminal fields from Lisp**
+
+`herdrel-terminal-set-field` takes an address, a field symbol and a value.
+An address must be a local identifier such as `t1` or a qualified address
+such as `devbox/t1`. Empty or malformed addresses fail before any write.
+Read a field from a cached record and write to its terminal address.
+The [field reference](docs/function-layers.md#terminal-fields) explains
+when changes become visible and how each field is stored.
+
+```elisp
+(herdrel-terminal-set-field "devbox/t1" 'group "backend")
+(herdrel-terminal-set-field "devbox/t1" 'name "review")
+(herdrel-terminal-set-field "devbox/t1" 'pinned t)
+(herdrel-terminal-set-field "devbox/t1" 'unread nil)
+```
+
+Use a string for `group` or `name`. An empty string or `nil` clears group
+membership or the display name override. Use `t` or `nil` for `pinned` and
+`unread`. Marking unread requires a completed turn. Marking read acknowledges
+the current cached turn, even without an attached buffer. Other fields are
+read-only.
 
 **Launch a Core template from Lisp**
 

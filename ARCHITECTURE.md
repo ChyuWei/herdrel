@@ -38,7 +38,9 @@ argument collection and the underlying operations.
    Commands can load without the overview UI.
 2. [herdrel-core.el](herdrel-core.el) provides the non-interactive API for
    terminal queries, creation and attachment, groups, machines, file transfers
-   and command execution. Opening a terminal reuses its live buffer or
+   and command execution. State reads fields from cached records through
+   `herdrel-terminal-field`. Core writes [editable fields](docs/function-layers.md#terminal-fields)
+   by address through `herdrel-terminal-set-field`. Opening a terminal reuses its live buffer or
    requests an attach through [herdrel-rpc.el](herdrel-rpc.el).
 3. [herdrel-session.el](herdrel-session.el) owns the connection, subscriptions,
    cache refresh, address-to-buffer map and recovery. Session can load on its
