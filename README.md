@@ -118,6 +118,11 @@ Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `
 
 Press **`n`** on a section heading or terminal row to use the current view's launch defaults.
 
+For **`herdrel-run`** and new terminals in Agents, List and Machines, the
+prompt order is **Machine → Group → Working directory (local only) → Command**.
+Herdrel skips fields already determined by context. Press **`RET`** at the
+command prompt to run the command or start the default shell if empty.
+
 | View | Machine | Group |
 | --- | --- | --- |
 | Priority | Ask | Ask |
@@ -155,7 +160,7 @@ Inside any Git repository or worktree:
 
 ### 5. Remote machines, files & uploads
 
-- **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `D` forget, `n` run terminal on machine).
+- **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `D` forget). Press **`n`** (`N` in Evil) on a machine to choose an optional group, then enter a command.
 - **`M-x herdrel-run`** inherits the current Herdrel terminal's machine or a uniquely mapped TRAMP machine. The command prompt shows the remote target.
 - **`C-u M-x herdrel-run`** (`C-u C-c h r`) overrides inheritance. Choose a Core machine or leave the selection empty to run locally.
 - **`M-x herdrel-diff`** (`C-c h d`) runs `git diff` via Core `machine.exec` and opens `diff-mode` for both local and remote terminals.

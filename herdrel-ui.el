@@ -1327,9 +1327,8 @@ Press `?' for an interactive keybinding menu.
 (defun herdrel-machines-run-on ()
   "Start a new terminal on the machine at point."
   (interactive)
-  (when-let* ((m (tabulated-list-get-id)))
-    (let ((line (read-string (format "Command on %s (empty for shell): " m))))
-      (herdrel-create-terminal :on m :line (herdrel--nonempty line)))))
+  (when-let* ((machine (tabulated-list-get-id)))
+    (apply #'herdrel-run (herdrel-ui--read-run-args machine))))
 
 ;;;###autoload
 (defun herdrel-machines ()
@@ -1466,16 +1465,16 @@ for a new command, leaving it empty for the default shell."
 
 (defun herdrel-ui--read-run-args (machine &optional group)
   "Read interactive arguments for `herdrel-run' on MACHINE, defaulting to GROUP."
-  (let* ((cwd (unless machine
-                (read-directory-name "Working directory: "
-                                     (if (file-remote-p default-directory)
-                                         (expand-file-name "~/")
-                                       default-directory)
-                                     nil t)))
-         (line (herdrel-ui--read-command machine))
-         (group (or (herdrel--nonempty group)
-                    (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): ")))))
-    (list machine group cwd line)))
+  (list machine
+        (or (herdrel--nonempty group)
+            (herdrel--nonempty (herdrel-ui--prompt-group "Group (optional): ")))
+        (unless machine
+          (read-directory-name "Working directory: "
+                               (if (file-remote-p default-directory)
+                                   (expand-file-name "~/")
+                                 default-directory)
+                               nil t))
+        (herdrel-ui--read-command machine)))
 
 ;;;###autoload
 (defun herdrel-run (&optional machine group cwd line)
