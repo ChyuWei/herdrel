@@ -773,6 +773,36 @@
             (should (eq cursor-type 'box))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest herdrel-fix-15b-streaming-restores-cursor-when-ignore-cursor-change ()
+  "Streaming restores the editor cursor when `ghostel-ignore-cursor-change' is non-nil."
+  (let* ((fake (herdrel-rf--make-fake-conn "core-15b"))
+         (conn (plist-get fake :conn))
+         (buf (herdrel-vt--make-terminal "*rf-stream-cursor-ignore*" 10 40))
+         (ghostel-ignore-cursor-change t)
+         (herdrel-vt-hide-cursor-while-streaming 0.05))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdrel-transport-live-p) (lambda (_tr) t))
+                  ((symbol-function 'herdrel-transport-send-frame) (lambda (&rest _) nil)))
+          (herdrel-vt--configure-buffer buf conn "t1b" 46)
+          (with-current-buffer buf
+            (setq-local ghostel--cursor-style 1)
+            (setq cursor-type 'box)
+            (herdrel-vt--feed-vt-chunk (unibyte-string ?h ?e ?l ?l ?o))
+            (should herdrel-vt--streaming-cursor-hidden)
+            (should (null cursor-type))
+            (sleep-for 0.08)
+            (should-not herdrel-vt--streaming-cursor-hidden)
+            (should ghostel-ignore-cursor-change)
+            (should (eq cursor-type 'box))
+            ;; Typing during a later burst restores the saved cursor too.
+            (herdrel-vt--feed-vt-chunk (unibyte-string ?x))
+            (should herdrel-vt--streaming-cursor-hidden)
+            (should (null cursor-type))
+            (ghostel-send-string "a" t)
+            (should-not herdrel-vt--streaming-cursor-hidden)
+            (should (eq cursor-type 'box))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (ert-deftest herdrel-fix-16-unified-list-parameters-and-finished-filter ()
   "`herdrel-list' and `herdrel-agents' share `*herdrel-agents*' with distinct defaults & filters."
   (let* ((st (herdrel-state-create))
