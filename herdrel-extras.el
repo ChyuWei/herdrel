@@ -224,20 +224,28 @@ With prefix arg, also prompt for an accompanying INSTRUCTION."
   (message "herdrel: compose canceled"))
 
 ;;;###autoload
-(defun herdrel-compose (&optional address)
-  "Open a dedicated compose buffer to draft a prompt for terminal ADDRESS.
-If a region is active, pre-populates the buffer with the formatted region."
+(defun herdrel-compose (&optional address draft)
+  "Open and return an editable prompt buffer for terminal ADDRESS.
+Use the string DRAFT as initial text without sending it.  If DRAFT is
+nil, prefill from the active region when available.  An explicit draft
+opens separately if the target already has unsent text."
   (interactive
    (list (or (herdrel-terminal-at-point)
              (herdrel-current-terminal)
              (herdrel-read-terminal "Compose prompt for terminal: " t))))
+  (when draft (cl-check-type draft string))
   (let* ((core-id (or (and (boundp 'herdrel-vt--core-id) herdrel-vt--core-id)
                       herdrel--core-id))
-         (prefill (when (use-region-p)
-                    (concat (herdrel-format-region-context
-                             (region-beginning) (region-end))
-                            "\n\n")))
-         (buf (get-buffer-create (format "*herdrel-compose: %s*" address))))
+         (prefill (if draft (substring-no-properties draft)
+                    (when (use-region-p)
+                      (concat (herdrel-format-region-context
+                               (region-beginning) (region-end))
+                              "\n\n"))))
+         (name (format "*herdrel-compose: %s*" address))
+         (existing (get-buffer name))
+         (buf (if (and draft existing (> (buffer-size existing) 0))
+                  (generate-new-buffer name)
+                (get-buffer-create name))))
     (with-current-buffer buf
       (herdrel-compose-mode)
       (setq herdrel-compose--target address

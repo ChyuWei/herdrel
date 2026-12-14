@@ -240,6 +240,14 @@ Operations such as pinning stay in the overview. A diff with no changes
 leaves the popup open. Ordinary overview windows are never dismissed by
 the popup helper.
 
+### Drafting prompts
+
+`herdrel-compose` in Extras accepts an optional address and draft string.
+It returns the displayed buffer and leaves sending to `herdrel-compose-send`.
+With no draft, it formats the active region if present. A custom launcher
+can [capture the region before opening a terminal](../README.md#optional-configuration-examples)
+and pass the resulting string to `herdrel-compose`.
+
 ### Commands tied to a view
 
 | View | Current commands | Context they consume |

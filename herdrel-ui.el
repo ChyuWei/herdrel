@@ -23,7 +23,7 @@
 
 ;; Optional P2 commands defined in `herdrel-extras.el' (autoloaded).
 (declare-function herdrel-send-region "herdrel-extras" (beg end address &optional instruction))
-(declare-function herdrel-compose "herdrel-extras" (&optional address))
+(declare-function herdrel-compose "herdrel-extras" (&optional address draft))
 (declare-function herdrel-put-file "herdrel-extras" (address local-file &optional insert-path))
 (declare-function herdrel-project-run "herdrel-extras" (&optional line))
 (declare-function herdrel-project-switch "herdrel-extras" ())

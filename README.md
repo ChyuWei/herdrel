@@ -505,6 +505,27 @@ Three Lisp calls now take explicit arguments. To keep prompting, use
 (herdrel-find-file "devbox/t1" "README.md")
 ```
 
+**Start a terminal with a draft**
+
+Capture the region before launching, while the source buffer is current.
+Pass the new terminal's address and the draft to `herdrel-compose`. Edit
+the prompt and press `C-c C-c` when ready to send.
+
+```elisp
+(defun my-herdrel-run-with-region ()
+  (interactive)
+  (let* ((draft (when (use-region-p)
+                  (concat (herdrel-format-region-context
+                           (region-beginning) (region-end))
+                          "\n\n")))
+         (result (call-interactively #'herdrel-run)))
+    (when draft
+      (herdrel-compose (car result) draft))))
+```
+
+An explicit draft takes precedence over an active region. If the target's
+Compose buffer already contains text, the new draft opens separately.
+
 **Query cached terminals from Lisp**
 
 Use `(require 'herdrel-core)` for the [non-interactive API](herdrel-core.el)

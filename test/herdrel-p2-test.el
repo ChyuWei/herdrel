@@ -43,6 +43,29 @@
           (should (equal (caar sent) "t7"))
           (should (string-match-p "Add docstring\\." (cdar sent))))))))
 
+(ert-deftest herdrel-compose-explicit-draft ()
+  "Prefer explicit text over the region and preserve unsent drafts."
+  (save-window-excursion
+    (let ((address (make-temp-name "draft-")) first second)
+      (unwind-protect
+          (cl-letf (((symbol-function 'herdrel-send-text)
+                     (lambda (&rest _) (ert-fail "Unexpected send"))))
+            (with-temp-buffer
+              (let ((transient-mark-mode t))
+                (insert "Ignore this selection")
+                (set-mark (point-min))
+                (activate-mark)
+                (setq first (herdrel-compose address (propertize "Review\n" 'read-only t)))
+                (should (equal (buffer-string) "Review\n"))
+                (should (equal herdrel-compose--target address))
+                (insert "later")
+                (setq second (herdrel-compose address "Another prompt"))
+                (should-not (eq first second))
+                (should (equal (buffer-string) "Another prompt"))
+                (should (equal (with-current-buffer first (buffer-string)) "Review\nlater")))))
+        (dolist (buf (list first second))
+          (when (buffer-live-p buf) (kill-buffer buf)))))))
+
 (ert-deftest herdrel-project-launch-uses-project-root-machine ()
   "Resolve the project root independently of the calling buffer's machine."
   (let ((root "/ssh:dev:/work/app/")
