@@ -158,6 +158,8 @@ When nil, leaves `ghostel-enable-osc52' untouched."
   "Non-nil while cursor is hidden during streaming.")
 (defvar-local herdrel-vt--saved-ignore-cursor-change nil
   "Saved `ghostel-ignore-cursor-change'.")
+(defvar-local herdrel-vt--saved-cursor-type nil
+  "Saved `cursor-type' before streaming suppression.")
 (defvar-local herdrel-vt--cursor-restore-timer nil
   "Timer restoring cursor after streaming pauses.")
 (defvar-local herdrel-vt--last-user-input-time nil
@@ -592,9 +594,12 @@ callback in another terminal must still deliver normal user input."
   (cond
    (herdrel-vt--streaming-cursor-hidden (setq cursor-type nil))
    ((and (fboundp 'ghostel--terminal-input-mode-p)
-         (ghostel--terminal-input-mode-p)
-         (fboundp 'ghostel--apply-cursor-style))
-    (ghostel--apply-cursor-style))
+         (ghostel--terminal-input-mode-p))
+    (if ghostel-ignore-cursor-change
+        (setq cursor-type (or herdrel-vt--saved-cursor-type
+                              (default-value 'cursor-type)))
+      (when (fboundp 'ghostel--apply-cursor-style)
+        (ghostel--apply-cursor-style))))
    (t (setq cursor-type (default-value 'cursor-type)))))
 
 (defun herdrel-vt--install-evil-cursor-guard ()
@@ -613,11 +618,16 @@ reapplies `ghostel--apply-cursor-style'."
       (when herdrel-vt--streaming-cursor-hidden
         (setq herdrel-vt--streaming-cursor-hidden nil
               ghostel-ignore-cursor-change herdrel-vt--saved-ignore-cursor-change)
-        (when (and apply-style
-                   (fboundp 'ghostel--terminal-input-mode-p)
-                   (ghostel--terminal-input-mode-p)
-                   (fboundp 'ghostel--apply-cursor-style))
-          (ghostel--apply-cursor-style))))))
+        (let ((input-mode (and (fboundp 'ghostel--terminal-input-mode-p)
+                               (ghostel--terminal-input-mode-p))))
+          (cond
+           ((and apply-style input-mode)
+            (if ghostel-ignore-cursor-change
+                (setq cursor-type herdrel-vt--saved-cursor-type)
+              (when (fboundp 'ghostel--apply-cursor-style)
+                (ghostel--apply-cursor-style))))
+           ((and ghostel-ignore-cursor-change input-mode)
+            (setq cursor-type herdrel-vt--saved-cursor-type))))))))
 
 (defun herdrel-vt--hide-cursor-for-stream (buffer)
   "Temporarily hide the Emacs cursor in BUFFER during non-interactive streaming."
@@ -633,6 +643,7 @@ reapplies `ghostel--apply-cursor-style'."
         (herdrel-vt--install-evil-cursor-guard)
         (unless herdrel-vt--streaming-cursor-hidden
           (setq herdrel-vt--saved-ignore-cursor-change ghostel-ignore-cursor-change
+                herdrel-vt--saved-cursor-type cursor-type
                 herdrel-vt--streaming-cursor-hidden t)
           (setq-local ghostel-ignore-cursor-change t)
           (when (fboundp 'ghostel--cursor-blink-stop) (ghostel--cursor-blink-stop))
@@ -1023,6 +1034,7 @@ ON-CLOSE, and ON-LOST configure stream capabilities and callbacks."
        herdrel-vt--contrast-key nil
        herdrel-vt--last-alt-screen-p nil
        herdrel-vt--streaming-cursor-hidden nil
+       herdrel-vt--saved-cursor-type nil
        herdrel-vt--cursor-restore-timer nil
        herdrel-vt--last-user-input-time nil)
       (when observe
