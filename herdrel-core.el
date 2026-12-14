@@ -360,13 +360,21 @@ Core events update cached terminal records asynchronously."
     (ignore-errors (herdrel-refresh-machines))))
 
 (cl-defun herdrel-add-machine (target &key name via session temporary)
-  "Register a remote machine TARGET in Core via `machine.add'.
-Optional keywords set display NAME, SSH jump host VIA, remote Core SESSION,
-and whether the machine entry is TEMPORARY."
-  (let ((params (list :target target)))
-    (dolist (pair (list (cons :name name) (cons :via via) (cons :session session)))
-      (when (and (stringp (cdr pair)) (not (string-empty-p (cdr pair))))
-        (setq params (plist-put params (car pair) (cdr pair)))))
+  "Register SSH TARGET or a custom VIA command with Core.
+For VIA, pass nil as TARGET and supply NAME.  SSH defaults NAME to the
+target host.  SESSION selects the remote Core session.  TEMPORARY marks
+a short-lived machine without scheduling automatic removal."
+  (let* ((target (and target (herdrel--nonempty (string-trim target))))
+         (via (and via (not (string-blank-p via)) via))
+         (name (and name (herdrel--nonempty (string-trim name))))
+         (session (and session (herdrel--nonempty (string-trim session))))
+         (params (cond ((and target via) (user-error "Choose either SSH or Via"))
+                       (target (list :target target))
+                       ((not via) (user-error "Provide an SSH target or Via command"))
+                       ((not name) (user-error "Via requires a machine name"))
+                       (t (list :via via)))))
+    (when name (setq params (plist-put params :name name)))
+    (when session (setq params (plist-put params :session session)))
     (when temporary (setq params (plist-put params :temporary t)))
     (herdrel--machine-rpc 'machine.add params 30)))
 

@@ -724,16 +724,33 @@ command or nil LINE starts the default shell."
 
 ;;; Remote machines
 
+(defun herdrel--read-machine-add-args (advanced)
+  "Read an SSH target and name, with extra options when ADVANCED."
+  (let* ((via (and advanced
+                   (equal (completing-read "Connection method: " '("SSH" "Via")
+                                           nil t nil nil "SSH")
+                          "Via")))
+         (endpoint (read-string
+                    (if via "Via command: "
+                      "SSH target (host, user@host or user@host:port): ")))
+         (name (herdrel--nonempty
+                (string-trim (read-string (if via "Machine name: " "Machine name (optional): "))))))
+    (when (string-blank-p endpoint)
+      (user-error (if via "Enter a Via command" "Enter an SSH target")))
+    (when (and via (not name)) (user-error "Via requires a machine name"))
+    (list (unless via endpoint) name (when via endpoint)
+          (when advanced (herdrel--nonempty (read-string "Remote hc session (optional): ")))
+          (and advanced (y-or-n-p "Mark machine as temporary? ")))))
+
 ;;;###autoload
-(defun herdrel-machine-add (target &optional name via)
-  "Add a remote Herdr Core machine TARGET (e.g. `ssh-host').
-Optional NAME sets the display alias and VIA specifies a jump host."
-  (interactive
-   (list (read-string "Machine target (SSH host): ")
-         (herdrel--nonempty (read-string "Display name (optional): "))
-         (herdrel--nonempty (read-string "Via command (optional): "))))
-  (herdrel-add-machine target :name name :via via)
-  (message "herdrel: added machine %s" (or name target)))
+(defun herdrel-machine-add (target &optional name via session temporary)
+  "Add SSH TARGET under optional NAME.
+With a prefix, choose SSH or a custom VIA command, remote SESSION and
+whether the machine is TEMPORARY.  VIA requires NAME and a nil TARGET."
+  (interactive (herdrel--read-machine-add-args current-prefix-arg))
+  (let ((machine (herdrel-add-machine target :name name :via via
+                                      :session session :temporary temporary)))
+    (message "herdrel: added machine %s" (or (plist-get machine :name) name target))))
 
 ;;;###autoload
 (defun herdrel-machine-connect (machine)

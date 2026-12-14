@@ -1236,7 +1236,7 @@ Bind it to your preferred prefix, e.g.:
 (transient-define-prefix herdrel-ui--machines-menu ()
   "Interactive keybinding menu for `herdrel-machines-mode'."
   [["Remote Machines"
-    ("a" "Add machine" herdrel-machine-add)
+    ("a" "Add machine (C-u for options)" herdrel-machine-add)
     ("c" "Connect / reconnect" herdrel-machine-connect)
     ("r" "Rename machine" herdrel-machine-rename)
     ("D" "Forget machine" herdrel-machine-rm)
