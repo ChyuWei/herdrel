@@ -17,6 +17,8 @@ Send the active region to an agent or review its changes in `diff-mode`.
 
 *Press `m` to assign a terminal to a group, `s` to switch to By Group, and `d` to review the selected terminal’s Git diff.*
 
+[Install](#installation) · [Start a terminal](#start-or-duplicate-a-terminal) · [Usage](#usage-examples) · [Configure](#configuration--optional-features) · [Write Lisp commands](#writing-your-own-commands) · [FAQ](#faq--troubleshooting)
+
 ## Features
 
 - **Agent dashboard** — View sessions by priority, Herdrel group or machine, fold sub-agents, and jump to the next agent waiting for input.
@@ -24,15 +26,6 @@ Send the active region to an agent or review its changes in `diff-mode`.
 - **Code and prompts** — Send a region with its file name and line numbers, draft a prompt in a Compose buffer, and review changes in `diff-mode`.
 - **Remote work** — Start terminals on remote machines, upload files, and edit remote files through TRAMP.
 - **Emacs integration** — Switch sessions with `completing-read`, filter by project, and follow agent activity in the mode line or through desktop notifications.
-
-## Technical Highlights
-
-- **Session ownership** — Herdr Core owns PTYs and processes. Herdrel maps terminals to Emacs buffers and respects `display-buffer-alist` for window placement.
-- **Multiplexed transport** — One long-lived `hc connect` pipe carries JSON-RPC on channel 0, with separate channels for events and terminal streams.
-- **Native JSON-RPC** — Herdrel subclasses Emacs's built-in `jsonrpc-connection` in Emacs Lisp to work with Core's binary framing.
-- **Flow control** — Herdrel drains terminal output in bounded FIFO batches, yields to the Emacs event loop, and returns `CREDIT` only after the renderer consumes the bytes.
-- **Terminal rendering** — [Ghostel](https://github.com/dakra/ghostel) renders each buffer with `libghostty-vt` without a local subprocess per terminal. When supported by Core, Herdrel sends terminal-generated replies separately from keystrokes using `AUTOMATIC_INPUT`.
-- **Agent status** — Herdrel tracks OSC 7501 status reports and turn counters from Core without parsing terminal text.
 
 ## Requirements
 
@@ -65,13 +58,12 @@ Run `M-x ghostel-download-module` if the native module is missing or outdated.
 The examples below use `C-c h`. You can change the prefix or omit `:bind-keymap`
 and use `M-x herdrel-menu` instead.
 
-**Start a terminal** with `M-x herdrel-run`. Choose a directory for local runs, enter
-a command such as `codex` (or leave it blank for a shell), and optionally pick a group.
-Herdrel connects to Core automatically.
+From a local file buffer, run **`M-x herdrel-run`** (`C-c h r`). Press
+`RET` to leave the group empty, choose a working directory, then enter
+`codex` or press `RET` for a shell. Herdrel connects to Core automatically.
 
-**Already using Herdr Core or the Herdr app?** Run `M-x herdrel-list` and press
-`RET` on a terminal to attach. Herdrel can only attach to terminals managed by
-Core. Use `M-x herdrel-agents` for the agent overview.
+Already have terminals running in Core? Open **`M-x herdrel-list`**
+(`C-c h l`) and press `RET` on a terminal to attach.
 
 ## Lifecycle & Design
 
@@ -95,12 +87,12 @@ shell leaves the buffer open until the shell itself exits.
 
 ## Usage Examples
 
-### 1. Discover everything with built-in `transient` menus
+### Discover everything with built-in `transient` menus
 
 - Run **`M-x herdrel-menu`** (or **`C-c h ?`**) for the top-level command hub.
 - Inside `*herdrel-agents*` or `*herdrel-machines*`, press **`?`** to open the shortcut menu or **`q`** to quit the view. In Evil normal and motion states, **`g?`** or **`H`** opens the menu and **`?`** searches backward. The header and opening message show the active shortcuts.
 
-### 2. Monitor and jump between agents
+### Monitor and jump between agents
 
 ```text
 C-c h A   -> herdrel-agents          Open unified overview (agents only by default)
@@ -117,24 +109,41 @@ Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `
 - **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
 - **`x`** removes a finished terminal record. **`k`** (`D` in Evil) asks for confirmation before terminating a running terminal.
 
-Press **`n`** on a section heading or terminal row to use the current view's launch defaults.
+### Start or duplicate a terminal
 
-For **`herdrel-run`** and new terminals in Agents, List and Machines, the
-prompt order is **Machine → Group → Working directory (local only) → Command**.
-Herdrel skips fields already determined by context. Press **`RET`** at the
-command prompt to run the command or start the default shell if empty.
+Press **`n`** in Agents, List or Machines, or run **`M-x herdrel-run`**
+from any buffer. Both use the same command. Herdrel asks for missing
+values in this order.
 
-| View | Machine | Group |
+1. **Machine** — Leave it empty to run locally.
+2. **Group** — Leave it empty to start without a group.
+3. **Working directory** — Choose a local directory. Remote launches use
+   Core's default directory on the target machine.
+4. **Command** — Enter a command or leave it empty for a shell. Pressing
+   `RET` here starts the terminal.
+
+The current buffer determines which questions you see. For example,
+pressing `n` on a Machines row asks for **Group → Command**. In Agents
+by group, pressing `n` on a named group asks for **Machine**, then
+**Working directory** if local, then **Command**.
+
+| Where you run the command | Machine | Group |
 | --- | --- | --- |
-| Priority | Ask | Ask |
-| By Group | Ask | Use the selected group, or ask if ungrouped |
-| By Machine | Use the selected machine, including Local | Ask |
-| Machines | Use the selected remote machine | Ask |
+| Local file buffer | Local | Ask |
+| TRAMP buffer | Unique [machine mapping](#writable-remote-editing-via-tramp) or ask | Ask |
+| Herdrel terminal | Current terminal's machine | Ask |
+| Agents/List by priority | Ask | Ask |
+| Agents/List by group | Ask | Selected group or ask |
+| Agents/List by machine | Selected machine or ask | Ask |
+| Machines | Selected remote machine | Ask |
 
-**`C-u n`** always asks for both. Leave Machine empty for local execution or
-Group empty to skip grouping. Pinned rows use the terminal's own machine or
-group. The Pinned heading and blank lines have no defaults. These shortcuts
-are independent of `herdrel-run-inherit-machine`.
+In Agents/List, a section heading or row supplies only the field you
+grouped by. Pinned rows use their own value for that field. The Pinned
+heading and blank lines supply neither field. In Machines, select a row.
+
+Use **`C-u n`** or **`C-u C-c h r`** to choose both machine and group
+yourself. Outside the overviews, setting `herdrel-run-inherit-machine`
+to `nil` makes new terminals local by default.
 
 Press **`N`** on a terminal row in Agents or List, or run **`M-x herdrel-duplicate`**
 in a terminal buffer, to start another terminal on the same machine and in
@@ -143,7 +152,7 @@ to the launch directory, and stops if neither is available. Enter a new
 command or press **`RET`** for the default shell. The original process,
 history and pin stay with the original terminal.
 
-### 3. Draft prompts and send code from any buffer
+### Draft prompts and send code from any buffer
 
 - Select a code region in any source buffer and run **`M-x herdrel-send-region`** (`C-c h w`) to send the snippet with relative path, line range (`L12-L34`), and Markdown code fence (use `C-u` to prepend an instruction).
 - Run **`M-x herdrel-compose`** (`C-c h C`) to open a dedicated compose buffer (pre-filled if a region is active). Write freely with full Emacs editing, then press **`C-c C-c`** to send or **`C-c C-k`** to cancel.
@@ -152,22 +161,24 @@ history and pin stay with the original terminal.
 
 *Select a function, open Compose, and add your question below the code before sending it to Pi.*
 
-### 4. Work per project (`project.el`)
+### Work per project (`project.el`)
 
-Inside any Git repository or worktree:
-- **`M-x herdrel-project-run`** (`C-c h J`) launches a terminal at `project-root` and tags it with the project group.
-- **`M-x herdrel-project-run-agent`** (`C-c h K`) starts `herdrel-agent-command` (default `opencode`) in the project root; `C-u` prompts for the command instead.
-  Both project launch commands map a TRAMP project root through `herdrel-machine-tramp-alist`. If no machine matches or several match, choose a remote machine. Core receives the path on that machine, such as `/srv/app/` for `/ssh:dev:/srv/app/`.
-- **`M-x herdrel-project-switch`** (`C-c h j`) switches only among terminals in the current project.
+Use these commands in a project recognized by `project.el`.
+
+- **`M-x herdrel-project-run`** (`C-c h J`) starts a terminal at the project root. By default the project name becomes the group. Set `herdrel-project-auto-group` to `nil` to skip grouping.
+- **`M-x herdrel-project-run-agent`** (`C-c h K`) starts `herdrel-agent-command` (default `opencode`) at the same root. Use `C-u` to choose a command.
+- **`M-x herdrel-project-switch`** (`C-c h j`) selects a live local terminal by its working directory.
 - **`M-x herdrel-project-list`** (`C-c h L`) opens `*herdrel-agents*` (all terminals) filtered to the current project group.
 
-### 5. Remote machines, files & uploads
+Both launch commands use the project root even on a remote machine.
+For `/ssh:dev:/srv/app/`, Herdrel passes `/srv/app/` to Core. It asks
+you to choose a remote machine if the TRAMP mapping is missing or ambiguous.
+
+### Remote machines, files & uploads
 
 - **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `x` forget). Forgetting a machine leaves remote programs running. Press **`n`** on a machine to choose an optional group, then enter a command.
 - **`a`** asks for an SSH target such as `devbox` from `~/.ssh/config` or `user@host:2222`, then an optional machine name. Leave the name empty to use the host name.
 - **`C-u a`** lets you choose SSH or Via, specify a remote `hc` session and mark the machine as temporary. Via takes a custom connection command such as `ssh -i ~/.ssh/work user@host` and requires a machine name. The command must accept the remote shell line as its last argument and pass bytes in both directions without prompting. Temporary machines stay registered until removed.
-- **`M-x herdrel-run`** inherits the current Herdrel terminal's machine or a uniquely mapped TRAMP machine. The command prompt shows the remote target.
-- **`C-u M-x herdrel-run`** (`C-u C-c h r`) overrides inheritance. Choose a Core machine or leave the selection empty to run locally.
 - **`M-x herdrel-diff`** (`C-c h d`) runs `git diff` via Core `machine.exec` and opens `diff-mode` for both local and remote terminals.
 - **`M-x herdrel-find-file`** (`C-c h f`) opens local files natively, mapped remote machines via TRAMP, or unmapped remote files read-only via Core `file.read`.
 - **`M-x herdrel-put-file`** (`C-c h U`) — or dragging/pasting files into a terminal — uploads via `terminal.put_*` and inserts the remote path.
@@ -176,7 +187,7 @@ Inside any Git repository or worktree:
 
 *After applying Pi's suggestion, press `d` on the terminal in the overview to review the changes in `diff-mode`.*
 
-### 6. Inside a terminal buffer
+### Inside a terminal buffer
 
 - Standard `ghostel` modes apply: **`C-c C-t`** toggles read-only Copy mode (`isearch`, selection, `M-w`), **`C-q`** forwards the next key literally to the terminal.
 - In read-only mode, `goto-address-mode` is enabled automatically, and **`M-x herdrel-open-at-point`** jumps to URLs or `file:line` references.
@@ -399,7 +410,7 @@ list replaces the built-in aliases for that entry. Top-level `shells` and
 
 ### Optional Configuration Examples
 
-**Floating child-frame popups & sound alerts**
+#### Floating child-frame popups & sound alerts
 
 With popups enabled, Agents and Machines share a child frame by default.
 Rules in `display-buffer-alist` take precedence even when a popup is open.
@@ -415,7 +426,7 @@ On text terminals the overviews open in ordinary windows.
         herdrel-notify-sound-when-visible nil)
 ```
 
-**Side-window placement (`display-buffer-alist`)**
+#### Side-window placement (`display-buffer-alist`)
 
 ```elisp
 (add-to-list 'display-buffer-alist
@@ -424,7 +435,10 @@ On text terminals the overviews open in ordinary windows.
                (side . left) (window-width . 0.35)))
 ```
 
-**Writable remote editing via TRAMP**
+#### Writable remote editing via TRAMP
+
+You can start remote terminals directly from Machines without TRAMP.
+Add a mapping to edit remote files and infer a machine from a TRAMP buffer.
 
 ```elisp
 ;; Machines listed here sync `default-directory' to TRAMP and open writable
@@ -441,14 +455,40 @@ is inherited. The remote terminal starts in its usual directory. If no
 mapping matches the TRAMP prefix, or several machines match, Herdrel asks
 you to choose. It never registers a new machine.
 
-Set `(setq herdrel-run-inherit-machine nil)` to disable automatic selection.
-Lisp calls skip all launch prompts. For example, `(herdrel-run "devbox" "ops")`
-starts the default shell in the default directory on `devbox` and assigns it
-to `ops`. Supply a directory and command with
-`(herdrel-run "devbox" "ops" "/srv/app" "codex")`. Use
-`(call-interactively #'herdrel-run)` for the interactive prompts.
+#### Ecosystem notes
 
-**Build interactive commands**
+- **Vertico / Marginalia / Orderless / Embark**: `herdrel-switch` registers completion category `herdrel-terminal` with `group-function` and `affixation-function`.
+- **Evil**: Configured lazily via `with-eval-after-load 'evil` (zero hard dependency). Preserves `j`/`k`/`G`/`?` in `*herdrel-agents*` and `*herdrel-machines*` (`D` kill, `gr` refresh, `gG` filter group, `g?`/`H` menu), guards terminal hidden/streaming cursors from `evil-refresh-cursor`, and opens `herdrel-compose-mode` in `insert` state. Set `(setopt herdrel-evil-setup nil)` to opt out.
+
+## Writing your own commands
+
+Load `(require 'herdrel)` for the examples below. See the
+[function layers](docs/function-layers.md) for individual modules,
+argument lists and compatibility notes.
+
+### Use the current buffer or supply all arguments
+
+A key binding, `M-x` and `call-interactively` all run the command's
+`interactive` form. For example, `herdrel-send` uses the terminal at
+point in Agents/List or the current terminal buffer. It asks you to pick
+a terminal elsewhere. Commands capture the selection before dismissing
+a popup. An ordinary overview window stays open.
+
+A direct Lisp call skips the `interactive` form. For `herdrel-run`,
+the arguments are machine, group, working directory and command.
+
+```elisp
+;; Use the current buffer and the usual launch prompts.
+(call-interactively #'herdrel-run)
+
+;; Start a shell in the default directory on devbox, in group ops.
+(herdrel-run "devbox" "ops")
+
+;; Specify the remote directory and command as well.
+(herdrel-run "devbox" "ops" "/srv/app" "codex")
+```
+
+### Fix one launch argument and ask for the rest
 
 Use `herdrel-read-run-args` to fix one or more launch values and let
 Herdrel collect the rest. This command skips the command prompt while
@@ -465,14 +505,16 @@ selects local execution, no group, the default directory or the default
 shell respectively. A prefix argument overrides inference for omitted
 fields only. Pass `:prompt-all nil` to ignore the prefix.
 
-Use `(require 'herdrel-commands)` for [general commands, buffer context and minibuffer readers](docs/function-layers.md#context-and-prompts).
-For example, `(or (herdrel-current-terminal) (herdrel-read-terminal))`
-uses the current VT address or asks for a terminal in other buffers.
+### Read the current terminal or the selected row
 
-For custom launch commands, `(herdrel-machine-at-point)` and
-`(herdrel-group-at-point)` return the defaults in the table above without
-prompting. A machine value of `'local` means local execution. A `nil` result
-from either function means the overview supplies no default for that field.
+`(herdrel-current-terminal)` returns the address of the current Herdrel
+terminal buffer. To ask elsewhere, use
+`(or (herdrel-current-terminal) (herdrel-read-terminal))`.
+
+`herdrel-machine-at-point` and `herdrel-group-at-point` return the
+[launch defaults](#start-or-duplicate-a-terminal) for the current view.
+A machine of `'local` means local execution. A `nil` result means the
+view supplies no default for that field.
 
 For custom Agents/List bindings, `(herdrel-terminal-at-point)` returns
 the address on a terminal or sub-agent row. It returns `nil` on headings,
@@ -484,28 +526,7 @@ the cache, since a nil address would select all terminals.
   (car (herdrel-terminals :address address)))
 ```
 
-Overview keys, `M-x` and custom bindings share target selection. For
-example, `M-x herdrel-send` uses the Agents/List row or current VT and
-asks for a terminal if neither is available. In Machines,
-`M-x herdrel-machine-connect` uses the selected machine. Both
-overviews bind `n` directly to `herdrel-run`. In Machines, select a machine
-row before running it. In Agents/List, `o` runs `herdrel-observe` and asks
-for a terminal when point is on a heading or blank line.
-
-Commands capture the target before leaving a Herdrel popup to ask for
-more input. Ordinary overview buffers stay open. Explicit Lisp arguments
-bypass row selection.
-
-Three Lisp calls now take explicit arguments. To keep prompting, use
-`call-interactively` or invoke the command with `M-x`.
-
-```elisp
-(herdrel-duplicate "devbox/t1" "codex")
-(herdrel-run-template "review" "/srv/app" "Review the diff" "ops")
-(herdrel-find-file "devbox/t1" "README.md")
-```
-
-**Start a terminal with a draft**
+### Start a terminal with a draft
 
 Capture the region before launching, while the source buffer is current.
 Pass the new terminal's address and the draft to `herdrel-compose`. Edit
@@ -526,7 +547,7 @@ the prompt and press `C-c C-c` when ready to send.
 An explicit draft takes precedence over an active region. If the target's
 Compose buffer already contains text, the new draft opens separately.
 
-**Query cached terminals from Lisp**
+### Query cached terminals from Lisp
 
 Use `(require 'herdrel-core)` for the [non-interactive API](herdrel-core.el)
 or `(require 'herdrel)` for the full package. If you previously loaded only
@@ -552,7 +573,7 @@ Missing values return `nil`. The boolean fields are `pinned` and `unread`.
 The latter is true when the derived status is `"done"`. The overview
 renders `pin` and `status` using its own symbols and faces.
 
-**Set terminal fields from Lisp**
+### Set terminal fields from Lisp
 
 `herdrel-terminal-set-field` takes an address, a field symbol and a value.
 An address must be a local identifier such as `t1` or a qualified address
@@ -574,7 +595,7 @@ membership or the display name override. Use `t` or `nil` for `pinned` and
 the current cached turn, even without an attached buffer. Other fields are
 read-only.
 
-**Launch a Core template from Lisp**
+### Launch a Core template from Lisp
 
 Use `M-x herdrel-run-template` (or `t` in Agents) to select a template.
 For a scripted launch, pass its name and optional task to the same
@@ -593,7 +614,7 @@ If Core reports that delivery failed, Herdrel warns and opens the terminal
 without resending. For ordinary `:line` or `:argv` launches, `:task` still
 sends text after attachment.
 
-**Custom hook on agent status transitions**
+### Custom hook on agent status transitions
 
 ```elisp
 (add-hook 'herdrel-status-change-hook
@@ -602,7 +623,7 @@ sends text after attachment.
               (message "Herdr agent %s needs attention (%s)" addr new))))
 ```
 
-**Connecting to a separate isolated Core session**
+### Connecting to a separate isolated Core session
 
 By default, `herdrel` inherits your environment and shares the `default` Core session with Herdr App and `hc`. To try `herdrel` in an isolated session:
 
@@ -610,11 +631,6 @@ By default, `herdrel` inherits your environment and shares the `default` Core se
 (let ((process-environment (cons "HC_SESSION=herdrel-sandbox" process-environment)))
   (herdrel-connect))
 ```
-
-**Ecosystem notes**
-
-- **Vertico / Marginalia / Orderless / Embark**: `herdrel-switch` registers completion category `herdrel-terminal` with `group-function` and `affixation-function`.
-- **Evil**: Configured lazily via `with-eval-after-load 'evil` (zero hard dependency). Preserves `j`/`k`/`G`/`?` in `*herdrel-agents*` and `*herdrel-machines*` (`D` kill, `gr` refresh, `gG` filter group, `g?`/`H` menu), guards terminal hidden/streaming cursors from `evil-refresh-cursor`, and opens `herdrel-compose-mode` in `insert` state. Set `(setopt herdrel-evil-setup nil)` to opt out.
 
 ## FAQ / Troubleshooting
 
@@ -667,6 +683,15 @@ Minor modes in `minor-mode-map-alist` take precedence over `ghostel-mode-map`. I
 (winner-mode 1)
 (define-key winner-mode-map (kbd "C-c") nil)
 ```
+
+## Technical Highlights
+
+- **Session ownership** — Herdr Core owns PTYs and processes. Herdrel maps terminals to Emacs buffers and respects `display-buffer-alist` for window placement.
+- **Multiplexed transport** — One long-lived `hc connect` pipe carries JSON-RPC on channel 0, with separate channels for events and terminal streams.
+- **Native JSON-RPC** — Herdrel subclasses Emacs's built-in `jsonrpc-connection` in Emacs Lisp to work with Core's binary framing.
+- **Flow control** — Herdrel drains terminal output in bounded FIFO batches, yields to the Emacs event loop, and returns `CREDIT` only after the renderer consumes the bytes.
+- **Terminal rendering** — [Ghostel](https://github.com/dakra/ghostel) renders each buffer with `libghostty-vt` without a local subprocess per terminal. When supported by Core, Herdrel sends terminal-generated replies separately from keystrokes using `AUTOMATIC_INPUT`.
+- **Agent status** — Herdrel tracks OSC 7501 status reports and turn counters from Core without parsing terminal text.
 
 ## Development & Testing
 
