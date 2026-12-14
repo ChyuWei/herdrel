@@ -832,7 +832,7 @@
             ;; 3. Filter by group (`G') -> keeps ops (t1, t3), hides other (t2).
             (herdrel-ui--agents-filter-group "ops")
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
-              (should (string-match-p "g:ops" header-line-format))
+              (should (string-match-p "g:ops" (car header-line-format)))
               (should (string-match-p "agy" txt))
               (should (string-match-p "done-job" txt))
               (should-not (string-match-p "plain-cli" txt))))
@@ -1061,7 +1061,8 @@
                          (setq captured-action action)
                          nil)))
               (herdrel-ui--display-buffer buf)
-              (should (eq (car captured-action) #'display-buffer-in-child-frame))
+              (should (equal (car captured-action)
+                             '(herdrel-ui--reuse-popup display-buffer-in-child-frame)))
               (let ((params (alist-get 'child-frame-parameters (cdr captured-action))))
                 (should (eq (alist-get 'herdrel-popup params) t)))))
 

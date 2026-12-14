@@ -328,10 +328,11 @@
                   ("S" . herdrel-send) ("d" . herdrel-diff) ("F" . herdrel-find-file)
                   ("i" . herdrel-interrupt) ("k" . herdrel-kill) ("x" . herdrel-rm)))
     (should (eq (lookup-key herdrel-agents-mode-map (kbd (car pair))) (cdr pair))))
-  (dolist (pair '(("n" . herdrel-run) ("g" . herdrel-refresh-machines) ("q" . quit-window)
+  (dolist (pair '(("n" . herdrel-run) ("g" . herdrel-refresh-machines) ("q" . herdrel-ui--quit-window)
                   ("a" . herdrel-machine-add) ("c" . herdrel-machine-connect)
-                  ("r" . herdrel-machine-rename) ("D" . herdrel-machine-rm)))
+                  ("r" . herdrel-machine-rename) ("x" . herdrel-machine-rm)))
     (should (eq (lookup-key herdrel-machines-mode-map (kbd (car pair))) (cdr pair))))
+  (should-not (eq (lookup-key herdrel-machines-mode-map "D") #'herdrel-machine-rm))
   (dolist (spec `((,herdrel-agents-mode-map "herdrel-ui--agents-"
                    "RET" "TAB" "<tab>" "s" "a" "f" "G" "g" "?")
                   (,herdrel-machines-mode-map "herdrel-ui--machines-" "?")))
@@ -518,12 +519,69 @@
         (herdrel-machine-connect "box")
         (should (equal (reverse calls) '(machine.connect machine.list)))
         (should (string-match-p "box" (buffer-string)))
+        (should (equal (herdrel-machine-at-point) "box"))
+        (should (string-match-p "Name +State" (buffer-string)))
         (cl-letf (((symbol-function 'tabulated-list-revert)
                    (lambda (&rest _) (ert-fail "Unchanged list redrawn"))))
           (run-hooks 'herdrel-ui-refresh-hook))
         (setq herdrel--machines nil)
         (run-hooks 'herdrel-ui-refresh-hook)
         (should-not (string-match-p "box" (buffer-string)))))))
+
+(ert-deftest herdrel-machines-side-window-before-popup-reuse ()
+  "Honor a user side-window rule even when a popup is available."
+  (save-window-excursion
+    (with-temp-buffer
+      (rename-buffer "*herdrel-machines*" t)
+      (let ((herdrel-ui-popup-child-frame t)
+            (noninteractive nil)
+            (display-buffer-alist
+             '(("\\*herdrel-machines\\*" (display-buffer-in-side-window)
+                (side . right)))))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+                  ((symbol-function 'select-frame-set-input-focus) #'ignore)
+                  ((symbol-function 'herdrel-ui--find-popup-frame)
+                   (lambda () (ert-fail "Popup reuse ran before the user rule"))))
+          (let ((win (herdrel-ui--display-buffer (current-buffer))))
+            (should (eq (window-parameter win 'window-side) 'right))
+            (should (eq (window-buffer win) (current-buffer)))))))))
+
+(ert-deftest herdrel-machines-shared-popup ()
+  "Switch from Agents to Machines in one popup and fall back on a TTY."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((herdrel-ui-popup-child-frame t)
+            (noninteractive nil)
+            (graphical t)
+            (popup (selected-frame))
+            (machines (get-buffer-create "*herdrel-machines*"))
+            dismissed fallback)
+        (unwind-protect
+            (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                      ((symbol-function 'herdrel-refresh-machines) #'ignore)
+                      ((symbol-function 'display-graphic-p) (lambda (&optional _) graphical))
+                      ((symbol-function 'herdrel-ui--popup-frame-p) (lambda (&optional _) t))
+                      ((symbol-function 'herdrel-ui--find-popup-frame) (lambda () popup))
+                      ((symbol-function 'select-frame-set-input-focus) #'ignore)
+                      ((symbol-function 'herdrel--dismiss-popup-frame)
+                       (lambda () (setq dismissed t)))
+                      ((symbol-function 'pop-to-buffer)
+                       (lambda (buf &rest _) (setq fallback buf))))
+              (herdrel-agents-mode)
+              (set-window-buffer (selected-window) (current-buffer))
+              (herdrel-machines)
+              (should (eq (window-buffer (frame-selected-window popup)) machines))
+              (should-not fallback)
+              (with-current-buffer machines
+                (call-interactively (key-binding "q"))
+                (should dismissed)
+                (setq dismissed nil)
+                (herdrel-machines)
+                (should dismissed))
+              (setq graphical nil)
+              (herdrel-machines)
+              (should (eq fallback machines)))
+          (kill-buffer machines))))))
 
 (ert-deftest herdrel-overview-dismiss-before-launch-prompts ()
   "Read launch defaults in the popup and prompt in the parent buffer."
@@ -553,6 +611,11 @@
                   ((symbol-function 'read-string)
                    (lambda (&rest _) (should (eq (current-buffer) parent)) "codex"))
                   ((symbol-function 'herdrel-create-terminal) #'list))
+          (with-temp-buffer
+            (insert (propertize "box" 'tabulated-list-id "box"))
+            (herdrel-machines-mode)
+            (should (equal (call-interactively (key-binding "n"))
+                           '(:on "box" :cwd nil :line "codex" :group "other"))))
           (cl-labels ((launch (view key &optional prefix)
                         (with-temp-buffer
                           (setq default-directory "/tmp/popup/")
@@ -656,7 +719,7 @@
           (should (equal (launch 'herdrel-agents-section "ungrouped") '("chosen" "entered")))
           (should (equal (launch 'herdrel-address "t1") '("chosen" "entered")))
           (herdrel-ui--agents-toggle-sort)
-          (should (string-match-p "By Machine" header-line-format))
+          (should (string-match-p "By Machine" (car header-line-format)))
           (should (equal (launch 'herdrel-agents-section "local") '(nil "entered")))
           (should (eq (herdrel-machine-at-point) 'local))
           (should (equal (launch 'herdrel-address "t1") '(nil "entered")))
@@ -947,7 +1010,7 @@
             (let ((txt (buffer-substring-no-properties (point-min) (point-max))))
               (should (string-match-p addr txt))
               (should (string-match-p "demo-agent" txt))
-              (should (string-match-p "g:agents" header-line-format))))
+              (should (string-match-p "g:agents" (car header-line-format)))))
 
           ;; 5. Pin, mark unread, rename -> verify Core labels update via event stream.
           (herdrel-terminal-set-field addr 'pinned t)

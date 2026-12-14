@@ -54,11 +54,6 @@ you prefer, e.g. \"opencode\" or \"claude\"."
   :type 'boolean
   :group 'herdrel)
 
-(defcustom herdrel-evil-setup t
-  "When non-nil, configure Evil keybindings when `evil' is loaded."
-  :type 'boolean
-  :group 'herdrel)
-
 (defcustom herdrel-notify-sound nil
   "Optional sound alerts played by `herdrel-notify-mode'.
 - nil (default): silent (no sound played).
@@ -679,55 +674,10 @@ terminals reads via Core `file.read'."
 ;;; =====================================================================
 
 (declare-function evil-set-initial-state "evil" (mode state))
-(declare-function evil-define-key* "evil" (state keymap key def &rest bindings))
-
-(defun herdrel--setup-evil ()
-  "Configure non-conflicting Evil bindings for `herdrel' modes."
-  (when herdrel-evil-setup
-    (evil-set-initial-state 'herdrel-compose-mode 'insert)
-    (dolist (spec
-             `((,herdrel-agents-mode-map
-                ("RET" . ,#'herdrel-ui--agents-open)
-                ("TAB" . ,#'herdrel-ui--agents-toggle-fold)
-                ("<tab>" . ,#'herdrel-ui--agents-toggle-fold)
-                ("o" . ,#'herdrel-observe)
-                ("s" . ,#'herdrel-ui--agents-toggle-sort)
-                ("a" . ,#'herdrel-ui--agents-toggle-all)
-                ("f" . ,#'herdrel-ui--agents-toggle-finished)
-                ("gG" . ,#'herdrel-ui--agents-filter-group)
-                ("m" . ,#'herdrel-set-group)
-                ("n" . ,#'herdrel-run)
-                ("N" . ,#'herdrel-duplicate)
-                ("t" . ,#'herdrel-run-template)
-                ("p" . ,#'herdrel-toggle-pin)
-                ("u" . ,#'herdrel-mark-unread-command)
-                ("r" . ,#'herdrel-rename)
-                ("S" . ,#'herdrel-send)
-                ("d" . ,#'herdrel-diff)
-                ("F" . ,#'herdrel-find-file)
-                ("I" . ,#'herdrel-interrupt)
-                ("D" . ,#'herdrel-kill)
-                ("x" . ,#'herdrel-rm)
-                ("gr" . ,#'herdrel-ui--agents-refresh)
-                ("g?" . ,#'herdrel-ui--agents-menu)
-                ("H" . ,#'herdrel-ui--agents-menu)
-                ("q" . ,#'herdrel-ui--quit-window))
-               (,herdrel-machines-mode-map
-                ("a" . ,#'herdrel-machine-add)
-                ("c" . ,#'herdrel-machine-connect)
-                ("r" . ,#'herdrel-machine-rename)
-                ("D" . ,#'herdrel-machine-rm)
-                ("N" . ,#'herdrel-run)
-                ("gr" . ,#'herdrel-refresh-machines)
-                ("g?" . ,#'herdrel-ui--machines-menu)
-                ("H" . ,#'herdrel-ui--machines-menu)
-                ("q" . ,#'quit-window))))
-      (let ((map (car spec)))
-        (dolist (pair (cdr spec))
-          (evil-define-key* '(normal motion) map (kbd (car pair)) (cdr pair)))))))
 
 (with-eval-after-load 'evil
-  (herdrel--setup-evil))
+  (when herdrel-evil-setup
+    (evil-set-initial-state 'herdrel-compose-mode 'insert)))
 
 (provide 'herdrel-extras)
 ;;; herdrel-extras.el ends here

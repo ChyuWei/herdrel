@@ -42,10 +42,10 @@
   "Face for the `Needs you' urgency badge in `herdrel-agents'."
   :group 'herdrel)
 
-;;; Unified overview (`herdrel-agents-mode'): popup display & grouped view
+;;; Shared overview display and key bindings
 
 (defcustom herdrel-ui-popup-child-frame nil
-  "When non-nil, display `herdrel-agents' and `herdrel-list' in a child-frame.
+  "When non-nil, display Agents, List and Machines in a shared child-frame.
 Uses Emacs's built-in `display-buffer-in-child-frame' on GUI frames (zero
 external packages) so opening the overview never splits or resizes terminal
 windows.  Automatically falls back to `pop-to-buffer' on TTY frames.
@@ -77,6 +77,13 @@ Used when `herdrel-ui-popup-child-frame' is non-nil."
   "Return an existing live `herdrel' popup child-frame, or nil."
   (seq-find #'herdrel-ui--popup-frame-p (frame-list)))
 
+(defun herdrel-ui--reuse-popup (buffer _alist)
+  "Display BUFFER in an existing Herdrel popup, or return nil."
+  (when-let* ((frame (herdrel-ui--find-popup-frame))
+              (window (frame-selected-window frame)))
+    (set-window-buffer window buffer)
+    window))
+
 (defun herdrel-ui--display-buffer (buf)
   "Display overview BUF via `pop-to-buffer' or an optional child-frame.
 When `herdrel-ui-popup-child-frame' is non-nil on a graphical frame, uses
@@ -91,20 +98,17 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
    ((and (herdrel-ui--popup-frame-p) (eq (current-buffer) buf))
     (herdrel--dismiss-popup-frame)
     nil)
-   ;; Reuse an existing herdrel popup child-frame instead of stacking frames.
-   ((when-let* ((existing (herdrel-ui--find-popup-frame))
-                (win (frame-selected-window existing)))
-      (set-window-buffer win buf)
-      (select-frame-set-input-focus existing)
-      win))
    (t
-    (let* ((params (cons '(herdrel-popup . t)
+    ;; Apply side-window rules in the parent even when invoked from a popup.
+    (let* ((parent (and (herdrel-ui--popup-frame-p) (frame-parent)))
+           (params (cons '(herdrel-popup . t)
                          (assq-delete-all 'herdrel-popup
                                           (copy-alist herdrel-ui-child-frame-parameters))))
-           (win (display-buffer
-                 buf
-                 (list #'display-buffer-in-child-frame
-                       (cons 'child-frame-parameters params)))))
+           (win (with-selected-frame (or parent (selected-frame))
+                  (display-buffer
+                   buf
+                   (list '(herdrel-ui--reuse-popup display-buffer-in-child-frame)
+                         (cons 'child-frame-parameters params))))))
       (when (window-live-p win)
         (select-frame-set-input-focus (window-frame win))
         (select-window win))
@@ -121,6 +125,8 @@ Returns the window showing BUF, or nil if an already-open popup was toggled."
   (let ((km (or map (make-sparse-keymap))))
     (dolist (pair bindings km)
       (define-key km (kbd (car pair)) (cdr pair)))))
+
+;;; Grouped Agents and List overview
 
 (defcustom herdrel-agents-default-sort 'priority
   "Default grouping/sorting mode for `herdrel-agents' / `herdrel-list'.
@@ -757,6 +763,35 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
       (max 1 (1- (window-body-width win)))
     80))
 
+(defun herdrel-ui--key-hints ()
+  "Return shortcuts for the current overview and active keymaps."
+  (let* ((machines (derived-mode-p 'herdrel-machines-mode))
+         (menu (if machines #'herdrel-ui--machines-menu #'herdrel-ui--agents-menu))
+         (bindings (if machines
+                       '((herdrel-machine-add "add" "a")
+                         (herdrel-machine-connect "connect" "c")
+                         (herdrel-machine-rm "forget" "x")
+                         (herdrel-refresh-machines "refresh" "g" "gr"))
+                     `((herdrel-duplicate "dup" "N")
+                       (herdrel-rm "remove" "x")
+                       (herdrel-ui--agents-toggle-sort "sort" "s")
+                       (herdrel-ui--agents-toggle-all
+                        ,(if herdrel-agents--show-all "agents" "all") "a")))))
+    (string-join
+     (cl-loop for (command label . keys) in
+              (append `((,menu "menu" "?" "g?" "H")
+                        (herdrel-ui--quit-window "quit" "q")
+                        (herdrel-run "new" "n"))
+                      bindings)
+              for key = (seq-find (lambda (k) (eq (key-binding k) command)) keys)
+              when key collect (concat key ":" label))
+     "  ")))
+
+(defun herdrel-ui--show-key-hints (buf)
+  "Show the same shortcuts as the header of overview BUF."
+  (with-current-buffer buf
+    (message "herdrel: %s" (herdrel-ui--key-hints))))
+
 (defun herdrel-agents--header-line (total needs by-priority)
   "Show TOTAL terminals.  Include NEEDS unless grouped BY-PRIORITY."
   (concat
@@ -768,7 +803,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
      (propertize (format "  ·  %d need%s you" needs (if (= needs 1) "s" ""))
                  'face 'herdrel-status-blocked))
    (propertize
-    (format "   [%s%s%s%s]   s:sort  a:%s  f:fin  G:grp  ?:menu"
+    (format "   [%s%s%s%s]"
             (pcase herdrel-agents--sort
               ('machine "By Machine")
               ('group "By Group")
@@ -777,8 +812,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
             (if herdrel-agents--show-finished " · +fin" "")
             (if herdrel-agents--group-filter
                 (concat " · g:" herdrel-agents--group-filter)
-              "")
-            (if herdrel-agents--show-all "agents" "all"))
+              ""))
     'face 'shadow)))
 
 (defun herdrel-agents--prepare-section (group helpers columns now by-priority)
@@ -872,9 +906,10 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
     (setq herdrel-agents--dirty nil
           herdrel-agents--last-width width
           header-line-format
-          (herdrel-agents--header-line (plist-get model :total)
-                                       (plist-get model :needs)
-                                       by-priority))
+          (list (herdrel-agents--header-line (plist-get model :total)
+                                            (plist-get model :needs)
+                                            by-priority)
+                "   " '(:eval (herdrel-ui--key-hints))))
     (setq mode-name
           (format "Herdr[%s%s]"
                   (if (herdrel-connected-p)
@@ -1061,7 +1096,7 @@ visible window, marks it dirty and defers rendering until next display."
   "Major mode displaying Herdr Core agents and terminals in a grouped view.
 Supports priority, group and machine sections, foldable sub-agents, group and
 finished-terminal filtering, and one column header shared by all sections.
-Press `?' for a menu.
+Press `?' for a menu (`g?' in Evil).
 
 \\{herdrel-agents-mode-map}"
   (setq-local truncate-lines t
@@ -1103,7 +1138,7 @@ GROUP filters by group, and SORT overrides `herdrel-agents-default-sort'."
       (with-current-buffer buf
         (herdrel-agents--on-pre-redisplay nil))
       (when shown
-        (message "herdrel: ? menu | RET open | TAB fold | s sort | a all | f fin | G grp | p pin")))))
+        (herdrel-ui--show-key-hints buf)))))
 
 ;;;###autoload
 (cl-defun herdrel-agents (&key (all herdrel-agents-include-non-agents) finished group sort)
@@ -1127,21 +1162,23 @@ GROUP, and SORT filter or sort the initial view."
 (defvar herdrel-machines-mode-map
   (herdrel-ui--bind-keys
    `(("a" . ,#'herdrel-machine-add) ("c" . ,#'herdrel-machine-connect)
-     ("r" . ,#'herdrel-machine-rename) ("D" . ,#'herdrel-machine-rm)
+     ("r" . ,#'herdrel-machine-rename) ("x" . ,#'herdrel-machine-rm)
      ("n" . ,#'herdrel-run) ("g" . ,#'herdrel-refresh-machines)
-     ("q" . ,#'quit-window) ("?" . ,#'herdrel-ui--machines-menu)))
+     ("q" . ,#'herdrel-ui--quit-window) ("?" . ,#'herdrel-ui--machines-menu)))
   "Keymap for `herdrel-machines-mode'.")
 
 ;;;###autoload
 (define-derived-mode herdrel-machines-mode tabulated-list-mode "Herdr-Machines"
   "Major mode listing remote Herdr Core machines.
-Press `?' for an interactive keybinding menu.
+Press `?' for a menu (`g?' in Evil).
 
 \\{herdrel-machines-mode-map}"
   (setq tabulated-list-format
         [("Name" 14 t) ("State" 12 t) ("Target" 24 t)
          ("Host" 16 t) ("Version" 10 t) ("Why" 0 nil)]
         tabulated-list-padding 1
+        tabulated-list-use-header-line nil
+        header-line-format '(" Machines  " (:eval (herdrel-ui--key-hints)))
         tabulated-list-entries #'herdrel-machines--entries)
   (tabulated-list-init-header))
 
@@ -1163,13 +1200,15 @@ Press `?' for an interactive keybinding menu.
       (when (and (derived-mode-p 'herdrel-machines-mode)
                  (not (eq herdrel-machines--rendered herdrel--machines)))
         (tabulated-list-revert t)
+        ;; Skip the in-buffer column header when no row was restored.
+        (when (and herdrel--machines (bobp)) (forward-line 1))
         (setq herdrel-machines--rendered herdrel--machines)))))
 
 (add-hook 'herdrel-ui-refresh-hook #'herdrel-ui--redraw-machines)
 
 ;;;###autoload
 (defun herdrel-machines ()
-  "Display the Herdr Core remote machines buffer via `pop-to-buffer'."
+  "Display remote machines using `herdrel-ui-popup-child-frame'."
   (interactive)
   (herdrel-ensure-connected)
   (let ((buf (get-buffer-create "*herdrel-machines*")))
@@ -1177,8 +1216,8 @@ Press `?' for an interactive keybinding menu.
       (unless (derived-mode-p 'herdrel-machines-mode)
         (herdrel-machines-mode))
       (herdrel-refresh-machines))
-    (pop-to-buffer buf)
-    (message "herdrel-machines: ? menu | a add | c connect | r rename | D forget | n run")))
+    (when (herdrel-ui--display-buffer buf)
+      (herdrel-ui--show-key-hints buf))))
 
 ;;; Composable prefix keymap (user opts in; zero global bindings claimed)
 
@@ -1239,10 +1278,10 @@ Bind it to your preferred prefix, e.g.:
     ("a" "Add machine (C-u for options)" herdrel-machine-add)
     ("c" "Connect / reconnect" herdrel-machine-connect)
     ("r" "Rename machine" herdrel-machine-rename)
-    ("D" "Forget machine" herdrel-machine-rm)
+    ("x" "Forget machine" herdrel-machine-rm)
     ("n" "Run terminal on machine" herdrel-run)
     ("g" "Refresh" herdrel-refresh-machines)
-    ("q" "Quit window" quit-window)]])
+    ("q" "Quit window" herdrel-ui--quit-window)]])
 
 ;;;###autoload (autoload 'herdrel-menu "herdrel-ui" nil t)
 (transient-define-prefix herdrel-menu ()
@@ -1280,6 +1319,63 @@ Bind it to your preferred prefix, e.g.:
     ("m" "Remote machines" herdrel-machines)
     ("c" "Connect" herdrel-connect)
     ("q" "Disconnect" herdrel-disconnect)]])
+
+;;; Optional Evil bindings for independently loaded overviews
+
+(defcustom herdrel-evil-setup t
+  "When non-nil, configure Evil keybindings when `evil' is loaded."
+  :type 'boolean
+  :group 'herdrel)
+
+(declare-function evil-define-key* "evil" (state keymap key def &rest bindings))
+
+(defun herdrel--setup-evil ()
+  "Configure Evil bindings for Agents, List and Machines."
+  (when herdrel-evil-setup
+    (dolist (spec
+             `((,herdrel-agents-mode-map
+                ("RET" . ,#'herdrel-ui--agents-open)
+                ("TAB" . ,#'herdrel-ui--agents-toggle-fold)
+                ("<tab>" . ,#'herdrel-ui--agents-toggle-fold)
+                ("o" . ,#'herdrel-observe)
+                ("s" . ,#'herdrel-ui--agents-toggle-sort)
+                ("a" . ,#'herdrel-ui--agents-toggle-all)
+                ("f" . ,#'herdrel-ui--agents-toggle-finished)
+                ("gG" . ,#'herdrel-ui--agents-filter-group)
+                ("m" . ,#'herdrel-set-group)
+                ("n" . ,#'herdrel-run)
+                ("N" . ,#'herdrel-duplicate)
+                ("t" . ,#'herdrel-run-template)
+                ("p" . ,#'herdrel-toggle-pin)
+                ("u" . ,#'herdrel-mark-unread-command)
+                ("r" . ,#'herdrel-rename)
+                ("S" . ,#'herdrel-send)
+                ("d" . ,#'herdrel-diff)
+                ("F" . ,#'herdrel-find-file)
+                ("I" . ,#'herdrel-interrupt)
+                ("D" . ,#'herdrel-kill)
+                ("x" . ,#'herdrel-rm)
+                ("gr" . ,#'herdrel-ui--agents-refresh)
+                ("g?" . ,#'herdrel-ui--agents-menu)
+                ("H" . ,#'herdrel-ui--agents-menu)
+                ("q" . ,#'herdrel-ui--quit-window))
+               (,herdrel-machines-mode-map
+                ("a" . ,#'herdrel-machine-add)
+                ("c" . ,#'herdrel-machine-connect)
+                ("r" . ,#'herdrel-machine-rename)
+                ("x" . ,#'herdrel-machine-rm)
+                ("n" . ,#'herdrel-run)
+                ("N" . ,#'herdrel-run) ; Previous Machines binding.
+                ("gr" . ,#'herdrel-refresh-machines)
+                ("g?" . ,#'herdrel-ui--machines-menu)
+                ("H" . ,#'herdrel-ui--machines-menu)
+                ("q" . ,#'herdrel-ui--quit-window))))
+      (let ((map (car spec)))
+        (dolist (pair (cdr spec))
+          (evil-define-key* '(normal motion) map (kbd (car pair)) (cdr pair)))))))
+
+(with-eval-after-load 'evil
+  (herdrel--setup-evil))
 
 ;;; Obsolete names retained for existing configurations
 
