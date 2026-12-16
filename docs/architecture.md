@@ -5,6 +5,15 @@ owns the view. Herdrel uses one `hc connect` process per connection and one
 Ghostel terminal per attached buffer. See [Verification status](#verification-status)
 for test coverage and remaining manual checks.
 
+## Technical Highlights
+
+- **Session ownership** — Herdr Core owns PTYs and processes. Herdrel maps terminals to Emacs buffers and respects `display-buffer-alist` for window placement.
+- **Multiplexed transport** — One long-lived `hc connect` pipe carries JSON-RPC on channel 0, with separate channels for events and terminal streams.
+- **Native JSON-RPC** — Herdrel subclasses Emacs's built-in `jsonrpc-connection` in Emacs Lisp to work with Core's binary framing.
+- **Flow control** — Herdrel drains terminal output in bounded FIFO batches, yields to the Emacs event loop, and returns `CREDIT` only after the renderer consumes the bytes.
+- **Terminal rendering** — [Ghostel](https://github.com/dakra/ghostel) renders each buffer with `libghostty-vt` without a local subprocess per terminal. When supported by Core, Herdrel sends terminal-generated replies separately from keystrokes using `AUTOMATIC_INPUT`.
+- **Agent status** — Herdrel tracks OSC 7501 status reports and turn counters from Core without parsing terminal text.
+
 ## Object Model and Display Boundaries
 
 | Herdr Concept | Emacs Object / Mechanism |
@@ -23,35 +32,35 @@ Boundary rules:
 
 ## From an Emacs command to a terminal
 
-See [Function layers](docs/function-layers.md) for command entry points,
+See [Function layers](function-layers.md) for command entry points,
 argument collection and the underlying operations.
 
-1. [herdrel.el](herdrel.el) loads the full package. Individual commands can
-   also autoload [herdrel-ui.el](herdrel-ui.el) directly. The grouped agent
+1. [herdrel.el](../herdrel.el) loads the full package. Individual commands can
+   also autoload [herdrel-ui.el](../herdrel-ui.el) directly. The grouped agent
    overview derives from `special-mode` and uses `tabulated-list-print-entry`
    for column alignment. Herdrel manages the shared header, section folding
    and helper trees. The flat machine list uses `tabulated-list-mode`.
-   [herdrel-commands.el](herdrel-commands.el) provides general interactive
+   [herdrel-commands.el](../herdrel-commands.el) provides general interactive
    commands, buffer context and minibuffer readers. Interactive commands
    resolve the target before dismissing a Herdrel popup. The shared reader for
    `herdrel-run` takes launch defaults from the row or heading at point.
    Commands can load without the overview UI.
-2. [herdrel-core.el](herdrel-core.el) provides the non-interactive API for
+2. [herdrel-core.el](../herdrel-core.el) provides the non-interactive API for
    terminal queries, creation and attachment, groups, machines, file transfers
    and command execution. State reads fields from cached records through
-   `herdrel-terminal-field`. Core writes [editable fields](docs/function-layers.md#terminal-fields)
+   `herdrel-terminal-field`. Core writes [editable fields](function-layers.md#terminal-fields)
    by address through `herdrel-terminal-set-field`. Opening a terminal reuses its live buffer or
-   requests an attach through [herdrel-rpc.el](herdrel-rpc.el).
-3. [herdrel-session.el](herdrel-session.el) owns the connection, subscriptions,
+   requests an attach through [herdrel-rpc.el](../herdrel-rpc.el).
+3. [herdrel-session.el](../herdrel-session.el) owns the connection, subscriptions,
    cache refresh, address-to-buffer map and recovery. Session can load on its
    own. Core depends on Session and can load without UI or Extras.
-4. [herdrel-transport.el](herdrel-transport.el) routes channel 0 to RPC,
-   subscription bytes to [herdrel-state.el](herdrel-state.el), and attached
-   terminal streams to [herdrel-vt.el](herdrel-vt.el).
+4. [herdrel-transport.el](../herdrel-transport.el) routes channel 0 to RPC,
+   subscription bytes to [herdrel-state.el](../herdrel-state.el), and attached
+   terminal streams to [herdrel-vt.el](../herdrel-vt.el).
 5. The VT layer feeds Ghostel, synchronizes the working directory (including
-   explicit TRAMP mappings), and uses [herdrel-color.el](herdrel-color.el) to
+   explicit TRAMP mappings), and uses [herdrel-color.el](../herdrel-color.el) to
    adapt contrast. These operations work before the optional commands in
-   [herdrel-extras.el](herdrel-extras.el) load.
+   [herdrel-extras.el](../herdrel-extras.el) load.
 
 ## Transport and session state
 
@@ -110,7 +119,7 @@ reconciliation, so the UI does not keep showing stale attachments.
 ## VT backend
 
 Ghostel's Bridged Terminal API accepts raw bytes without starting a shell.
-Herdrel supplies input and resize callbacks. The [original VT evaluation](docs/p0.1-vt-evaluation.md)
+Herdrel supplies input and resize callbacks. The [original VT evaluation](p0.1-vt-evaluation.md)
 records the alternatives and measurements for the versions tested at the time.
 
 ## Native Workflows and Emacs Ecosystem Integration
@@ -134,14 +143,14 @@ records the alternatives and measurements for the versions tested at the time.
 
 ## Verification status
 
-[Run the checks](README.md#development--testing) in an isolated Core session.
+[Run the checks](development.md) in an isolated Core session.
 
 | Coverage | Tests |
 | --- | --- |
-| Framing, RPC cleanup, split NDJSON, flow control and simulated size handoff | [Unit tests](test/herdrel-p0-unit-test.el) |
-| Live Core, terminal attach, Vim, less, large output and observer behavior | [Integration tests](test/herdrel-p0-integration-test.el) |
-| Session lifecycle, groups, files, project and editor integration | [Session tests](test/herdrel-p1-test.el) and [editor tests](test/herdrel-p2-test.el) |
-| Reconnection, stale callbacks, redraws and timer cleanup | [Regression tests](test/herdrel-review-fixes-test.el) |
+| Framing, RPC cleanup, split NDJSON, flow control and simulated size handoff | [Unit tests](../test/herdrel-p0-unit-test.el) |
+| Live Core, terminal attach, Vim, less, large output and observer behavior | [Integration tests](../test/herdrel-p0-integration-test.el) |
+| Session lifecycle, groups, files, project and editor integration | [Session tests](../test/herdrel-p1-test.el) and [editor tests](../test/herdrel-p2-test.el) |
+| Reconnection, stale callbacks, redraws and timer cleanup | [Regression tests](../test/herdrel-review-fixes-test.el) |
 
 Live dual-viewer handoff is gated by the negotiated `size_control` feature.
 Core 0.1.23 skips that case. Passing the simulation does not verify a live
@@ -149,8 +158,8 @@ handoff. GUI focus, input methods and multi-frame sizing still need manual check
 
 ## References
 
-- [Implementation history](docs/implementation-history.md) — Original P0–P2 milestones.
-- [docs/p0.1-vt-evaluation.md](docs/p0.1-vt-evaluation.md) — VT backend evaluation, benchmarks, and isolated Core verification.
+- [Implementation history](implementation-history.md) — Original P0–P2 milestones.
+- [docs/p0.1-vt-evaluation.md](p0.1-vt-evaluation.md) — VT backend evaluation, benchmarks, and isolated Core verification.
 - Herdr Core protocol & OpenRPC specification (`hc schema` / `rpc.discover`).
 - GNU Emacs built-in `jsonrpc.el` (`jsonrpc-connection` extension API).
 - `ghostel` Bridged Terminal API (`ghostel-make-terminal`, `ghostel-write-output`, `ghostel-set-size`).

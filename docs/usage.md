@@ -1,0 +1,126 @@
+# Using Herdrel
+
+The examples use the `C-c h` prefix from the [installation guide](../README.md#installation).
+You can also run each command with `M-x`.
+
+## Discover everything with built-in `transient` menus
+
+- Run **`M-x herdrel-menu`** (or **`C-c h ?`**) for the top-level command hub.
+- Inside `*herdrel-agents*` or `*herdrel-machines*`, press **`?`** to open the shortcut menu or **`q`** to quit the view. In Evil normal and motion states, **`g?`** or **`H`** opens the menu and **`?`** searches backward. The header and opening message show the active shortcuts.
+
+## Monitor and jump between agents
+
+```text
+C-c h A   -> herdrel-agents          Open unified overview (agents only by default)
+C-c h l   -> herdrel-list            Open unified overview (all terminals & CLI shells)
+C-c h s   -> herdrel-switch          Pick a terminal (grouped & annotated for Vertico/Marginalia)
+C-c h a   -> herdrel-next-attention  Jump to next blocked/error or unread-done agent
+```
+
+Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
+- **`s`** cycles through **Priority** (Needs you, Done, Working, Idle and optionally Finished), **By Group** and **By Machine**. Pinned terminals stay at the top. The machine view lists local terminals under Local and remote terminals under their Core machine names.
+- Sections and sub-agent trees start expanded. **`TAB`** toggles the section or tree at point. Blocked helpers raise their parent’s priority and force the tree open.
+- **`a`** toggles between agents-only and all terminals; **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
+- **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
+- **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
+- **`x`** removes a finished terminal record. **`k`** (`D` in Evil) asks for confirmation before terminating a running terminal.
+
+## Start or duplicate a terminal
+
+Press **`n`** in Agents, List or Machines, or run **`M-x herdrel-run`**
+from any buffer. Both use the same command. Herdrel asks for missing
+values in this order.
+
+1. **Machine** — Leave it empty to run locally.
+2. **Group** — Leave it empty to start without a group.
+3. **Working directory** — Choose a local directory. Remote launches use
+   Core's default directory on the target machine.
+4. **Command** — Enter a command or leave it empty for a shell. Pressing
+   `RET` here starts the terminal.
+
+The current buffer determines which questions you see. For example,
+pressing `n` on a Machines row asks for **Group → Command**. In Agents
+by group, pressing `n` on a named group asks for **Machine**, then
+**Working directory** if local, then **Command**.
+
+| Where you run the command | Machine | Group |
+| --- | --- | --- |
+| Local file buffer | Local | Ask |
+| TRAMP buffer | Unique [machine mapping](configuration.md#writable-remote-editing-via-tramp) or ask | Ask |
+| Herdrel terminal | Current terminal's machine | Ask |
+| Agents/List by priority | Ask | Ask |
+| Agents/List by group | Ask | Selected group or ask |
+| Agents/List by machine | Selected machine or ask | Ask |
+| Machines | Selected remote machine | Ask |
+
+In Agents/List, a section heading or row supplies only the field you
+grouped by. Pinned rows use their own value for that field. The Pinned
+heading and blank lines supply neither field. In Machines, select a row.
+
+Use **`C-u n`** or **`C-u C-c h r`** to choose both machine and group
+yourself. Outside the overviews, setting `herdrel-run-inherit-machine`
+to `nil` makes new terminals local by default.
+
+Press **`N`** on a terminal row in Agents or List, or run **`M-x herdrel-duplicate`**
+in a terminal buffer, to start another terminal on the same machine and in
+the same group. Herdrel uses the foreground working directory, falls back
+to the launch directory, and stops if neither is available. Enter a new
+command or press **`RET`** for the default shell. The original process,
+history and pin stay with the original terminal.
+
+## Send code and prompts
+
+Use `C-c h e` to send the selection or current line, or `C-c h C` to write a
+draft. See [Sending context](context.md) for formats, actions and destinations.
+
+## Work per project (`project.el`)
+
+Use these commands in a project recognized by `project.el`.
+
+- **`M-x herdrel-project-run`** (`C-c h J`) starts a terminal at the project root. By default the project name becomes the group. Set `herdrel-project-auto-group` to `nil` to skip grouping.
+- **`M-x herdrel-project-run-agent`** (`C-c h K`) starts `herdrel-agent-command` (default `opencode`) at the same root. Use `C-u` to choose a command.
+- **`M-x herdrel-project-switch`** (`C-c h j`) selects a live local terminal by its working directory.
+- **`M-x herdrel-project-list`** (`C-c h L`) opens `*herdrel-agents*` (all terminals) filtered to the current project group.
+
+Both launch commands use the project root even on a remote machine.
+For `/ssh:dev:/srv/app/`, Herdrel passes `/srv/app/` to Core. It asks
+you to choose a remote machine if the TRAMP mapping is missing or ambiguous.
+
+## Remote machines, files & uploads
+
+- **`M-x herdrel-machines`** (`C-c h m`) lists remote Core machines (`a` add, `c` connect, `r` rename, `x` forget). Forgetting a machine leaves remote programs running. Press **`n`** on a machine to choose an optional group, then enter a command.
+- **`a`** asks for an SSH target such as `devbox` from `~/.ssh/config` or `user@host:2222`, then an optional machine name. Leave the name empty to use the host name.
+- **`C-u a`** lets you choose SSH or Via, specify a remote `hc` session and mark the machine as temporary. Via takes a custom connection command such as `ssh -i ~/.ssh/work user@host` and requires a machine name. The command must accept the remote shell line as its last argument and pass bytes in both directions without prompting. Temporary machines stay registered until removed.
+- **`M-x herdrel-diff`** (`C-c h d`) runs `git diff` via Core `machine.exec` and opens `diff-mode` for both local and remote terminals.
+- **`M-x herdrel-find-file`** (`C-c h f`) opens local files natively, mapped remote machines via TRAMP, or unmapped remote files read-only via Core `file.read`.
+- **`M-x herdrel-put-file`** (`C-c h U`) — or dragging/pasting files into a terminal — uploads via `terminal.put_*` and inserts the remote path.
+
+![Updated search.js beside the unstaged Git diff opened by herdrel-diff in Emacs](showcase/review-diff.jpg)
+
+*After applying Pi's suggestion, press `d` on the terminal in the overview to review the changes in `diff-mode`.*
+
+## Inside a terminal buffer
+
+- Standard `ghostel` modes apply: **`C-c C-t`** toggles read-only Copy mode (`isearch`, selection, `M-w`), **`C-q`** forwards the next key literally to the terminal.
+- In read-only mode, `goto-address-mode` is enabled automatically, and **`M-x herdrel-open-at-point`** jumps to URLs or `file:line` references.
+- Standard Emacs **`bookmark-set`** / **`bookmark-jump`** and **`desktop-save-mode`** save and restore Core terminals by address (compatible with `activities.el` and `burly`).
+
+## Lifecycle & Design
+
+| Action | Effect |
+| --- | --- |
+| Delete Emacs window (`C-x 0`) | Hides the view; attach stream stays open |
+| Kill terminal buffer (`C-x k`) | Detaches (`CLOSE`) silently; Core terminal keeps running |
+| `M-x herdrel-kill` | Explicitly terminates the Core program (with confirmation) |
+| Exit the shell or top-level program | Keeps the final output in a read-only buffer by default |
+| Quit Emacs | Disconnects cleanly; all Core programs keep running |
+
+To close the buffer on a successful exit, use
+`(setq herdrel-kill-buffer-on-exit 'success)`. In Bash and Zsh, `exit`
+without an argument or `C-d` can inherit the last command's nonzero exit
+status. To close the buffer regardless of exit status, use
+`(setq herdrel-kill-buffer-on-exit t)`. Exiting an agent started inside a
+shell leaves the buffer open until the shell itself exits.
+
+- **No `tab-bar` dependency** — Herdrel stores logical groups in Core’s `herdrel` document. Emacs manages window placement through `display-buffer-alist`.
+- **Status from Core only** — Agent status (`blocked`, `error`, `working`, `done`, `idle`) comes exclusively from Core's OSC 7501 reports and turn counter; `herdrel` never scrapes terminal text.

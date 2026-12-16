@@ -1,8 +1,8 @@
 # Herdrel implementation history
 
 This record covers the original P0–P2 milestones. Commands, test counts and
-module boundaries below reflect those milestones. See the [current architecture](../ARCHITECTURE.md)
-for ownership and verification gaps, and the [README](../README.md) for current key bindings.
+module boundaries below reflect those milestones. See the [current architecture](architecture.md)
+for ownership and verification gaps, and the [usage guide](usage.md) for current key bindings.
 
 ## Overview and MVP Scope
 

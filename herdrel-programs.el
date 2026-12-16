@@ -4,7 +4,7 @@
 
 ;;; Commentary:
 
-;; Adapted from Herdr App's src/programs.rs (Apache-2.0, see assets/README.md).
+;; Adapted from Herdr App's src/programs.rs (Apache-2.0, see docs/third-party.md).
 ;; Only display metadata is inferred.  Never use it for status or permissions.
 
 ;;; Code:

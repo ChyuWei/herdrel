@@ -1,13 +1,14 @@
 # Herdrel development guidelines
 
-Use the [README](README.md) for current commands and configuration and the
-[architecture guide](ARCHITECTURE.md) for module responsibilities. The
+See the [usage guide](docs/usage.md) for commands, the
+[configuration reference](docs/configuration.md) for options, and the
+[architecture guide](docs/architecture.md) for module responsibilities. The
 [implementation history](docs/implementation-history.md) and
 [VT evaluation](docs/p0.1-vt-evaluation.md) record earlier decisions.
 
 ## Verification
 
-- Run [the project checks](README.md#development--testing) with `test/check.sh`.
+- Run [the project checks](docs/development.md) with `test/check.sh`.
   For individual tests and experiments, unset `HC_SOCKET`, use a unique
   `HC_SESSION`, and set XDG runtime, state and config directories under a
   fresh directory in `/tmp`. Never touch the user's Core session or terminals.

@@ -27,7 +27,7 @@ Load `herdrel` for the full package. For a smaller dependency, load
 adds project, region, Compose and other editor workflows.
 
 [Session](../herdrel-session.el) manages connections, subscriptions, caches
-and recovery for all three layers. See the [architecture guide](../ARCHITECTURE.md)
+and recovery for all three layers. See the [architecture guide](architecture.md)
 for transport, RPC, state and terminal lifetimes.
 
 ## Core operations
@@ -226,7 +226,7 @@ helpers and minibuffer readers belong to the interactive layer.
 
 `herdrel-compose` opens an editable draft without sending. Pass a target
 and draft string or let it format the active region. A custom launcher can
-[capture the selection before launching](../README.md#start-a-terminal-with-a-draft)
+[capture the selection before launching](lisp.md#start-a-terminal-with-a-draft)
 and pass the new address and text to `herdrel-compose`.
 
 ## View-specific commands
