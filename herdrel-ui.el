@@ -22,8 +22,9 @@
 (require 'herdrel-commands)
 
 ;; Optional P2 commands defined in `herdrel-extras.el' (autoloaded).
+(declare-function herdrel-send-context "herdrel-extras" ())
 (declare-function herdrel-send-region "herdrel-extras" (beg end address &optional instruction))
-(declare-function herdrel-compose "herdrel-extras" (&optional address draft))
+(declare-function herdrel-compose "herdrel-extras" (&optional address draft fresh))
 (declare-function herdrel-put-file "herdrel-extras" (address local-file &optional insert-path))
 (declare-function herdrel-project-run "herdrel-extras" (&optional line))
 (declare-function herdrel-project-switch "herdrel-extras" ())
@@ -1226,7 +1227,7 @@ Press `?' for a menu (`g?' in Evil).
    `(("A" . ,#'herdrel-agents) ("l" . ,#'herdrel-list) ("s" . ,#'herdrel-switch)
      ("a" . ,#'herdrel-next-attention) ("n" . ,#'herdrel-next) ("p" . ,#'herdrel-prev)
      ("r" . ,#'herdrel-run) ("t" . ,#'herdrel-run-template) ("o" . ,#'herdrel-observe)
-     ("S" . ,#'herdrel-send) ("w" . ,#'herdrel-send-region) ("C" . ,#'herdrel-compose)
+     ("S" . ,#'herdrel-send) ("w" . ,#'herdrel-send-region) ("e" . ,#'herdrel-send-context) ("C" . ,#'herdrel-compose)
      ("U" . ,#'herdrel-put-file) ("j" . ,#'herdrel-project-switch)
      ("J" . ,#'herdrel-project-run) ("L" . ,#'herdrel-project-list)
      ("K" . ,#'herdrel-project-run-agent)
@@ -1302,6 +1303,7 @@ Bind it to your preferred prefix, e.g.:
     ("t" "New from template" herdrel-run-template)
     ("o" "Observe (read-only)" herdrel-observe)
     ("C" "Compose prompt buffer" herdrel-compose)
+    ("e" "Send context" herdrel-send-context)
     ("w" "Send region" herdrel-send-region)
     ("S" "Send text" herdrel-send)
     ("U" "Upload file (put)" herdrel-put-file)

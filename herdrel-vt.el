@@ -550,6 +550,46 @@ otherwise falls back to the first visible window showing BUFFER, or nil."
 (defvar herdrel-vt--reply-buffer nil
   "Buffer currently processing Core output or a resize, if any.")
 
+(defun herdrel-vt-paste-ready-p (buffer conn)
+  "Return non-nil if BUFFER accepts user input on CONN."
+  (and (buffer-live-p buffer)
+       (with-current-buffer buffer
+         (and (eq herdrel-vt--conn conn)
+              (bound-and-true-p ghostel--term)
+              (fboundp 'ghostel--terminal-input-mode-p)
+              (herdrel-vt--active-transport)
+              (ghostel--terminal-input-mode-p)))))
+
+(defun herdrel-vt--bracketed-p ()
+  "Return non-nil when Ghostel has enabled bracketed paste."
+  (and (bound-and-true-p ghostel--term) (fboundp 'ghostel--mode-enabled)
+       (ghostel--mode-enabled ghostel--term 2004)))
+
+(defun herdrel-vt-bracketed-paste-p (buffer)
+  "Return non-nil if BUFFER has enabled bracketed paste after pending output."
+  (herdrel-vt--flush-queue buffer)
+  (and (buffer-live-p buffer)
+       (with-current-buffer buffer (herdrel-vt--bracketed-p))))
+
+(defun herdrel-vt-check-paste-text (text)
+  "Reject control characters in TEXT except tabs and line feeds."
+  ;; Match C1 as both Unicode characters and raw bytes.
+  (when (string-match-p "[\0-\x08\x0b-\x1f\x7f-\u009f\x80-\x9f]" text)
+    (user-error "Cannot paste control characters")))
+
+(defun herdrel-vt-paste (buffer conn text)
+  "Paste TEXT into writable BUFFER on CONN without adding a return."
+  (herdrel-vt-check-paste-text text)
+  (herdrel-vt--flush-queue buffer)
+  (unless (herdrel-vt-paste-ready-p buffer conn)
+    (user-error "Attach a writable terminal before pasting"))
+  (with-current-buffer buffer
+    (when (and (string-match-p "[\n\t]" text)
+               (not (herdrel-vt--bracketed-p)))
+      (user-error "Cannot safely paste this text here, use Compose"))
+    (let ((herdrel-vt--reply-buffer nil))
+      (ghostel-paste-string text))))
+
 (defun herdrel-vt--send (bytes)
   "Route BYTES from Ghostel according to the source of the callback.
 Only synchronous replies for this buffer are automatic input.  A nested
@@ -1097,7 +1137,8 @@ RESUMED joins passively without claiming size ownership."
         (herdrel-transport-send-close (herdrel-rpc--transport conn) ch)
         (error "Herdrel-vt: observer path for %s does not support resize_notifications" address))
       (let* ((prev-managed
-              (when (buffer-live-p buffer)
+              ;; Preserve private names on temporary attachments.
+              (when (and (buffer-live-p buffer) (not (string-prefix-p " " (buffer-name buffer))))
                 (let ((m (buffer-local-value 'herdrel-vt--managed-buffer-name buffer)))
                   (or (null m) (equal (buffer-name buffer) m)))))
              (buf-name (herdrel-vt-format-buffer-name address term-rec))

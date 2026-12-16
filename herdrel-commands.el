@@ -799,6 +799,9 @@ When LINE-NUM is a positive integer, jump to that line."
       (forward-line (1- line-num)))
     buf))
 
+(defvar-local herdrel-diff-unmapped-p nil
+  "Non-nil for a remote Core diff without a matching Emacs directory.")
+
 ;;;###autoload
 (defun herdrel-diff (address)
   "Show git diff for terminal ADDRESS's current working directory.
@@ -821,8 +824,10 @@ Runs `git diff' via Core `machine.exec' and displays it in `diff-mode'."
        (format "*herdrel-diff: %s*" address) out
        (lambda ()
          (diff-mode)
-         (when (and (not machine) cwd (file-directory-p cwd))
-           (setq-local default-directory (file-name-as-directory cwd))))))))
+         (let ((dir (and cwd (if machine (herdrel-tramp-path machine cwd)
+                               (and (file-directory-p cwd) cwd)))))
+           (setq-local herdrel-diff-unmapped-p (and machine (not dir)))
+           (when dir (setq-local default-directory (file-name-as-directory dir)))))))))
 
 (defun herdrel--show-remote-file (machine path text &optional line-num)
   "Display remote file TEXT from MACHINE at PATH in a read-only buffer.

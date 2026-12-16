@@ -220,7 +220,8 @@ helpers and minibuffer readers belong to the interactive layer.
 | --- | --- | --- |
 | `herdrel-project-run` | `herdrel-create-terminal` | Use the project root and optionally group by project name. Resolve a TRAMP root to a remote machine or ask for one. |
 | `herdrel-project-run-agent` | `herdrel-create-terminal` via `herdrel-project-run` | Use `herdrel-agent-command` or ask with a prefix. |
-| `herdrel-send-region` | `herdrel-send-text` | Format the active region and optionally prepend an instruction. |
+| `herdrel-send-context` | `herdrel-send-buffer-context` | Pick editor context, action and destination. |
+| `herdrel-send-region` | `herdrel-send-buffer-context` | Format the active region and optionally prepend an instruction. |
 | `herdrel-put-file` | `herdrel-put-local-file`, optionally `herdrel-send-text` | Upload a file and optionally insert its path. |
 
 `herdrel-compose` opens an editable draft without sending. Pass a target
