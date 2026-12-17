@@ -30,10 +30,19 @@ jobs:
       - uses: purcell/setup-emacs@34c6ded44899fd1bf74d2889558befd1750e61a7
         with:
           version: ${{ matrix.emacs }}
-      - name: Install terminal tools
+      - name: Ensure vim and less are available
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y vim less
+          if command -v vim && command -v less; then
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if sudo apt-get update -qq && sudo apt-get install -y vim less; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            echo "APT attempt $attempt failed, retrying in $((attempt * 5))s"
+            sleep "$((attempt * 5))"
+          done
       - name: Resolve and verify dependencies
         env:
           GH_TOKEN: ${{ github.token }}
