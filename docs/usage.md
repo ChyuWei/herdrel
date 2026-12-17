@@ -26,6 +26,13 @@ Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `
 - **`x`** removes a finished terminal record immediately. For a running terminal, it asks once before killing the program and removing its record.
 - **`k`** (`D` in Evil) asks before killing the program and keeps its record.
 
+Blocked and error rows show a one-line preview below the agent when the
+program reports a message via OSC 7501. Press **`M`** on that row to read
+the full message. Up and down skip previews. The status badge shows
+`Perm` for permission requests, `Ask` for questions, `Auth` for authentication
+and `Err` for errors, even without a message.
+Set `herdrel-agents-show-messages` to `nil` to hide previews.
+
 ## Start or duplicate a terminal
 
 Press **`n`** in Agents, List or Machines, or run **`M-x herdrel-run`**

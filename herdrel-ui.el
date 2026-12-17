@@ -315,13 +315,22 @@ to canonical status; LEAD accumulates ancestor tree connector strings."
           (push desc out))))
     (nreverse out)))
 
-(defun herdrel-agents--status-mark (status &optional compact)
+(defun herdrel-agents--status-mark (status &optional compact record)
   "Return propertized right-side status mark for canonical STATUS.
-When COMPACT is non-nil, uses `!' instead of `Needs you' for `blocked'."
+Prefer the blocking kind reported by RECORD.  Otherwise COMPACT
+shortens the generic `Needs you' mark."
   (pcase status
     ("blocked"
-     (propertize (if compact " ! " " Needs you ")
-                 'face 'herdrel-agents-badge-blocked))
+     (let ((report (plist-get record :status)))
+       (propertize
+        (pcase (cons (herdrel-terminal-field record 'raw-status)
+                     (and (listp report) (plist-get report :kind)))
+          (`("error" . ,_) " Err ")
+          (`("blocked" . "permission") " Perm ")
+          (`("blocked" . "question") " Ask ")
+          (`("blocked" . "auth") " Auth ")
+          (_ (if compact " ! " " Needs you ")))
+        'face 'herdrel-agents-badge-blocked)))
     ("working"
      (propertize "◐" 'face 'herdrel-status-working))
     ("done"
@@ -469,7 +478,7 @@ Show a count for FOLDED helpers."
                             'face 'shadow))
                ((eq field 'status)
                 (herdrel-agents--status-mark status
-                                             (and by-priority (not pinned))))
+                                             (and by-priority (not pinned)) rec))
                (t (when-let* ((text (herdrel-terminal-field rec field)))
                     (pcase field
                       ((or 'program 'agent)
@@ -599,7 +608,7 @@ BY-PRIORITY controls compact status mark formatting."
                (label (or (herdrel-terminal-field rec 'name)
                           (herdrel-terminal-field rec 'program)))
                (prefix (concat "    " (propertize tree 'face 'shadow)))
-               (mark (herdrel-agents--status-mark status by-priority))
+               (mark (herdrel-agents--status-mark status by-priority rec))
                (avail (max 10 (- width (string-width prefix)
                                  (string-width mark) 2)))
                (left (concat prefix
@@ -840,6 +849,43 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
              (plist-get group :members)))))
     (list group open rows)))
 
+(defcustom herdrel-agents-show-messages t
+  "Show one line of reported blocked and error messages in Agents and List."
+  :type 'boolean
+  :group 'herdrel)
+
+(defun herdrel-agents--preview (rec width &optional tree)
+  "Annotate the preceding row for REC within WIDTH, indented under TREE."
+  (when-let* ((herdrel-agents-show-messages)
+              ((equal (herdrel-agents--canonical-status rec) "blocked"))
+              (report (plist-get rec :status))
+              ((listp report))
+              (msg (herdrel--nonempty (plist-get report :msg)))
+              (line (herdrel--nonempty
+                     (string-trim (replace-regexp-in-string "[[:cntrl:]]+" " " msg)))))
+    ;; Keep one logical line per terminal.  Erasing the row removes its overlay.
+    (let* ((indent (+ 4 (string-width (or tree ""))))
+           (prefix (if (> width (+ indent 4)) (make-string indent ?\s) ""))
+           (text (concat prefix line))
+           (end (1- (point)))
+           (ov (make-overlay (line-beginning-position 0) end)))
+      (overlay-put ov 'evaporate t)
+      (overlay-put ov 'herdrel-message msg)
+      (overlay-put ov 'after-string
+                   (propertize (concat "\n" (herdrel-agents--truncate text width))
+                               'face 'shadow)))))
+
+(defun herdrel-agents-show-message ()
+  "Display the full reported message for the current overview row."
+  (interactive)
+  (let ((msg (get-char-property (line-beginning-position) 'herdrel-message))
+        (addr (herdrel-terminal-at-point)))
+    (unless msg (user-error "No message preview on this row"))
+    (with-help-window "*Herdrel Message*"
+      (princ addr)
+      (princ "\n\n")
+      (princ msg))))
+
 (defun herdrel-agents--insert-section (section layout width by-priority)
   "Insert SECTION using LAYOUT and WIDTH, with compact marks if BY-PRIORITY."
   (pcase-let* ((`(,group ,open ,rows) section)
@@ -874,10 +920,12 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
          (list 'herdrel-address addr
                'herdrel-agents-parent (when (and kids (not forced)) addr)
                'help-echo (string-join (delq nil fields) " · ")))
+        (herdrel-agents--preview rec width)
         (unless folded
           (dolist (h kids)
             (insert (herdrel-agents--format-helper-row h by-priority width)
-                    "\n")))))))
+                    "\n")
+            (herdrel-agents--preview (car h) width (nth 2 h))))))))
 
 (defun herdrel-agents--require-mode ()
   "Signal a user error outside an Agents or List buffer."
@@ -1070,6 +1118,7 @@ visible window, marks it dirty and defers rendering until next display."
      ("TAB"   . ,#'herdrel-ui--agents-toggle-fold)
      ("<tab>" . ,#'herdrel-ui--agents-toggle-fold)
      ("o"     . ,#'herdrel-observe)
+     ("M"     . ,#'herdrel-agents-show-message)
      ("s"     . ,#'herdrel-ui--agents-toggle-sort)
      ("a"     . ,#'herdrel-ui--agents-toggle-all)
      ("f"     . ,#'herdrel-ui--agents-toggle-finished)
@@ -1101,6 +1150,7 @@ Press `?' for a menu (`g?' in Evil).
 
 \\{herdrel-agents-mode-map}"
   (setq-local truncate-lines t
+              line-move-visual nil
               bidi-paragraph-direction 'left-to-right
               revert-buffer-function #'herdrel-agents--revert
               herdrel-agents--sort herdrel-agents-default-sort
@@ -1250,6 +1300,7 @@ Bind it to your preferred prefix, e.g.:
     ("RET" "Open / toggle section" herdrel-ui--agents-open)
     ("TAB" "Toggle fold (section/helpers)" herdrel-ui--agents-toggle-fold)
     ("o"   "Observe (read-only)" herdrel-observe)
+    ("M"   "Full message" herdrel-agents-show-message)
     ("s"   "Cycle Priority / Group / Machine" herdrel-ui--agents-toggle-sort)
     ("a"   "Toggle Agents-only / All" herdrel-ui--agents-toggle-all)
     ("f"   "Toggle finished" herdrel-ui--agents-toggle-finished)
@@ -1340,6 +1391,7 @@ Bind it to your preferred prefix, e.g.:
                 ("TAB" . ,#'herdrel-ui--agents-toggle-fold)
                 ("<tab>" . ,#'herdrel-ui--agents-toggle-fold)
                 ("o" . ,#'herdrel-observe)
+                ("M" . ,#'herdrel-agents-show-message)
                 ("s" . ,#'herdrel-ui--agents-toggle-sort)
                 ("a" . ,#'herdrel-ui--agents-toggle-all)
                 ("f" . ,#'herdrel-ui--agents-toggle-finished)
