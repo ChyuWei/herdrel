@@ -13,9 +13,20 @@ You can also run each command with `M-x`.
 ```text
 C-c h A   -> herdrel-agents          Open unified overview (agents only by default)
 C-c h l   -> herdrel-list            Open unified overview (all terminals & CLI shells)
-C-c h s   -> herdrel-switch          Pick a terminal (grouped & annotated for Vertico/Marginalia)
+C-c h s   -> herdrel-switch          Search live terminals across projects
 C-c h a   -> herdrel-next-attention  Jump to next blocked/error or unread-done agent
 ```
+
+From a file or terminal, press `C-c h s` and type an address, program, name,
+title, group, directory, status or blocking kind. With Orderless, try
+`herdrel codex` or `codex herdrel` to match both terms. The picker uses your
+Emacs completion styles with substring matching as a fallback. Press `RET`
+to open the selected terminal. On an Agents or List row, the command opens
+that terminal directly.
+
+`C-c h j` searches the same way within the current local project. Both
+pickers search full values even when [columns](configuration.md#terminal-fields)
+are hidden or shortened. For example, `working` matches the `◐` indicator.
 
 Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
 - **`s`** cycles through **Priority** (Needs you, Done, Working, Idle and optionally Finished), **By Group** and **By Machine**. Pinned terminals stay at the top. The machine view lists local terminals under Local and remote terminals under their Core machine names.

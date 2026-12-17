@@ -50,6 +50,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority`, `'group` or `'machine` |
 | `herdrel-programs-file` | `nil` | Optional local [program name overrides](#program-recognition) in Herdr App JSON format |
 | `herdrel-agents-columns` | `'(pin program group name cwd-name address status-duration status)` | [Terminal fields](#terminal-fields) in display order |
+| `herdrel-switch-columns` | `'(pin address program name cwd status)` | Columns in Switch and Project Switch |
 | `herdrel-agents-column-separator` | `" │ "` | Divider between columns. Set to `"  "` for a borderless table. |
 | `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in all three views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
@@ -77,9 +78,17 @@ symbols in display order. These are the defaults.
 ```elisp
 (setq herdrel-agents-columns
       '(pin program group name cwd-name address status-duration status)
+      herdrel-switch-columns
+      '(pin address program name cwd status)
       herdrel-vt-buffer-name-fields
       '(name program address))
 ```
+
+Switch and Project Switch accept the same 13 fields, widths and functions
+as the overview. Their rows use two spaces between columns. Widths are
+calculated across all candidates when the picker opens and stay fixed
+while you type. Keep `address` visible to tell similar terminals apart.
+Column choices do not restrict which terminal fields you can search.
 
 For full working directories, replace `cwd-name` with `cwd`. The overview
 abbreviates your local home directory to `~` and leaves remote paths intact.
@@ -125,6 +134,20 @@ type once per formatter.
         address status-duration status title))
 ```
 
+A column function can also read `herdrel-column-record` to combine values
+from the current row. Treat the record as read-only. For example, show
+the machine and directory together in Switch and Project Switch.
+
+```elisp
+(defun my-herdrel-location (directory)
+  (format "%s:%s"
+          (or (herdrel-terminal-field herdrel-column-record 'machine) "local")
+          directory))
+
+(setq herdrel-switch-columns
+      '(address program (cwd-name 8 30 my-herdrel-location) status))
+```
+
 When the window narrows, columns share the space left after reserving
 fixed widths, minimum widths, addresses and status indicators. If those
 reservations exceed the window width, they shrink too. Truncated values
@@ -146,9 +169,9 @@ Buffer names skip missing fields. An empty label falls back to the terminal addr
 | `process` | Both | OS name of the foreground process (`foreground.name`), such as `node`. |
 | `cwd` | Both | Full directory on the terminal's machine. Foreground directory (`foreground.cwd`) → launch directory (Core `cwd`). |
 | `cwd-name` | Both | Last component of the resolved `cwd`. |
-| `pin` | Overview | Star when the shared `herdr.pinned` label is nonempty. |
-| `status` | Overview | Finished on exit. Otherwise Needs you (blocked or error), Working, Done (unread turn when `turn > herdr.seen`), or Idle. A parent can reflect a child's urgency. |
-| `status-duration` | Overview | Time since the terminal's own status change (`status_ms`) or exit (`finished_ms`). Falls back to when Emacs observed the change, treating Done and Idle as one state. |
+| `pin` | Lists and pickers | Star when the shared `herdr.pinned` label is nonempty. |
+| `status` | Lists and pickers | Finished on exit. Otherwise Needs you (blocked or error), Working, Done (unread turn when `turn > herdr.seen`), or Idle. A parent can reflect a child's urgency. |
+| `status-duration` | Lists and pickers | Time since the terminal's own status change (`status_ms`) or exit (`finished_ms`). Falls back to when Emacs observed the change, treating Done and Idle as one state. |
 
 By default, an unnamed shell appears as `*herdrel: zsh (box/t7)*`. To show
 its Herdrel group as well, add `group` to the field list.

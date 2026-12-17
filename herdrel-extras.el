@@ -840,10 +840,9 @@ argument, prompt for the command instead of using the default."
                                  (herdrel-project-name root)))
             (herdrel-project-run)
           (message "herdrel: canceled"))
-      (let ((addr (completing-read
+      (let ((addr (herdrel-ui--read-switch
                    (format "Herdr terminal (%s): " (herdrel-project-name root))
-                   (herdrel--completion-table matches)
-                   nil t)))
+                   matches)))
         (herdrel-ui--open-terminal addr)))))
 
 ;;;###autoload

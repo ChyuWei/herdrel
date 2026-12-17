@@ -331,6 +331,27 @@ GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
 
 ;;; Rich `completion-metadata' for `completing-read'
 
+(defun herdrel--terminal-table (candidates records &optional affix)
+  "Complete CANDIDATES in order, using RECORDS for groups and optional AFFIX."
+  (lambda (string pred action)
+    (if (eq action 'metadata)
+        `(metadata
+          (category . herdrel-terminal)
+          (display-sort-function . identity)
+          (group-function
+           . ,(lambda (cand transform)
+                (if transform cand
+                  (let ((rec (gethash cand records)))
+                    (or (herdrel-terminal-group rec)
+                        (when-let* ((m (herdrel-terminal-field rec 'machine)))
+                          (format "Machine: %s" m))
+                        "Ungrouped")))))
+          ,@(when affix `((affixation-function . ,affix))))
+      ;; Switch also indexes bare addresses for exact minibuffer input.
+      (if (and (eq action 'lambda) (gethash string records))
+          (or (null pred) (funcall pred string))
+        (complete-with-action action candidates string pred)))))
+
 (defun herdrel--completion-table (records)
   "Build a `completing-read' table from RECORDS with `herdrel-terminal' metadata."
   (let ((by-addr (make-hash-table :test #'equal))
@@ -340,43 +361,23 @@ GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
              (addr (plist-get rec :address)))
         (puthash addr rec by-addr)
         (push addr cands)))
-    (setq cands (nreverse cands))
-    (lambda (string pred action)
-      (if (eq action 'metadata)
-          `(metadata
-            (category . herdrel-terminal)
-            (display-sort-function . identity)
-            (group-function
-             . ,(lambda (cand transform)
-                  (if transform
-                      cand
-                    (if-let* ((rec (gethash cand by-addr)))
-                        (or (herdrel-terminal-group rec)
-                            (when-let* ((m (herdrel-address-machine cand)))
-                              (format "Machine: %s" m))
-                            "Ungrouped")
-                      "Ungrouped"))))
-            (affixation-function
-             . ,(lambda (candidates)
-                  (mapcar
-                   (lambda (cand)
-                     (let* ((rec (gethash cand by-addr))
-                            (pin (if (and rec (herdrel-terminal-pinned-p rec))
-                                     (propertize "★ " 'face 'herdrel-pinned)
-                                   "  "))
-                            (st (if rec (herdrel--format-status rec) ""))
-                            (name (if rec (herdrel-terminal-display-name rec) ""))
-                            (cwd (if rec
-                                     (abbreviate-file-name
-                                      (or (herdrel-terminal-cwd rec) ""))
-                                   ""))
-                            (suffix (format "  %-10s  %-22s  %s"
-                                            st
-                                            (if (equal name cand) "" name)
-                                            (propertize cwd 'face 'shadow))))
-                       (list cand pin suffix)))
-                   candidates))))
-        (complete-with-action action cands string pred)))))
+    (herdrel--terminal-table
+     (nreverse cands) by-addr
+     (lambda (candidates)
+       (mapcar
+        (lambda (cand)
+          (let* ((rec (gethash cand by-addr))
+                 (pin (if (and rec (herdrel-terminal-pinned-p rec))
+                          (propertize "★ " 'face 'herdrel-pinned)
+                        "  "))
+                 (st (if rec (herdrel--format-status rec) ""))
+                 (name (if rec (herdrel-terminal-display-name rec) ""))
+                 (cwd (if rec (abbreviate-file-name (or (herdrel-terminal-cwd rec) "")) ""))
+                 (suffix (format "  %-10s  %-22s  %s" st
+                                 (if (equal name cand) "" name)
+                                 (propertize cwd 'face 'shadow))))
+            (list cand pin suffix)))
+        candidates)))))
 
 (defun herdrel-read-terminal (&optional prompt live-only)
   "Prompt user for a Core terminal address with rich completion metadata.
@@ -413,11 +414,19 @@ Leave a Herdrel popup before completion or when LEAVE-POPUP is non-nil."
       (herdrel--dismiss-popup-frame))
     (or address (herdrel-read-terminal (or prompt "Terminal: ") live-only))))
 
-(defun herdrel--read-open-target (prompt)
-  "Use the overview row or ask with PROMPT, even when switching from a VT."
+(autoload 'herdrel-ui--read-switch "herdrel-ui")
+
+(defun herdrel--read-open-target (prompt &optional switch)
+  "Use the overview row or ask with PROMPT, even when switching from a VT.
+With SWITCH, use the searchable column picker."
   (let ((address (herdrel-terminal-at-point)))
     (herdrel--dismiss-popup-frame)
-    (or address (herdrel-read-terminal prompt t))))
+    (or address
+        (if switch
+            (progn
+              (herdrel-ensure-connected)
+              (herdrel-ui--read-switch prompt (herdrel--ordered-terminals t)))
+          (herdrel-read-terminal prompt t)))))
 
 (defun herdrel--current-or-read-machine (prompt)
   "Use the selected Machines row or prompt for a remote machine with PROMPT."
@@ -430,7 +439,7 @@ Leave a Herdrel popup before completion or when LEAVE-POPUP is non-nil."
 ;;;###autoload
 (defun herdrel-switch (address)
   "Switch to terminal ADDRESS from the selected row or completion."
-  (interactive (list (herdrel--read-open-target "Switch to Herdr terminal: ")))
+  (interactive (list (herdrel--read-open-target "Switch to Herdr terminal: " t)))
   (herdrel-open-terminal address))
 
 ;;;###autoload

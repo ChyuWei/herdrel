@@ -176,6 +176,18 @@ time in the terminal's current status, using Core timestamps when available."
                           ,field ,width ,width function))))
   :group 'herdrel)
 
+(defcustom herdrel-switch-columns '(pin address program name cwd status)
+  "Columns in `herdrel-switch' and `herdrel-project-switch'.
+Use the same fields, widths and functions as `herdrel-agents-columns'.
+Hidden fields remain searchable.  Include address to distinguish terminals."
+  :type (get 'herdrel-agents-columns 'custom-type)
+  :group 'herdrel)
+
+(defvar herdrel-column-record nil
+  "Current terminal record while calling a column function.
+Treat this cached record as read-only.  Use `herdrel-terminal-field'
+to look up another value on the same row.")
+
 (defcustom herdrel-agents-column-separator " │ "
   "Separator between overview columns.
 The default omits its trailing space in narrow windows.
@@ -397,11 +409,12 @@ shortens the generic `Needs you' mark."
   (cons 'machine herdrel-agents--protected-fields)
   "Right-aligned suffix fields.  Machine names can shrink like other text.")
 
-(defun herdrel-agents--parse-columns ()
-  "Validate `herdrel-agents-columns' and assign each occurrence a row index."
-  (let ((index 0)
+(defun herdrel-agents--parse-columns (&optional option)
+  "Validate OPTION or `herdrel-agents-columns' and index each occurrence."
+  (let ((option (or option 'herdrel-agents-columns))
+        (index 0)
         columns)
-    (dolist (spec herdrel-agents-columns)
+    (dolist (spec (symbol-value option))
       (let* ((field (if (consp spec) (car spec) spec))
              (args (and (consp spec) (cdr spec)))
              (min (when (integerp (car-safe args)) (pop args)))
@@ -418,7 +431,7 @@ shortens the generic `Needs you' mark."
                          (and (consp args)
                               (null (cdr args))
                               (functionp fn))))
-          (user-error "Invalid herdrel-agents-columns entry: %S" spec))
+          (user-error "Invalid %s entry: %S" option spec))
         (push (herdrel-agents--column :field field :index index :min min
                                       :max max :formatter fn)
               columns)
@@ -453,7 +466,8 @@ shortens the generic `Needs you' mark."
   "Collect and measure COLUMNS for REC, STATUS and HELPERS at NOW.
 When BY-PRIORITY is non-nil, use compact marks.
 Show a count for FOLDED helpers."
-  (let* ((pinned (herdrel-terminal-pinned-p rec))
+  (let* ((herdrel-column-record rec)
+         (pinned (herdrel-terminal-pinned-p rec))
          (cells (make-vector (length columns) nil))
          populated)
     (dolist (col columns)
@@ -515,8 +529,9 @@ Show a count for FOLDED helpers."
     ('badge "▾")
     (_ (capitalize (symbol-name field)))))
 
-(defun herdrel-agents--layout (parsed width)
-  "Allocate shared columns from PARSED within WIDTH after measuring all rows."
+(defun herdrel-agents--fit-columns (parsed width &optional compact)
+  "Fit measured PARSED columns into WIDTH.
+For COMPACT pickers, omit header widths and trailing alignment gaps."
   (let (columns minima growth divider)
     (dolist (col parsed)
       (let ((min (herdrel-agents--col-min col))
@@ -524,8 +539,8 @@ Show a count for FOLDED helpers."
             (field (herdrel-agents--col-field col)))
         (when (or min (> measured 0))
           (let* ((natural (max measured
-                               (string-width
-                                (herdrel-agents--column-name field))))
+                               (if compact 0
+                                 (string-width (herdrel-agents--column-name field)))))
                  (base (or min
                            (and (memq field herdrel-agents--protected-fields)
                                 natural)
@@ -556,11 +571,15 @@ Show a count for FOLDED helpers."
         (while (and tail (memq (herdrel-agents--col-field (car tail))
                                herdrel-agents--trailing-fields))
           (setq tail (cdr tail)))
-        (when (and tail (not (eq tail columns)))
+        (when (and (not compact) tail (not (eq tail columns)))
           (setf (herdrel-agents--col-gap (car tail)) room))))
-    ;; Reserve the divider's leading space for native alignment padding
-    ;; even when a full cell uses a fallback CJK font.
-    (setq columns (nreverse columns))
+    (cons (nreverse columns) divider)))
+
+(defun herdrel-agents--layout (parsed width)
+  "Allocate shared columns from PARSED within WIDTH after measuring all rows."
+  ;; Reserve the divider's leading space for native alignment padding
+  ;; even when a full cell uses a fallback CJK font.
+  (pcase-let ((`(,columns . ,divider) (herdrel-agents--fit-columns parsed width)))
     (list columns (propertize (string-remove-prefix " " divider) 'face 'shadow)
           (vconcat
            (cl-loop for col in columns
@@ -571,6 +590,14 @@ Show a count for FOLDED helpers."
                                   (+ prefix (herdrel-agents--col-width col)
                                      (herdrel-agents--col-gap col))
                                   nil :pad-right 0))))))
+
+(defun herdrel-agents--fit-cell (col text)
+  "Fit TEXT into COL, substituting a narrow star when necessary."
+  (let ((width (herdrel-agents--col-width col)))
+    (if (and (eq (herdrel-agents--col-field col) 'pin)
+             (equal text "★") (> (string-width text) width))
+        (propertize "*" 'face (get-text-property 0 'face text))
+      (herdrel-agents--truncate text width))))
 
 (defun herdrel-agents--print-entry (layout &optional address cells)
   "Print CELLS for ADDRESS or the shared column headings using LAYOUT."
@@ -588,17 +615,69 @@ Show a count for FOLDED helpers."
                               (or (aref cells (herdrel-agents--col-index col))
                                   "")
                             (propertize (car descriptor) 'face 'bold))
-               for width = (herdrel-agents--col-width col)
-               collect
-               (concat prefix
-                       (if (and (eq (herdrel-agents--col-field col) 'pin)
-                                (equal text "★") (> (string-width text) width))
-                           (propertize "*" 'face (get-text-property 0 'face text))
-                         (herdrel-agents--truncate text width))))))
+               collect (concat prefix (herdrel-agents--fit-cell col text)))))
     (unless address
       (remove-list-of-text-properties
        start (point) '(tabulated-list-entry tabulated-list-id))
       (put-text-property start (point) 'herdrel-agents-column-header t))))
+
+(defun herdrel-switch--row (columns cells)
+  "Align CELLS using shared COLUMNS without buffer-specific display properties."
+  (string-trim-right
+   (mapconcat
+    (lambda (col)
+      (let* ((value (or (aref cells (herdrel-agents--col-index col)) ""))
+             (text (herdrel-agents--fit-cell
+                    col (if (and (eq (herdrel-agents--col-field col) 'status)
+                                 (not (herdrel-agents--col-formatter col)))
+                            (string-trim value)
+                          value))))
+        (concat text (make-string (- (herdrel-agents--col-width col)
+                                     (string-width text)) ?\s))))
+    columns "  ")))
+
+(defun herdrel-switch--candidate (rec row)
+  "Keep REC searchable beyond the visible columns of ROW."
+  (let* ((addr (plist-get rec :address))
+         (report (plist-get rec :status))
+         (fields (mapcar (lambda (field) (herdrel-terminal-field rec field))
+                         '(program agent process name title group cwd status raw-status)))
+         (terms (delq nil (cons (and (listp report) (plist-get report :kind)) fields))))
+    ;; Keep address prefix completion and identity even for identical visible rows.
+    (concat (propertize (concat addr " ") 'invisible t)
+            row
+            (propertize (concat " " (replace-regexp-in-string
+                                     "[[:cntrl:]]+" " "
+                                     (string-join (delete-dups terms) " ")))
+                        'invisible t))))
+
+(defun herdrel-ui--read-switch (prompt pairs)
+  "Read a terminal address with PROMPT from ordered terminal PAIRS."
+  (unless pairs (user-error "No matching Herdr Core terminals"))
+  (let* ((columns (herdrel-agents--parse-columns 'herdrel-switch-columns))
+         (herdrel-agents--formatter-errors nil)
+         (now (float-time))
+         (rows (mapcar
+                (lambda (pair)
+                  (let ((rec (car pair)))
+                    (herdrel-agents--cells columns rec (herdrel-agents--canonical-status rec)
+                                           nil now t nil)))
+                pairs))
+         (width (max 1 (- (window-body-width (minibuffer-window)) 4)))
+         (layout (let ((herdrel-agents-column-separator "  "))
+                   (car (herdrel-agents--fit-columns columns width t))))
+         (records (make-hash-table :test #'equal))
+         (keys (cl-loop for (rec . _) in pairs for cells in rows
+                        for key = (herdrel-switch--candidate
+                                   rec (herdrel-switch--row layout cells))
+                        do (puthash (plist-get rec :address) rec records)
+                        (puthash key rec records)
+                        collect key))
+         (completion-styles (append completion-styles '(substring)))
+         (choice (completing-read prompt (herdrel--terminal-table keys records)
+                                  nil t nil t)))
+    (or (plist-get (gethash choice records) :address)
+        (user-error "No terminal selected"))))
 
 (defun herdrel-agents--format-helper-row (helper by-priority width)
   "Render a nested HELPER `(REC STATUS PREFIX)' sub-row for WIDTH.
