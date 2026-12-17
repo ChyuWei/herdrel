@@ -62,7 +62,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-notify-sound-blocked` | `'bundled` | Blocked/error sound: `'bundled` (`assets/sounds/request.mp3`), `'bell`, custom file path, or `nil` |
 | `herdrel-notify-sound-players` | `afplay`/`paplay`/`pw-play`/`ffplay`/`mpg123`/`mpv` | Ordered list of asynchronous audio players tried for MP3/audio files |
 | `herdrel-project-auto-group` | `t` | Auto-tag `herdrel-project-run` terminals with the project name |
-| `herdrel-agent-command` | `"opencode"` | Command started by `herdrel-project-run-agent` (empty string for a plain shell) |
+| `herdrel-agent-command` | `"opencode"` | Command for `herdrel-project-run-agent` (empty for a shell) and initial input for Send Context → Run (requires a command) |
 | `herdrel-mode-line-show-when-idle` | `nil` | Show `[H:0]` in `herdrel-mode-line-mode` when no agents are active/unread |
 | `herdrel-run-inherit-machine` | `t` | Inherit the current buffer’s machine for interactive `herdrel-run`. Set to `nil` to default to local execution. |
 | `herdrel-machine-tramp-alist` | `nil` | Optional `(MACHINE . "/ssh:host:")` mapping for remote TRAMP cwd & editing |

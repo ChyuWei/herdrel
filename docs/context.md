@@ -31,7 +31,7 @@ are available. In a diff, `b` sends the diff buffer itself.
 Use `i` to add an instruction. Press `i` again and
 submit a blank line to clear it. Spaces are literal and TAB completes
 `herdrel-context-instructions`. A `C-u` prefix also prompts for an
-instruction on Paste and Submit.
+instruction on Paste, Submit and Run.
 
 | Action | Automatic target | Pick a target |
 | --- | --- | --- |
@@ -43,6 +43,25 @@ instruction on Paste and Submit.
 Repeat `r c` across files to collect inline references. Other additions
 start a new paragraph. Use `r n` to start a different question without
 changing the earlier draft. Plain text drops one final newline.
+
+## Run a new agent
+
+Press **`r` at the action prompt** to start a new agent with the chosen
+content as its first task. For example, select a task in an Org or Markdown
+buffer and press `C-c h e t r` for plain text. To send code with a note,
+choose `c`, then `i`, type the note, press `RET` and choose `r`. At the
+first prompt `r` still means a file reference.
+
+Run follows the [usual machine, group and directory prompts](usage.md#start-or-duplicate-a-terminal).
+Edit the prefilled `herdrel-agent-command` to choose an installed agent.
+A blank command is rejected. Run works even without any live terminals.
+It leaves your last destination for Paste and Compose unchanged.
+
+Herdrel opens the new terminal and waits asynchronously for up to 30 seconds
+for Core to report `idle` or `done` via OSC 7501. A blocked or failed agent,
+a program without status reports or a lost attachment gets no automatic
+submission. Check the terminal before sending manually. Herdrel never retries
+the task automatically.
 
 ## Choose a terminal
 

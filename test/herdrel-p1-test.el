@@ -1124,6 +1124,26 @@
           (should (buffer-live-p vt-buf))
           (kill-buffer vt-buf)
 
+          ;; A new agent reports readiness after startup.  Keep the task out
+          ;; of the shell command and check its actual terminal input.
+          (let* ((output (expand-file-name "run-input" repo-dir))
+                 (line "sleep 0.2; printf '\\033]7501;state=idle:app=test\\033\\\\'; exec cat > run-input"))
+            (with-temp-buffer
+              (insert "TASK-MARKER")
+              (herdrel-send-buffer-context :content 'raw :delivery 'run
+                                           :run-args (list nil nil repo-dir line)))
+            (should (herdrel-p1-test--wait-until
+                     (lambda ()
+                       (and (file-exists-p output)
+                            (with-temp-buffer
+                              (insert-file-contents output)
+                              (equal (buffer-string) "TASK-MARKER\n"))))))
+            (setq addr (plist-get (car (herdrel-terminals :live t)) :address)
+                  vt-buf (herdrel--live-buffer addr))
+            (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+              (herdrel-rm addr))
+            (kill-buffer vt-buf))
+
           ;; Exercise real template lookup and first-message delivery without an agent.
           (let* ((dir (expand-file-name "c/herdr-core/templates/" tmp))
                  (output (expand-file-name "template-input" repo-dir)))

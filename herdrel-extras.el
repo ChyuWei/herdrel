@@ -38,7 +38,7 @@
   :group 'herdrel)
 
 (defcustom herdrel-agent-command "opencode"
-  "Command line started by `herdrel-project-run-agent'.
+  "Command for `herdrel-project-run-agent' and initial input for context Run.
 An empty string starts a plain shell.  Set this to the coding agent
 you prefer, e.g. \"opencode\" or \"claude\"."
   :type 'string
@@ -287,8 +287,9 @@ Auto uses double quotes without a prefix and backslashes with one."
   (buffer-file-name (or (buffer-base-buffer) (current-buffer))))
 
 (defun herdrel-context--same-machine-p (record remote)
-  "Check that RECORD is on the machine identified by REMOTE."
-  (if-let* ((machine (herdrel-address-machine (plist-get record :address))))
+  "Check that RECORD or launch parameters match the machine identified by REMOTE."
+  (if-let* ((machine (or (plist-get record :on)
+                         (herdrel-address-machine (plist-get record :address)))))
       (and remote (equal remote (string-remove-suffix "/" (or (herdrel-tramp-prefix machine) ""))))
     (null remote)))
 
@@ -585,21 +586,61 @@ With FROM and TO, map only the selected lines within that hunk."
   (when (save-excursion (goto-char beg) (not (re-search-forward "[^[:space:]]" end t)))
     (user-error "No text to send")))
 
+(defun herdrel-context--read-run-args ()
+  "Read ordinary launch arguments with a required agent command."
+  (pcase-let ((`(,machine ,group ,cwd ,_)
+               (herdrel-read-run-args :line nil :prompt-all nil)))
+    (list machine group cwd (read-string "Agent command: " herdrel-agent-command))))
+
+(defun herdrel-context--run (conn args text warning)
+  "Launch ARGS on CONN and submit TEXT once ready, including WARNING in feedback."
+  (pcase-let* ((`(,machine ,group ,cwd ,line) args)
+               (`(,addr . ,buf) (herdrel-run machine group cwd line))
+               (channel (buffer-local-value 'herdrel-vt--channel buf)))
+    (message "herdrel: waiting for %s to report ready%s" addr (or warning ""))
+    ;; Keep both requests on the original connection.  Never retry a send
+    ;; after a lost reply, or deliver to a replacement terminal attachment.
+    (herdrel-rpc-async-request
+     conn 'terminal.wait (list :terminal addr :timeout 30) :timeout 35
+     :error-fn (lambda (err) (message "herdrel: task not sent to %s: %s" addr err))
+     :timeout-fn (lambda () (message "herdrel: %s readiness timed out, task not sent" addr))
+     :success-fn
+     (lambda (result)
+       (if (and (eq conn herdrel--conn)
+                (eq buf (herdrel--live-buffer addr))
+                channel (eql channel (buffer-local-value 'herdrel-vt--channel buf))
+                (equal (plist-get result :reason) "status")
+                (member (plist-get result :status) '("idle" "done")))
+           (herdrel-rpc-async-request
+            conn 'terminal.send (list :terminal addr :text text)
+            :success-fn (lambda (_) (message "herdrel: submitted to %s%s" addr (or warning "")))
+            :error-fn (lambda (err) (message "herdrel: submission to %s failed: %s" addr err))
+            :timeout-fn (lambda () (message "herdrel: check %s, delivery unknown" addr)))
+         (message "herdrel: %s not ready (%s), task not sent" addr
+                  (or (plist-get result :status) (plist-get result :reason))))))))
+
 ;;;###autoload
-(cl-defun herdrel-send-buffer-context (&key content delivery target beg end instruction
+(cl-defun herdrel-send-buffer-context (&key content delivery target beg end instruction run-args
                                        (path-base 'terminal) (hunk nil supplied-p))
   "Format editor context and deliver it without prompting.  Return the text.
 CONTENT is `reference', `file', `raw' or `code'.  DELIVERY is `paste',
-`submit', `compose' (append) or `new' (fresh draft).  Supply TARGET as
-a terminal address or omit it to require a unique project agent.
+`submit', `compose' (append), `new' (fresh draft) or `run' (launch agent).
+For `run', supply RUN-ARGS as (MACHINE GROUP CWD COMMAND) instead of TARGET.
+Other actions take a terminal address as TARGET or require a unique
+project agent when omitted.
 BEG and END default to the active region or current line.  INSTRUCTION
 is optional.  For code, PATH-BASE defaults to `terminal'.  Use
 `project' for the original `herdrel-format-region-context' format.
 HUNK is optional source metadata from `herdrel-context--hunk'."
   (unless (and (memq content '(reference file raw code))
-               (memq delivery '(paste submit compose new))
+               (memq delivery '(paste submit compose new run))
                (memq path-base '(terminal project)))
     (user-error "Invalid context content, delivery or path base"))
+  (if (eq delivery 'run)
+      (unless (and (not target) (proper-list-p run-args) (length= run-args 4)
+                   (stringp (nth 3 run-args)) (not (string-blank-p (nth 3 run-args))))
+        (user-error "Run requires an agent command and no existing target"))
+    (when run-args (user-error "Use :run-args only with Run")))
   (when (xor beg end) (user-error "Supply both :beg and :end"))
   (unless beg
     (let ((bounds (herdrel-context--bounds)))
@@ -617,14 +658,17 @@ HUNK is optional source metadata from `herdrel-context--hunk'."
          ;; Let terminal.send resolve the address, as send-region always did.
          (direct (and target project-code (eq delivery 'submit)))
          (conn (unless direct (herdrel-ensure-connected)))
-         (record (unless direct
-                   (if target
-                       (or (car (herdrel-terminals :address target :live t))
-                           (user-error "Terminal is no longer live"))
-                     (herdrel-context--project-agent
+         (record (cond
+                  (run-args
+                   ;; Resolve references before starting the process.
+                   (list :on (car run-args) :cwd (nth 2 run-args)))
+                  (direct nil)
+                  (target (or (car (herdrel-terminals :address target :live t))
+                              (user-error "Terminal is no longer live")))
+                  (t (herdrel-context--project-agent
                       (herdrel-context--project-pairs
                        (herdrel--ordered-terminals t) (herdrel-project-root)))))))
-    (unless target
+    (unless (or target run-args)
       (setq target (or (plist-get record :address)
                        (user-error "Specify :target (no unique project agent)"))))
     (when (and ref hunk) (setq hunk (plist-put hunk :source file)))
@@ -644,6 +688,7 @@ HUNK is optional source metadata from `herdrel-context--hunk'."
                                (buffer-modified-p))
                          " (unsaved edits are invisible on disk)")))
       (pcase delivery
+        ('run (herdrel-context--run conn run-args text warning))
         ('paste (herdrel-context--paste conn record text warning))
         ('submit
          (herdrel-send-text target text)
@@ -657,8 +702,8 @@ HUNK is optional source metadata from `herdrel-context--hunk'."
          (when warning (message "herdrel: %s%s" target warning))))
       text)))
 
-(defun herdrel-context--read-action (label agent note)
-  "Show LABEL, default AGENT and available actions, including a NOTE."
+(defun herdrel-context--read-action (label agent note &optional run-only)
+  "Show actions for LABEL, default AGENT and NOTE, or just Run if RUN-ONLY."
   (let* ((addr (plist-get agent :address))
          (name (and agent (herdrel-terminal-display-name agent)))
          (problem (and agent (herdrel-context--paste-problem agent t)))
@@ -669,12 +714,14 @@ HUNK is optional source metadata from `herdrel-context--hunk'."
                    (format "%s %s" addr (truncate-string-to-width name 10 nil nil "…"))))
          (tick (if (and note (not (string-blank-p note))) "✓" ""))
          (width (min 90 (window-body-width (minibuffer-window))))
-         (dest (concat target status))
+         (dest (if run-only "new agent" (concat target status)))
          (pick (if addr " P/C/N" ""))
-         (full (format "[p]aste [s]ubmit [c]ompose [n]ew [i]note%s%s" tick pick))
-         (actions (if (<= (+ 6 (string-width full) (string-width dest)
-                             (string-width label)) width)
-                      full (format "p/s/c/n [i]%s%s" tick pick)))
+         (full (format "[p]aste [s]ubmit [c]ompose [n]ew [r]un [i]note%s%s" tick pick))
+         (actions (cond
+                   (run-only (concat "[r]un [i]note" tick))
+                   ((<= (+ 6 (string-width full) (string-width dest)
+                           (string-width label)) width) full)
+                   (t (format "p/s/c/n [r]un [i]%s%s" tick pick))))
          (room (- width (string-width actions) 6))
          (short (truncate-string-to-width dest (max 6 (- room 12)) nil nil "…"))
          (space (max 6 (- room (string-width short)))))
@@ -685,7 +732,7 @@ HUNK is optional source metadata from `herdrel-context--hunk'."
                               label (string-width label) (1+ (- (string-width label) space))))
                (truncate-string-to-width label space nil nil "…"))
              short actions)
-     '(?p ?P ?s ?c ?C ?n ?N ?i))))
+     (if run-only '(?r ?i) '(?p ?P ?s ?c ?C ?n ?N ?r ?i)))))
 
 (defun herdrel-context--instruction ()
   "Read a free-form instruction with optional completion on TAB."
@@ -700,12 +747,13 @@ HUNK is optional source metadata from `herdrel-context--hunk'."
   "Choose content, delivery and target for `herdrel-send-buffer-context'.
 Use i to add an instruction, uppercase P, C or N for manual selection.
 Submit always prompts for a target.  A prefix asks for an instruction
-for Paste and Submit.  Use the active region or the current line,
+for Paste, Submit and Run.  Run starts an agent and waits for readiness.
+Use the active region or the current line,
 or press b to send the entire accessible buffer as code."
   (interactive)
   (let* ((conn (herdrel-ensure-connected))
          (core herdrel--core-id)
-         (live (or (herdrel--ordered-terminals t) (user-error "No live terminals")))
+         (live (herdrel--ordered-terminals t))
          (root (herdrel-project-root))
          (scope (or root default-directory))
          (bounds (herdrel-context--bounds))
@@ -717,7 +765,9 @@ or press b to send the entire accessible buffer as code."
          (diff (derived-mode-p 'diff-mode))
          (hunk (and diff (ignore-errors (nth 2 (herdrel-context--hunk beg end)))))
          (ref (if diff (and hunk (not herdrel-diff-unmapped-p)) (herdrel-context--file)))
-         (content (herdrel-context--read-content label ref))
+         (content (if (and (not live) (not ref) (= (point-min) (point-max)))
+                      (user-error "No text to send")
+                    (herdrel-context--read-content label ref)))
          instruction)
     (when (and hunk (memq content '(reference code)))
       (setq label (plist-get hunk :label)))
@@ -729,18 +779,17 @@ or press b to send the entire accessible buffer as code."
         (let* ((file (herdrel-context--source hunk))
                (remote (file-remote-p file)))
           (when (eq content 'file) (setq label (file-name-nondirectory file)))
-          (setq live (seq-filter (lambda (p) (herdrel-context--same-machine-p (car p) remote)) live))
-          (unless live (user-error "No target on this file's machine")))
+          (setq live (seq-filter (lambda (p) (herdrel-context--same-machine-p (car p) remote)) live)))
       (herdrel-context--check-text beg end))
     (let* ((project (herdrel-context--project-pairs live root))
            (agent (herdrel-context--project-agent project))
            (auto (plist-get agent :address))
-           (key (herdrel-context--read-action label agent nil))
+           (key (herdrel-context--read-action label agent nil (null live)))
            delivery)
       (while (eq key ?i)
         (setq instruction (herdrel-context--instruction)
-              key (herdrel-context--read-action label agent instruction)))
-      (setq delivery (pcase key ((or ?p ?P) 'paste) (?s 'submit)
+              key (herdrel-context--read-action label agent instruction (null live))))
+      (setq delivery (pcase key ((or ?p ?P) 'paste) (?s 'submit) (?r 'run)
                             ((or ?n ?N) 'new) (_ 'compose))
             live (append project (seq-difference live project #'eq)))
       (when (eq delivery 'paste)
@@ -749,15 +798,19 @@ or press b to send the entire accessible buffer as code."
           (unless live
             (user-error "%s: %s" (plist-get first :address) (herdrel-context--paste-problem first)))
           (when (and agent (herdrel-context--paste-problem agent)) (setq auto nil))))
-      (when (and current-prefix-arg (not instruction) (memq delivery '(paste submit)))
+      (when (and current-prefix-arg (not instruction) (memq delivery '(paste submit run)))
         (setq instruction (herdrel-context--instruction)))
-      (let ((target (or (and (memq key '(?p ?c ?n)) auto)
-                        (herdrel-context--target live auto scope))))
+      (let* ((run-args (when (eq delivery 'run)
+                         (save-current-buffer (herdrel-context--read-run-args))))
+             (target (unless run-args
+                       (or (and (memq key '(?p ?c ?n)) auto)
+                           (herdrel-context--target live auto scope)))))
         (unless (and (eq conn (herdrel-ensure-connected)) (equal core herdrel--core-id))
           (user-error "Core changed, select the target again"))
         (herdrel-send-buffer-context :content content :delivery delivery :target target
-                                     :beg beg :end end :instruction instruction :hunk hunk)
-        (setq herdrel-context--last (list core scope target))))))
+                                     :beg beg :end end :instruction instruction :hunk hunk
+                                     :run-args run-args)
+        (when target (setq herdrel-context--last (list core scope target)))))))
 
 ;;; =====================================================================
 ;;; P2.2: `project.el' Workflow

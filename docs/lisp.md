@@ -25,9 +25,19 @@ If the target is ambiguous, it signals a user error without prompting.
 
 Use `:beg` and `:end` together for an explicit range. Content can be
 `reference`, `file`, `raw` or `code`. Delivery can be `paste`, `submit`,
-`compose` or `new`. Code paths default to the target directory.
+`compose`, `new` or `run`. Code paths default to the target directory.
 `herdrel-send-region` uses `:path-base 'project` to preserve its existing
 format and still asks for the terminal before the optional instruction.
+
+For `run`, pass `:run-args` in the same order as `herdrel-run`
+(machine, group, directory, command). Omit `:target`. The function returns
+the formatted text before the [readiness check and submission](context.md#run-a-new-agent)
+finish.
+
+```elisp
+(herdrel-send-buffer-context :content 'raw :delivery 'run
+                             :run-args (list nil "dev" "/srv/app/" "pi"))
+```
 
 ## Use the current buffer or supply all arguments
 
