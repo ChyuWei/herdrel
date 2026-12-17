@@ -201,7 +201,7 @@ helpers and minibuffer readers belong to the interactive layer.
 | `herdrel-send` | `herdrel-send-text` | Select a terminal and read text. |
 | `herdrel-interrupt` | `herdrel-interrupt-terminal` | Select a terminal to interrupt. |
 | `herdrel-kill` | `herdrel-kill-terminal` | Confirm termination, including live children. |
-| `herdrel-rm` | `herdrel-remove-terminal` | Select a finished record to remove. |
+| `herdrel-rm` | `herdrel-kill-terminal`, `herdrel-remove-terminal` | Confirm and kill if running, then remove the finished record. |
 | `herdrel-rename`, `herdrel-set-group` | `herdrel-terminal-set-field` | Read a display name or group. |
 | `herdrel-toggle-pin`, `herdrel-mark-unread-command` | `herdrel-terminal-set-field` | Toggle pinning or mark the last turn unread. |
 | `herdrel-group-new` | `herdrel-group-create` | Read the new group name. |

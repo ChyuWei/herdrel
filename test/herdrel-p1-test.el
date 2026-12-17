@@ -37,6 +37,37 @@
     (should-not (herdrel-terminals :address "t3" :live t))
     (should-not (herdrel-terminals :address "missing"))))
 
+(ert-deftest herdrel-rm-confirmation-and-exit ()
+  "Remove only finished records and confirm a live kill exactly once."
+  (let ((herdrel--state (herdrel-state-create))
+        answer result calls)
+    (herdrel-state-apply-snapshot
+     herdrel--state '(:seq 1 :terminals [(:address "t1" :state "live")
+                                         (:address "t2" :state "live" :parent "t1")
+                                         (:address "t3" :state "finished")]))
+    (cl-letf (((symbol-function 'yes-or-no-p)
+               (lambda (prompt)
+                 (should (string-match-p "Kill and remove terminal t1.*1 live sub-agent" prompt))
+                 (push 'confirm calls)
+                 answer))
+              ((symbol-function 'herdrel--rpc)
+               (lambda (method params &rest _)
+                 (push (list method (plist-get params :terminal)) calls)
+                 (if (eq result 'failed) (error "Kill failed") result))))
+      (herdrel-rm "t3")
+      (should (equal calls '((terminal.rm "t3"))))
+      (setq calls nil)
+      (herdrel-rm "t1")
+      (should (equal calls '(confirm)))
+      (setq answer t)
+      (dolist (reply '(failed (:state "live") nil))
+        (setq calls nil result reply)
+        (should-error (herdrel-rm "t1"))
+        (should (equal calls '((terminal.kill "t1") confirm))))
+      (setq calls nil result '(:state "finished"))
+      (herdrel-rm "t1")
+      (should (equal calls '((terminal.rm "t1") (terminal.kill "t1") confirm))))))
+
 (ert-deftest herdrel-p1-run-machine-context ()
   "Prefer the terminal's Core address and ignore overview rows."
   (with-temp-buffer
@@ -1112,7 +1143,11 @@
                               (insert-file-contents output)
                               (and (search-forward "ROLE-MARKER" nil t)
                                    (search-forward "TASK-MARKER" nil t)))))))
-            (herdrel-kill-terminal addr)
+            (should (herdrel-terminals :address addr :live t))
+            (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+              (herdrel-rm addr))
+            (should (herdrel-p1-test--wait-until
+                     (lambda () (null (herdrel-terminals :address addr)))))
             (kill-buffer vt-buf))
 
           ;; 9. Only the parent shell's exit can close the buffer.

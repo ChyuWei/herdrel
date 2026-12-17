@@ -1268,7 +1268,7 @@ Bind it to your preferred prefix, e.g.:
     ("t" "New from template" herdrel-run-template)
     ("i" "Interrupt" herdrel-interrupt)
     ("k" "Kill terminal" herdrel-kill)
-    ("x" "Remove finished" herdrel-rm)
+    ("x" "Remove terminal" herdrel-rm)
     ("g" "Refresh" herdrel-ui--agents-refresh)
     ("q" "Quit window" herdrel-ui--quit-window)]])
 

@@ -614,28 +614,38 @@ command or nil LINE starts the default shell."
   (herdrel-interrupt-terminal address)
   (message "herdrel: interrupted %s" address))
 
+(defun herdrel--confirm-kill (address &optional remove)
+  "Ask whether to kill ADDRESS, mentioning record removal when REMOVE is set."
+  (let ((children (seq-count
+                   (lambda (r)
+                     (equal (herdrel-normalize-parent (plist-get r :parent)) address))
+                   (herdrel-terminals :live t))))
+    (yes-or-no-p
+     (format "%s terminal %s%s? "
+             (if remove "Kill and remove" "Kill") address
+             (if (zerop children) ""
+               (format " (%d live sub-agent(s))" children))))))
+
 ;;;###autoload
 (defun herdrel-kill (address)
   "Explicitly terminate Core terminal ADDRESS after confirmation."
   (interactive (list (herdrel--current-or-read-terminal "Kill terminal: " t t)))
-  (let* ((children (seq-filter
-                    (lambda (r)
-                      (equal (herdrel-normalize-parent (plist-get r :parent)) address))
-                    (herdrel-terminals :live t)))
-         (prompt (if children
-                     (format "Kill terminal %s (and %d live sub-agent(s))? "
-                             address (length children))
-                   (format "Kill terminal %s? " address))))
-    (when (yes-or-no-p prompt)
-      (herdrel-kill-terminal address)
-      (message "herdrel: killed %s" address))))
+  (when (herdrel--confirm-kill address)
+    (herdrel-kill-terminal address)
+    (message "herdrel: killed %s" address)))
 
 ;;;###autoload
 (defun herdrel-rm (address)
-  "Remove finished terminal record ADDRESS from Core."
-  (interactive (list (herdrel--current-or-read-terminal "Remove finished terminal: " nil)))
-  (herdrel-remove-terminal address)
-  (message "herdrel: removed %s" address))
+  "Remove the record for ADDRESS, asking before killing a running terminal."
+  (interactive (list (herdrel--current-or-read-terminal "Remove terminal: ")))
+  (let ((live (herdrel-terminals :address address :live t)))
+    (when live (herdrel--dismiss-popup-frame))
+    (when (or (not live) (herdrel--confirm-kill address t))
+      (when live
+        (unless (equal (plist-get (herdrel-kill-terminal address) :state) "finished")
+          (user-error "Core did not confirm exit of %s; record kept" address)))
+      (herdrel-remove-terminal address)
+      (message "herdrel: removed %s" address))))
 
 (defun herdrel--read-rename-args (address)
   "Read arguments for `herdrel-rename' given ADDRESS."

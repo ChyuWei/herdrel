@@ -23,7 +23,8 @@ Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `
 - **`a`** toggles between agents-only and all terminals; **`f`** toggles finished terminals; **`G`** (`gG` in Evil) filters by logical group; **`m`** assigns a logical group.
 - **`RET`** opens/attaches (auto-dismissing any popup child-frame); **`o`** observes read-only (never steals size from Herdr App); **`p`** pins (`herdr.pinned`); **`u`** marks unread (`herdr.seen`).
 - **`n`** starts a new terminal; **`t`** starts one from `hc` templates (`templates.list`); **`S`** sends text; **`d`** shows `git diff`; **`F`** opens a file; **`q`** closes the window or popup frame.
-- **`x`** removes a finished terminal record. **`k`** (`D` in Evil) asks for confirmation before terminating a running terminal.
+- **`x`** removes a finished terminal record immediately. For a running terminal, it asks once before killing the program and removing its record.
+- **`k`** (`D` in Evil) asks before killing the program and keeps its record.
 
 ## Start or duplicate a terminal
 
