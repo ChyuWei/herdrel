@@ -119,6 +119,21 @@ in Core. Reattach with `C-c h l` and `RET`, or stop it with `M-x herdrel-kill`.
 - [Troubleshooting](docs/troubleshooting.md) — resolve connection, status, clipboard and keybinding issues.
 - [Development and testing](docs/development.md) — run the checks and explore the [architecture](docs/architecture.md).
 
+## Possible extensions
+
+Separate Emacs packages could use [Herdrel’s Lisp API](docs/lisp.md) to
+launch agents, send context and react to status changes.
+
+- **Agent loop** — Run checks after each attempt and send failures back to the agent until the checks pass or a retry limit is reached.
+- **Spec dashboard** — Assign tasks from Org or Markdown files to agents and track which changes a reviewer has accepted.
+- **Multi-agent orchestration** — Split work across agents and pass their results to a reviewer.
+- **Task workspace** — Set up a Git worktree, agents and development servers for a task and clean them up together.
+
+These workflows are outside Herdrel’s scope. Each application would manage
+its own state and typically need its own prompts and agent skills. For
+example, a loop needs to track attempts and decide when to stop, while a
+spec dashboard needs to remember which tasks a reviewer approved.
+
 ## License
 
 Herdrel is distributed under the [GNU General Public License, version 3 or later](LICENSE)
