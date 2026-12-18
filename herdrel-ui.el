@@ -1351,6 +1351,8 @@ Press `?' for a menu (`g?' in Evil).
 
 ;;; Composable prefix keymap (user opts in; zero global bindings claimed)
 
+(autoload 'herdrel-doctor "herdrel-doctor" nil t)
+
 (defvar herdrel-command-map
   (herdrel-ui--bind-keys
    `(("A" . ,#'herdrel-agents) ("l" . ,#'herdrel-list) ("s" . ,#'herdrel-switch)
@@ -1365,6 +1367,7 @@ Press `?' for a menu (`g?' in Evil).
      ("u" . ,#'herdrel-mark-unread-command) ("g" . ,#'herdrel-set-group)
      ("G" . ,#'herdrel-restore-group) ("m" . ,#'herdrel-machines)
      ("d" . ,#'herdrel-diff) ("f" . ,#'herdrel-find-file)
+     ("D" . ,#'herdrel-doctor)
      ("c" . ,#'herdrel-connect) ("q" . ,#'herdrel-disconnect) ("?" . ,#'herdrel-menu)))
   "Composable keymap for `herdrel' commands (not bound globally by default).
 Bind it to your preferred prefix, e.g.:
@@ -1449,6 +1452,7 @@ Bind it to your preferred prefix, e.g.:
     ("k" "Kill terminal" herdrel-kill)]
    ["Core & Machines"
     ("m" "Remote machines" herdrel-machines)
+    ("D" "Doctor" herdrel-doctor)
     ("c" "Connect" herdrel-connect)
     ("q" "Disconnect" herdrel-disconnect)]])
 

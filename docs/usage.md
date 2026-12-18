@@ -6,6 +6,7 @@ You can also run each command with `M-x`.
 ## Discover everything with built-in `transient` menus
 
 - Run **`M-x herdrel-menu`** (or **`C-c h ?`**) for the top-level command hub.
+- Press **`D`** in that menu or **`C-c h D`** to [diagnose your setup](troubleshooting.md#run-herdrel-doctor), even while disconnected.
 - Inside `*herdrel-agents*` or `*herdrel-machines*`, press **`?`** to open the shortcut menu or **`q`** to quit the view. In Evil normal and motion states, **`g?`** or **`H`** opens the menu and **`?`** searches backward. The header and opening message show the active shortcuts.
 
 ## Monitor and jump between agents

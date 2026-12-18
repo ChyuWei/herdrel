@@ -16,6 +16,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `herdrel-hc-executable` | `nil` | Path to `hc` binary (`nil` auto-detects `exec-path`, then `~/.local/bin/hc`) |
+| `herdrel-doctor-update-timeout` | `10` | Positive number of seconds to wait for a manual Core release check (`u` in Doctor) |
 | `herdrel-kill-buffer-on-exit` | `nil` | Keep the buffer (`nil`), kill it on exit code zero (`'success`), or kill it whenever Core marks the terminal finished (`t`). Disconnects and pending restarts keep the buffer open. |
 | `herdrel-auto-reconnect` | `t` | Automatically reconnect and reattach open buffers after an unexpected drop |
 | `herdrel-rpc-log-size` | `200000` | Maximum characters in the hidden RPC log. Set to `0` before connecting to stop recording. View recorded events with `M-x herdrel-show-events`. |

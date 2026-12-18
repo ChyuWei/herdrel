@@ -1067,19 +1067,27 @@ Returns `bell', a readable audio file path, or nil."
      ((stringp spec) (if (file-readable-p (expand-file-name spec))
                          (expand-file-name spec) bundled-ok)))))
 
+(defun herdrel--sound-player ()
+  "Return the first available external sound player and its arguments."
+  (seq-find (lambda (entry) (executable-find (car entry)))
+            herdrel-notify-sound-players))
+
+(defun herdrel--sound-needs-player-p (file)
+  "Return non-nil when FILE cannot use the built-in sound fallback."
+  (and (stringp file)
+       (or (string-suffix-p ".mp3" file t) (not (fboundp 'play-sound-file)))))
+
 (defun herdrel--play-sound-file (file)
   "Play audio FILE asynchronously without blocking Emacs."
   (when (and (stringp file) (file-readable-p file))
-    (if-let* ((player (seq-find (lambda (e) (executable-find (car e)))
-                                herdrel-notify-sound-players)))
+    (if-let* ((player (herdrel--sound-player)))
         (ignore-errors
           (make-process :name "herdrel-sound"
                         :command (append (list (executable-find (car player)))
                                          (cdr player)
                                          (list file))
                         :buffer nil :stderr nil :noquery t :connection-type 'pipe))
-      (when (and (fboundp 'play-sound-file)
-                 (not (string-suffix-p ".mp3" (downcase file))))
+      (unless (herdrel--sound-needs-player-p file)
         (ignore-errors (play-sound-file file))))))
 
 ;;;###autoload

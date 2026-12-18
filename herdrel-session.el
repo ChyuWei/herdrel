@@ -62,6 +62,8 @@ or a temporary loss of the connection does not end the terminal."
 
 ;;; Session singleton state
 
+(defvar herdrel--last-connection-error nil
+  "Last connection failure or unexpected disconnect, for local diagnostics.")
 (defvar herdrel--conn nil "Active global `herdrel-rpc-connection'.")
 (defvar herdrel--state nil "Active global `herdrel-state'.")
 (defvar herdrel--core-id nil "Core instance ID (`hello.core.id') of the active session.")
@@ -270,6 +272,9 @@ Otherwise, recover a live terminal after `size_control_lost' or `missed'."
   "Handle unexpected drop EVENT of the active Core connection CONN."
   (when (eq conn herdrel--conn)
     (setq herdrel--conn nil)
+    (unless herdrel--manual-disconnect
+      (setq herdrel--last-connection-error
+            (cons "Disconnected" (format "%s" event))))
     (run-hooks 'herdrel-ui-refresh-hook)
     (unless herdrel--manual-disconnect
       (message "herdrel: disconnected from Core (%s); will reconnect" event)
@@ -489,6 +494,16 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
         herdrel--connect-command command
         herdrel--connect-env (herdrel--snapshot-connect-env))
   (herdrel--shutdown-conn)
+  (condition-case err
+      (herdrel--start-session command)
+    (error
+     (unless (herdrel-connected-p)
+       (setq herdrel--last-connection-error
+             (cons "Connection failed" (error-message-string err))))
+     (signal (car err) (cdr err)))))
+
+(defun herdrel--start-session (command)
+  "Establish a Core session using COMMAND and subscribe to events."
   (let ((conn (herdrel-rpc-connect :name "herdrel" :command command
                                    :on-disconnect #'herdrel--on-disconnect))
         (st (herdrel-state-create)))
@@ -503,6 +518,7 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
               herdrel--machines nil))
       (setq herdrel--conn conn
             herdrel--state st
+            herdrel--last-connection-error nil
             herdrel--core-id core-id
             herdrel--reconnect-attempt 0))
     (herdrel--on-state-change st 'snapshot (herdrel-state-seq st))
@@ -525,6 +541,7 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
         herdrel--core-id nil
         herdrel--connect-command nil
         herdrel--connect-env nil
+        herdrel--last-connection-error nil
         herdrel--doc nil
         herdrel--doc-version 0
         herdrel--machines nil)

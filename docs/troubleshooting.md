@@ -1,5 +1,55 @@
 # Troubleshooting
 
+## Run Herdrel Doctor
+
+Run **`M-x herdrel-doctor`**, use **`C-c h D`** with the example prefix,
+or press **`D`** in **`herdrel-menu`**.
+Press **`g`** to refresh, **`w`** to copy a report for an issue, or **`q`**
+to quit. The buffer shows local paths and session settings. Use **`w`**
+to omit these values before sharing. The report excludes terminal output,
+prompts, agent names, machine names and raw connection errors.
+
+Opening and refreshing Doctor checks the local `hc` path without running
+it. **Connect to Core** explicitly runs the normal connection command,
+which can start Core and reattach existing buffers. Doctor reads the Core
+version and capabilities from the current handshake and counts live
+terminals, agents and cached machines without making requests. While
+disconnected, capabilities are unknown and the session settings come
+from the current environment. A feature marked **Not advertised** is
+optional. Versions below the tested Core baseline of 0.1.23 trigger a
+warning. The last failed connection or unexpected disconnect is shown
+locally until a successful connection or explicit disconnect.
+
+Press **`u`** to check for a Herdr Core update. Only this key requests
+the [release manifest](https://releases.herdr.dev/core/latest.json).
+Doctor uses `HERDR_RELEASES_URL` when set to a nonempty base URL.
+An empty or unset value selects the official release service. The check
+times out after 10 seconds by default. Press **`u`** to retry. Refreshing
+with **`g`** reuses the last result.
+
+While disconnected, Doctor shows the latest release only. Once connected,
+it compares the release with the running Core, which may differ from the
+local `hc` executable. If the protocol generation differs, check client
+compatibility first. To install an update yourself, run `hc update` in
+a terminal on the machine running Core. Doctor never installs updates.
+
+Ghostel's MELPA date alone cannot establish compatibility. Before Ghostel
+loads, Doctor looks for known signatures in the installed Lisp source,
+the minimum module version and the native module's version file. A
+signature on disk does not verify that the module can load. Doctor checks
+the loaded bridge against the same requirements as terminal creation
+and attachment. It also compares the native module version with Ghostel's
+minimum when both are available. If the module is unloaded, Doctor can
+use its on-disk version file. It never loads or installs the module.
+If the bridge is incompatible, upgrade Ghostel to 0.65.0 or newer,
+update its native module and restart Emacs.
+
+**Local settings** covers Winner's `C-c` binding, the OSC 52 policy and
+notification and sound settings. **Runtime** counts terminal buffers
+separately from Core programs. Observers are included in the attached
+count. TRAMP mapping counts use cached machine names without opening
+remote connections.
+
 ## Why can't Emacs find `hc` if it works in my shell?
 
 Graphical Emacs may have a different `exec-path` from your shell. Herdrel checks
