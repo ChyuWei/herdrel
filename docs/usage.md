@@ -43,6 +43,24 @@ inserts just the default address for editing.
 Set `(setq herdrel-switch-sort 'priority)` to restore the original order.
 This setting leaves Agents, List, Next and Previous unchanged.
 
+### Repeat terminal navigation
+
+To repeat navigation without typing the prefix each time, enable both modes:
+
+```elisp
+(repeat-mode 1)
+(herdrel-navigation-repeat-mode 1)
+```
+
+For example, `C-c h n n p a RET` moves forward twice, back once, then
+to the next terminal needing attention. While repeating, **`RET` exits
+navigation without sending a newline**. Press it before typing a prompt
+that starts with `n`, `p` or `a`, such as `add a test`. Other keys end
+the sequence and perform their usual actions. Switch and Project Switch
+do not start a repeat sequence.
+
+### Agent list controls
+
 Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
 - **`s`** cycles through **Priority** (Needs you, Done, Working, Idle and optionally Finished), **By Group** and **By Machine**. Pinned terminals stay at the top. The machine view lists local terminals under Local and remote terminals under their Core machine names.
 - Sections and sub-agent trees start expanded. **`TAB`** toggles the section or tree at point. Blocked helpers raise their parent’s priority and force the tree open.

@@ -6,6 +6,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 
 ## Optional Minor Modes (off by default)
 
+- **`(herdrel-navigation-repeat-mode 1)`** — With Emacs `repeat-mode` enabled, repeat terminal navigation using `n`, `p` and `a`. Press `RET` before typing a prompt that starts with one of these letters. Herdrel leaves the global `repeat-mode` setting unchanged.
 - **`(herdrel-mode-line-mode 1)`** — Adds a clickable status summary (e.g. `[H:1! 2✓ 1…]`) to `global-mode-string` (`mouse-1` jumps to next attention, `mouse-3` opens `herdrel-list`). Set `herdrel-mode-line-show-when-idle` to `t` to keep `[H:0]` visible when idle.
 - **`(herdrel-notify-mode 1)`** — Sends desktop notifications via built-in `notifications.el` when a background (non-focused) agent becomes `blocked`/`error` or finishes a turn, and optionally plays asynchronous attention sounds (Herdr App's bundled `done.mp3` / `request.mp3`, Emacs bell, or custom audio files) when `herdrel-notify-sound` is enabled. Preview sounds anytime with `M-x herdrel-play-sound`.
 

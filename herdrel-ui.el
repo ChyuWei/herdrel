@@ -1413,10 +1413,39 @@ Press `?' for a menu (`g?' in Evil).
 
 (autoload 'herdrel-doctor "herdrel-doctor" nil t)
 
+(defconst herdrel--navigation-bindings
+  `(("n" . ,#'herdrel-next)
+    ("p" . ,#'herdrel-prev)
+    ("a" . ,#'herdrel-next-attention))
+  "Navigation keys shared by the prefix and repeat maps.")
+
+(defvar herdrel-navigation-repeat-map
+  (herdrel-ui--bind-keys
+   `(,@herdrel--navigation-bindings ("RET" . ,#'ignore)))
+  "Keys active while repeating terminal navigation.")
+
+;;;###autoload
+(define-minor-mode herdrel-navigation-repeat-mode
+  "Allow terminal navigation to repeat with Emacs `repeat-mode'.
+After switching with n, p or a, press those keys to keep navigating.
+Press RET to stop repeating without sending a newline to the terminal.
+This option leaves the global `repeat-mode' setting unchanged."
+  :global t
+  :group 'herdrel
+  (dolist (binding herdrel--navigation-bindings)
+    (let* ((command (cdr binding))
+           (map (get command 'repeat-map)))
+      (cond
+       ((and herdrel-navigation-repeat-mode (not map))
+        (put command 'repeat-map 'herdrel-navigation-repeat-map))
+       ((and (not herdrel-navigation-repeat-mode)
+             (eq map 'herdrel-navigation-repeat-map))
+        (put command 'repeat-map nil))))))
+
 (defvar herdrel-command-map
   (herdrel-ui--bind-keys
    `(("A" . ,#'herdrel-agents) ("l" . ,#'herdrel-list) ("s" . ,#'herdrel-switch)
-     ("a" . ,#'herdrel-next-attention) ("n" . ,#'herdrel-next) ("p" . ,#'herdrel-prev)
+     ,@herdrel--navigation-bindings
      ("r" . ,#'herdrel-run) ("t" . ,#'herdrel-run-template) ("o" . ,#'herdrel-observe)
      ("S" . ,#'herdrel-send) ("w" . ,#'herdrel-send-region) ("e" . ,#'herdrel-send-context) ("C" . ,#'herdrel-compose)
      ("U" . ,#'herdrel-put-file) ("j" . ,#'herdrel-project-switch)

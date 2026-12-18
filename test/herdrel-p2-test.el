@@ -6,11 +6,80 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'repeat)
 (require 'herdrel)
 
 ;;; =====================================================================
 ;;; Pure Unit Tests (P2.1 - P2.6)
 ;;; =====================================================================
+
+(ert-deftest herdrel-navigation-repeat-opt-in ()
+  "Leave repeat mode and unrelated commands alone."
+  (let ((was-enabled (bound-and-true-p repeat-mode))
+        (previous (get 'herdrel-prev 'repeat-map)))
+    (should-not herdrel-navigation-repeat-mode)
+    (unwind-protect
+        (progn
+          (put 'herdrel-prev 'repeat-map 'custom-repeat-map)
+          (herdrel-navigation-repeat-mode 1)
+          (should (eq was-enabled (bound-and-true-p repeat-mode)))
+          (should (eq (get 'herdrel-prev 'repeat-map) 'custom-repeat-map))
+          (dolist (command '(herdrel-next herdrel-next-attention))
+            (should (eq (get command 'repeat-map)
+                        'herdrel-navigation-repeat-map)))
+          (dolist (key '("s" "j" "r" "k"))
+            (should-not (lookup-key herdrel-navigation-repeat-map key)))
+          (herdrel-navigation-repeat-mode -1)
+          (should (eq (get 'herdrel-prev 'repeat-map) 'custom-repeat-map))
+          (should-not (get 'herdrel-next 'repeat-map)))
+      (herdrel-navigation-repeat-mode -1)
+      (put 'herdrel-prev 'repeat-map previous))))
+
+(ert-deftest herdrel-navigation-repeat-terminal-input ()
+  "Repeat across Ghostel buffers and exit before typing a prompt."
+  (let* ((was-enabled repeat-mode)
+         (one (herdrel-vt--make-terminal "*repeat-one*" 24 80))
+         (two (herdrel-vt--make-terminal "*repeat-two*" 24 80))
+         (targets (list (cons "t1" one) (cons "t2" two)))
+         (pairs '(((:address "t1" :state "live"
+                    :status (:state "blocked")) . 0)
+                  ((:address "t2" :state "live"
+                    :status (:state "blocked")) . 0)))
+         opened sent)
+    (unwind-protect
+        (save-window-excursion
+          (repeat-mode 1)
+          (herdrel-navigation-repeat-mode 1)
+          (dolist (target targets)
+            (with-current-buffer (cdr target)
+              (setq-local herdrel-vt--address (car target))
+              (use-local-map (copy-keymap (current-local-map)))
+              (local-set-key (kbd "C-x j") herdrel-command-map)))
+          (switch-to-buffer one)
+          (cl-letf (((symbol-function 'herdrel-ensure-connected) #'ignore)
+                    ((symbol-function 'herdrel--ordered-terminals)
+                     (lambda (&rest _) pairs))
+                    ((symbol-function 'herdrel-open-terminal)
+                     (lambda (address)
+                       (push address opened)
+                       (switch-to-buffer (cdr (assoc address targets)))))
+                    ((symbol-function 'herdrel-vt--send)
+                     (lambda (bytes) (push bytes sent))))
+            (execute-kbd-macro (kbd "C-x j n n p a a RET a d d"))
+            (should (equal (reverse opened) '("t2" "t1" "t2" "t1" "t2")))
+            (should (equal (apply #'concat (reverse sent)) "add"))
+            (should-not repeat-in-progress)
+            (setq sent nil)
+            (execute-kbd-macro (kbd "C-x j a x n"))
+            (should (equal (apply #'concat (reverse sent)) "xn"))
+            (herdrel-navigation-repeat-mode -1)
+            (setq sent nil)
+            (execute-kbd-macro (kbd "C-x j n a"))
+            (should (equal sent '("a")))))
+      (herdrel-navigation-repeat-mode -1)
+      (unless was-enabled (repeat-mode -1))
+      (kill-buffer one)
+      (kill-buffer two))))
 
 (ert-deftest herdrel-p2-region-context-and-compose ()
   "Verify `herdrel-format-region-context' and `herdrel-compose' send flow."
