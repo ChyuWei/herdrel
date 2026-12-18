@@ -51,6 +51,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-agents-default-sort` | `'priority` | Default `herdrel-agents` / `herdrel-list` grouping: `'priority`, `'group` or `'machine` |
 | `herdrel-programs-file` | `nil` | Optional local [program name overrides](#program-recognition) in Herdr App JSON format |
 | `herdrel-agents-columns` | `'(pin program group name cwd-name address status-duration status)` | [Terminal fields](#terminal-fields) in display order |
+| `herdrel-switch-sort` | `'recent` | Order groups and terminals by buffer recency in Switch and Project Switch. Set to `'priority` for the original pin and status order |
 | `herdrel-switch-columns` | `'(pin address program name cwd status)` | Columns in Switch and Project Switch |
 | `herdrel-agents-column-separator` | `" │ "` | Divider between columns. Set to `"  "` for a borderless table. |
 | `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in all three views. |

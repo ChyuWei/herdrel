@@ -176,6 +176,16 @@ time in the terminal's current status, using Core timestamps when available."
                           ,field ,width ,width function))))
   :group 'herdrel)
 
+(defcustom herdrel-switch-sort 'recent
+  "Order candidates in Switch and Project Switch.
+`recent' uses the selected frame's buffer order.  Within each group,
+pinned terminals come first and the current terminal comes last among
+siblings.  Parents precede their children in the same group.
+`priority' keeps the original pinned and status priority order."
+  :type '(choice (const :tag "Recently used" recent)
+                 (const :tag "Status priority" priority))
+  :group 'herdrel)
+
 (defcustom herdrel-switch-columns '(pin address program name cwd status)
   "Columns in `herdrel-switch' and `herdrel-project-switch'.
 Use the same fields, widths and functions as `herdrel-agents-columns'.
@@ -651,10 +661,59 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
                                      (string-join (delete-dups terms) " ")))
                         'invisible t))))
 
+(defun herdrel-switch--group-tree (members current)
+  "Order MEMBERS by pin and recency with CURRENT last among siblings."
+  (herdrel--terminal-tree
+   (seq-sort-by (lambda (record)
+                  (cond ((eq record current) 2)
+                        ((herdrel-terminal-pinned-p record) 0)
+                        (t 1)))
+                #'< members)))
+
+(defun herdrel-switch--recent (pairs)
+  "Order PAIRS by frame recency and keep subtrees within their groups."
+  (let ((by-buffer (make-hash-table :test #'eq))
+        (groups (make-hash-table :test #'equal))
+        unopened order)
+    (dolist (record (mapcar #'car pairs))
+      (if-let* ((buffer (herdrel--live-buffer (plist-get record :address))))
+          (puthash buffer record by-buffer)
+        (push record unopened)))
+    ;; The first buffer encountered determines its group's position.
+    (dolist (record (append (cl-loop for buf in (buffer-list (selected-frame))
+                                     for rec = (gethash buf by-buffer)
+                                     when rec collect rec)
+                            (nreverse unopened)))
+      (let ((group (herdrel--completion-group record)))
+        (unless (gethash group groups)
+          (push group order))
+        (push record (gethash group groups))))
+    (let ((current (gethash (current-buffer) by-buffer))
+          trees deferred)
+      ;; ORDER and each member list were accumulated in reverse.
+      (dolist (group order)
+        (let* ((members (nreverse (gethash group groups)))
+               (tree (herdrel-switch--group-tree members current)))
+          ;; Current sorts last among roots.  If it leads, it is the only
+          ;; root, so offer the other groups before this entire subtree.
+          (if (and current (eq current (caar tree)))
+              (setq deferred tree)
+            (push tree trees))))
+      (apply #'append (append trees (list deferred))))))
+
+(defun herdrel-switch--default (pairs)
+  "Return a plain address from PAIRS, skipping the current terminal."
+  (let ((first (plist-get (caar pairs) :address)))
+    (if (and (cdr pairs) (eq (current-buffer) (herdrel--live-buffer first)))
+        (plist-get (caadr pairs) :address)
+      first)))
+
 (defun herdrel-ui--read-switch (prompt pairs)
   "Read a terminal address with PROMPT from ordered terminal PAIRS."
   (unless pairs (user-error "No matching Herdr Core terminals"))
-  (let* ((columns (herdrel-agents--parse-columns 'herdrel-switch-columns))
+  (let* ((recent (eq herdrel-switch-sort 'recent))
+         (pairs (if recent (herdrel-switch--recent pairs) pairs))
+         (columns (herdrel-agents--parse-columns 'herdrel-switch-columns))
          (herdrel-agents--formatter-errors nil)
          (now (float-time))
          (rows (mapcar
@@ -674,8 +733,9 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
                         (puthash key rec records)
                         collect key))
          (completion-styles (append completion-styles '(substring)))
+         (default (and recent (herdrel-switch--default pairs)))
          (choice (completing-read prompt (herdrel--terminal-table keys records)
-                                  nil t nil t)))
+                                  nil t nil t default)))
     (or (plist-get (gethash choice records) :address)
         (user-error "No terminal selected"))))
 

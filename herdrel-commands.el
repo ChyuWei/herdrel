@@ -309,27 +309,37 @@ GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
                       (equal (herdrel-terminal-group r) group-filter))
                   (or (null status-filter)
                       (equal (herdrel-terminal-status-word r) status-filter))))
-           all))
-         (by-addr (make-hash-table :test #'equal))
-         (children (make-hash-table :test #'equal))
-         (sort-recs (lambda (xs)
-                      (sort (copy-sequence xs)
-                            (lambda (a b) (< (herdrel--sort-key a) (herdrel--sort-key b))))))
-         roots result)
-    (dolist (r filtered) (puthash (plist-get r :address) r by-addr))
-    (dolist (r filtered)
+           all)))
+    ;; Preserve the original reverse snapshot order for equal priorities.
+    (herdrel--terminal-tree
+     (seq-sort-by #'herdrel--sort-key #'< (reverse filtered)))))
+
+(defun herdrel--terminal-tree (records)
+  "Return (RECORD . DEPTH) pairs in RECORDS order among siblings."
+  (let ((by-addr (make-hash-table :test #'equal))
+        (children (make-hash-table :test #'equal))
+        roots result)
+    (dolist (r records) (puthash (plist-get r :address) r by-addr))
+    (dolist (r (reverse records))
       (let ((parent (herdrel-normalize-parent (plist-get r :parent))))
         (if (and parent (gethash parent by-addr))
             (push r (gethash parent children))
           (push r roots))))
     (cl-labels ((walk (rec depth)
                   (push (cons rec depth) result)
-                  (dolist (k (funcall sort-recs (gethash (plist-get rec :address) children)))
+                  (dolist (k (gethash (plist-get rec :address) children))
                     (walk k (1+ depth)))))
-      (dolist (r (funcall sort-recs roots)) (walk r 0)))
+      (dolist (r roots) (walk r 0)))
     (nreverse result)))
 
 ;;; Rich `completion-metadata' for `completing-read'
+
+(defun herdrel--completion-group (record)
+  "Return the completion group label for terminal RECORD."
+  (or (herdrel-terminal-group record)
+      (when-let* ((machine (herdrel-terminal-field record 'machine)))
+        (format "Machine: %s" machine))
+      "Ungrouped"))
 
 (defun herdrel--terminal-table (candidates records &optional affix)
   "Complete CANDIDATES in order, using RECORDS for groups and optional AFFIX."
@@ -341,11 +351,7 @@ GROUP-FILTER and STATUS-FILTER restrict results by group or status word."
           (group-function
            . ,(lambda (cand transform)
                 (if transform cand
-                  (let ((rec (gethash cand records)))
-                    (or (herdrel-terminal-group rec)
-                        (when-let* ((m (herdrel-terminal-field rec 'machine)))
-                          (format "Machine: %s" m))
-                        "Ungrouped")))))
+                  (herdrel--completion-group (gethash cand records)))))
           ,@(when affix `((affixation-function . ,affix))))
       ;; Switch also indexes bare addresses for exact minibuffer input.
       (if (and (eq action 'lambda) (gethash string records))

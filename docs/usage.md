@@ -29,6 +29,20 @@ that terminal directly.
 pickers search full values even when [columns](configuration.md#terminal-fields)
 are hidden or shortened. For example, `working` matches the `◐` indicator.
 
+Both pickers use the selected frame's buffer history by default. The most
+recently used group comes first. Within each group, pinned terminals lead,
+followed by recently used terminals. Terminals without a live Emacs buffer
+keep their status order. Parents precede children in the same group.
+Children assigned to a different group stay in that group.
+
+The current terminal comes last among siblings. If its group contains
+only that terminal and its descendants, the whole group comes last.
+Press `RET` without typing to switch to the first other terminal, even
+when it is a child of the current one. In the native minibuffer, `M-n`
+inserts just the default address for editing.
+Set `(setq herdrel-switch-sort 'priority)` to restore the original order.
+This setting leaves Agents, List, Next and Previous unchanged.
+
 Inside **`*herdrel-agents*`** (unified overview shared by `herdrel-agents` and `herdrel-list`):
 - **`s`** cycles through **Priority** (Needs you, Done, Working, Idle and optionally Finished), **By Group** and **By Machine**. Pinned terminals stay at the top. The machine view lists local terminals under Local and remote terminals under their Core machine names.
 - Sections and sub-agent trees start expanded. **`TAB`** toggles the section or tree at point. Blocked helpers raise their parent’s priority and force the tree open.
