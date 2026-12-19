@@ -733,7 +733,14 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
                         (puthash key rec records)
                         collect key))
          (completion-styles (append completion-styles '(substring)))
-         (default (and recent (herdrel-switch--default pairs)))
+         (default-address (herdrel-switch--default pairs))
+         ;; Use the actual candidate, including its hidden searchable
+         ;; address, so completion UIs can preselect and highlight it.
+         (default (seq-find
+                   (lambda (key)
+                     (equal (plist-get (gethash key records) :address)
+                            default-address))
+                   keys))
          (choice (completing-read prompt (herdrel--terminal-table keys records)
                                   nil t nil t default)))
     (or (plist-get (gethash choice records) :address)
