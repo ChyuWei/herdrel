@@ -103,9 +103,11 @@ Returns the terminal buffer."
 Supply ARGV, LINE or a Core TEMPLATE name.  With TEMPLATE, Core combines
 the template body and TASK into its first message.  Otherwise Herdrel
 sends TASK after attaching.  Omit all three launch options for a shell.
-Pass CWD unchanged to the target machine ON.  NAME sets the terminal
-name, GROUP the logical group, KEEP process retention (default t) and
-DISPLAY-ACTION the placement.  Return (ADDRESS . BUF)."
+Pass CWD unchanged to the target machine ON, except that a trailing
+slash is stripped (Core seeds the child's PWD with the string).  NAME
+sets the terminal name, GROUP the logical group, KEEP process
+retention (default t) and DISPLAY-ACTION the placement.  Return
+\(ADDRESS . BUF\)."
   (when (and template (or argv line (not (herdrel--nonempty template))))
     (user-error "Supply a nonempty template name without argv or line"))
   (herdrel-vt-ensure-ghostel)
@@ -137,7 +139,10 @@ DISPLAY-ACTION the placement.  Return (ADDRESS . BUF)."
           ((and (stringp line) (not (string-empty-p line)))
            (setq params (plist-put params :line line))))
     (when (and (stringp cwd) (not (string-empty-p cwd)))
-      (setq params (plist-put params :cwd cwd)))
+      ;; Core seeds the child's PWD environment with this string, and zsh
+      ;; keeps it: a trailing slash would leave the shell with a malformed
+      ;; PWD, whose %c prompt escape renders empty.  Send a file name.
+      (setq params (plist-put params :cwd (directory-file-name cwd))))
     (when (and (stringp on) (not (string-empty-p on)))
       (setq params (plist-put params :on on)))
     ;; Core can wait up to 60 seconds for a template's first status report.
