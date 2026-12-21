@@ -397,5 +397,38 @@
       (ignore-errors (call-process hc nil nil nil "server" "stop"))
       (ignore-errors (delete-directory tmp t)))))
 
+(ert-deftest herdrel-p2-readonly-goto-address-lifecycle ()
+  "Enable `goto-address-mode' only while read-only, tearing down `jit-lock-mode'."
+  (let ((buf (herdrel-vt--make-terminal "*herdrel-goto-address*" 24 80)))
+    (unwind-protect
+        (with-current-buffer buf
+          (setq-local herdrel-vt--address "t1")
+          (let ((herdrel-vt-readonly-goto-address t))
+            ;; Live input mode starts without goto-address or jit-lock.
+            (should-not (bound-and-true-p goto-address-mode))
+            (should-not (bound-and-true-p jit-lock-mode))
+            ;; Entering copy mode enables managed goto-address-mode.
+            (ghostel-copy-mode)
+            (should (bound-and-true-p goto-address-mode))
+            (should herdrel-vt--managed-goto-address)
+            ;; Leaving copy mode disables goto-address-mode and jit-lock-mode.
+            (ghostel-readonly-exit)
+            (should-not (bound-and-true-p goto-address-mode))
+            (should-not (bound-and-true-p jit-lock-mode))
+            (should-not herdrel-vt--managed-goto-address)
+            ;; User-enabled goto-address-mode is preserved across readonly exit.
+            (goto-address-mode 1)
+            (ghostel-copy-mode)
+            (should-not herdrel-vt--managed-goto-address)
+            (ghostel-readonly-exit)
+            (should (bound-and-true-p goto-address-mode))
+            (goto-address-mode -1))
+          ;; Disabled option leaves goto-address-mode off in copy mode.
+          (let ((herdrel-vt-readonly-goto-address nil))
+            (ghostel-copy-mode)
+            (should-not (bound-and-true-p goto-address-mode))
+            (ghostel-readonly-exit)))
+      (kill-buffer buf))))
+
 (provide 'herdrel-p2-test)
 ;;; herdrel-p2-test.el ends here

@@ -1192,14 +1192,30 @@ remote path into the terminal."
 
 ;;; Read-mode `file:line` & URL navigation
 
+(defvar-local herdrel-vt--managed-goto-address nil
+  "Non-nil when `herdrel' enabled `goto-address-mode' for read-only mode.")
+
 (defun herdrel-vt--setup-readonly-navigation ()
   "Enable lightweight URL highlighting in `herdrel' read-only terminal modes."
   (when (and herdrel-vt-readonly-goto-address
              (boundp 'herdrel-vt--address)
-             herdrel-vt--address)
-    (goto-address-mode 1)))
+             herdrel-vt--address
+             (not (bound-and-true-p goto-address-mode)))
+    (goto-address-mode 1)
+    (setq herdrel-vt--managed-goto-address t)))
+
+(defun herdrel-vt--teardown-readonly-navigation ()
+  "Disable `herdrel'-managed `goto-address-mode' upon leaving read-only mode.
+Turns `jit-lock-mode' back off during live terminal output so redraw
+anchoring and redisplay do not re-run URL fontification on every frame."
+  (when (and (not buffer-read-only)
+             herdrel-vt--managed-goto-address)
+    (setq herdrel-vt--managed-goto-address nil)
+    (when (bound-and-true-p goto-address-mode)
+      (goto-address-mode -1))))
 
 (add-hook 'ghostel-readonly-enter-hook #'herdrel-vt--setup-readonly-navigation)
+(add-hook 'ghostel-readonly-change-hook #'herdrel-vt--teardown-readonly-navigation)
 
 ;;;###autoload
 (defun herdrel-open-at-point ()
