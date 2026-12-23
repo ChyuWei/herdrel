@@ -72,6 +72,21 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-put-chunk-size` | `524288` (512 KiB) | Chunk size for `terminal.put_chunk` uploads (Core max 1 MiB) |
 | `herdrel-evil-setup` | `t` | Install overview and compose bindings when `evil` is loaded |
 
+## Agents and List fonts
+
+Use `M-x customize-face RET herdrel-agents-default RET` to change the font in
+both overviews. By default they use the buffer’s normal font. To use
+your Emacs UI font at 90% size, add this to your init file:
+
+```elisp
+(custom-set-faces
+ '(herdrel-agents-default ((t (:inherit variable-pitch :height 0.9)))))
+```
+
+The shared column headings use `herdrel-agents-column-header` (bold by
+default). Status colors and column formatters still apply. These faces
+leave terminal buffers and completion candidates alone.
+
 ## Terminal fields
 
 `herdrel-agents` and `herdrel-list` share the same columns. The commands

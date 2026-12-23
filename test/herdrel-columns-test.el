@@ -676,6 +676,8 @@
                   (save-excursion
                     (goto-char (point-min))
                     (should (= (count-matches "Title") 1))
+                    (should (eq (get-text-property (point) 'face)
+                                'herdrel-agents-column-header))
                     (should (equal (herdrel-test--visible-line) text))
                     (should (get-text-property (point)
                                                'herdrel-agents-column-header))

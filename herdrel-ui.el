@@ -15,6 +15,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'face-remap)
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
@@ -32,6 +33,16 @@
 (declare-function herdrel-project-run-agent "herdrel-extras" ())
 
 ;;; Faces (using standard built-in inheritances)
+
+(defface herdrel-agents-default
+  '((t :inherit unspecified))
+  "Base face for Agents and List.  Inherit `variable-pitch' for a UI font."
+  :group 'herdrel)
+
+(defface herdrel-agents-column-header
+  '((t :inherit bold))
+  "Face for the shared column headings in Agents and List."
+  :group 'herdrel)
 
 (defface herdrel-agents-section
   '((t :inherit bold))
@@ -624,7 +635,8 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
                for text = (if address
                               (or (aref cells (herdrel-agents--col-index col))
                                   "")
-                            (propertize (car descriptor) 'face 'bold))
+                            (propertize (car descriptor) 'face
+                                        'herdrel-agents-column-header))
                collect (concat prefix (herdrel-agents--fit-cell col text)))))
     (unless address
       (remove-list-of-text-properties
@@ -1295,6 +1307,7 @@ finished-terminal filtering, and one column header shared by all sections.
 Press `?' for a menu (`g?' in Evil).
 
 \\{herdrel-agents-mode-map}"
+  (face-remap-add-relative 'default 'herdrel-agents-default)
   (setq-local truncate-lines t
               line-move-visual nil
               bidi-paragraph-direction 'left-to-right
