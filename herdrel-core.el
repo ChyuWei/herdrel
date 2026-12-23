@@ -97,15 +97,27 @@ Returns the terminal buffer."
       (herdrel-maybe-mark-seen address))
     buf))
 
+(defun herdrel--normalize-cwd (cwd)
+  "Strip redundant trailing POSIX slashes from CWD without file handlers.
+Preserve root paths such as \"/\", \"//\", and Windows drive roots like \"C:/\"."
+  (cond
+   ((string-match-p "\\`/+\\'" cwd)
+    (if (equal cwd "//") "//" "/"))
+   ((string-match-p "\\`[A-Za-z]:/+\\'" cwd)
+    (substring cwd 0 3))
+   (t
+    (replace-regexp-in-string "/+\\'" "" cwd))))
+
 (cl-defun herdrel-create-terminal (&key argv line template cwd name group on task
                                         (keep t) display-action)
   "Create a new Core terminal, attach to it, and display via `pop-to-buffer'.
 Supply ARGV, LINE or a Core TEMPLATE name.  With TEMPLATE, Core combines
 the template body and TASK into its first message.  Otherwise Herdrel
 sends TASK after attaching.  Omit all three launch options for a shell.
-Pass CWD unchanged to the target machine ON.  NAME sets the terminal
-name, GROUP the logical group, KEEP process retention (default t) and
-DISPLAY-ACTION the placement.  Return (ADDRESS . BUF)."
+Pass CWD to the target machine ON without redundant trailing slashes.
+NAME sets the terminal name, GROUP the logical group, KEEP (default t)
+sets process retention and DISPLAY-ACTION sets the placement.
+Return (ADDRESS . BUF)."
   (when (and template (or argv line (not (herdrel--nonempty template))))
     (user-error "Supply a nonempty template name without argv or line"))
   (herdrel-vt-ensure-ghostel)
@@ -137,7 +149,9 @@ DISPLAY-ACTION the placement.  Return (ADDRESS . BUF)."
           ((and (stringp line) (not (string-empty-p line)))
            (setq params (plist-put params :line line))))
     (when (and (stringp cwd) (not (string-empty-p cwd)))
-      (setq params (plist-put params :cwd cwd)))
+      ;; Core seeds the child's PWD with this string; strip redundant trailing
+      ;; slashes so shells like zsh do not inherit a trailing-slash PWD.
+      (setq params (plist-put params :cwd (herdrel--normalize-cwd cwd))))
     (when (and (stringp on) (not (string-empty-p on)))
       (setq params (plist-put params :on on)))
     ;; Core can wait up to 60 seconds for a template's first status report.

@@ -48,8 +48,8 @@ do not prompt or select a target from the row at point.
 | Execute a command and collect output | `herdrel-exec-via-core` |
 
 **Display effects.** `herdrel-create-terminal` uses the selected window's
-dimensions and frame display settings, passes `:cwd` unchanged to Core,
-and returns `(ADDRESS . BUFFER)`. It calls `herdrel-open-terminal`, which
+dimensions and frame display settings, passes `:cwd` to Core without
+redundant trailing slashes, and returns `(ADDRESS . BUFFER)`. It calls `herdrel-open-terminal`, which
 attaches or reuses a VT buffer, displays it and returns the buffer.
 Closing a window leaves the program running.
 
