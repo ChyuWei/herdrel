@@ -402,6 +402,10 @@
   (let ((buf (herdrel-vt--make-terminal "*herdrel-goto-address*" 24 80)))
     (unwind-protect
         (with-current-buffer buf
+          (should-not (memq #'herdrel-vt--setup-readonly-navigation
+                            (default-value 'ghostel-readonly-enter-hook)))
+          (should-not (memq #'herdrel-vt--teardown-readonly-navigation
+                            (default-value 'ghostel-readonly-change-hook)))
           (setq-local herdrel-vt--address "t1")
           (let ((herdrel-vt-readonly-goto-address t))
             ;; Live input mode starts without goto-address or jit-lock.

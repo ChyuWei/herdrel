@@ -34,6 +34,9 @@
 (declare-function herdrel-bookmark-make-record "herdrel-extras" ())
 (declare-function herdrel-desktop-save-buffer "herdrel-extras" (desktop-dirname))
 (declare-function herdrel--handle-dropped-files "herdrel-extras" (files))
+(declare-function herdrel-vt--setup-readonly-navigation "herdrel-extras" ())
+(declare-function herdrel-vt--teardown-readonly-navigation "herdrel-extras" ())
+(autoload 'herdrel--handle-dropped-files "herdrel-extras")
 
 (defvar evil-default-cursor)
 (defvar evil-emacs-state-cursor)
@@ -622,10 +625,15 @@ callback in another terminal must still deliver normal user input."
 
 (defun herdrel-vt--make-terminal (target rows cols &optional observe)
   "Initialize TARGET at ROWS by COLS, with no input callbacks for OBSERVE."
-  (ghostel-make-terminal target :size (cons cols rows)
-                         :send (unless observe #'herdrel-vt--send)
-                         :resize (unless observe #'herdrel-vt--resize)
-                         :send-files (unless observe #'herdrel--handle-dropped-files)))
+  (let ((buf (ghostel-make-terminal
+              target :size (cons cols rows)
+              :send (unless observe #'herdrel-vt--send)
+              :resize (unless observe #'herdrel-vt--resize)
+              :send-files (unless observe #'herdrel--handle-dropped-files))))
+    (with-current-buffer buf
+      (add-hook 'ghostel-readonly-enter-hook #'herdrel-vt--on-readonly-enter nil t)
+      (add-hook 'ghostel-readonly-change-hook #'herdrel-vt--on-readonly-exit nil t))
+    buf))
 
 (defun herdrel-vt--apply-local-size (rows cols)
   "Apply ROWS by COLS locally and handle any synchronous terminal replies."
@@ -696,11 +704,15 @@ is non-nil, reapplies `ghostel--apply-cursor-style'."
                               #'herdrel-vt--restore-stream-cursor buffer t))))))
 
 (defun herdrel-vt--on-readonly-enter ()
-  "Clear streaming cursor suppression upon entering copy or Emacs mode."
-  (herdrel-vt--restore-stream-cursor (current-buffer) nil))
+  "Clear streaming cursor suppression and set up read-only navigation."
+  (herdrel-vt--restore-stream-cursor (current-buffer) nil)
+  (when (fboundp 'herdrel-vt--setup-readonly-navigation)
+    (herdrel-vt--setup-readonly-navigation)))
 
 (defun herdrel-vt--on-readonly-exit ()
-  "Reapply terminal cursor style upon returning to live terminal input mode."
+  "Tear down read-only navigation and reapply cursor style on input mode."
+  (when (fboundp 'herdrel-vt--teardown-readonly-navigation)
+    (herdrel-vt--teardown-readonly-navigation))
   (when (and (not buffer-read-only)
              (not herdrel-vt--streaming-cursor-hidden)
              (fboundp 'ghostel--terminal-input-mode-p)

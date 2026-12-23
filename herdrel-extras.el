@@ -1165,7 +1165,6 @@ remote path into the terminal."
              (or (plist-get res :bytes) 0))
     res))
 
-;;;###autoload
 (defun herdrel--handle-dropped-files (files)
   "Upload FILES dropped or pasted into a bridged terminal."
   (when-let* ((addr (herdrel--current-buffer-address)))
@@ -1213,9 +1212,6 @@ anchoring and redisplay do not re-run URL fontification on every frame."
     (setq herdrel-vt--managed-goto-address nil)
     (when (bound-and-true-p goto-address-mode)
       (goto-address-mode -1))))
-
-(add-hook 'ghostel-readonly-enter-hook #'herdrel-vt--setup-readonly-navigation)
-(add-hook 'ghostel-readonly-change-hook #'herdrel-vt--teardown-readonly-navigation)
 
 ;;;###autoload
 (defun herdrel-open-at-point ()
