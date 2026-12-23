@@ -55,6 +55,23 @@
                (herdrel-state-terminals herdrel--state))
       (setf (herdrel-state-order herdrel--state)
             '("parent" "iiiiiiiiii" "WWWWWWWWWW" "long"))
+      ;; Resize the actual frame.  A drag must not synchronously reformat
+      ;; all rows on each redisplay, but the final width must take effect.
+      (let* ((calls 0)
+             (herdrel-agents-columns
+              (list (list 'title (lambda (text) (cl-incf calls) text)) 'status))
+             (initial (frame-width)))
+        (herdrel-agents--render)
+        (setq calls 0)
+        (dolist (delta '(2 4 6))
+          (set-frame-width nil (+ initial delta))
+          (redisplay t))
+        (should (zerop calls))
+        (sit-for 0.35)
+        (should (= calls 1))
+        (should (= herdrel-agents--last-width (1- (window-body-width))))
+        (set-frame-width nil initial)
+        (sit-for 0.35))
       (dolist (show-status '(t nil))
         (let ((herdrel-agents-columns (if show-status '(title address status)
                                        '(title address)))

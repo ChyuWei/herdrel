@@ -248,6 +248,9 @@ their parent when the section is open."
 (defvar-local herdrel-agents--dirty nil
   "Non-nil when the overview needs a refresh on display.")
 
+(defvar-local herdrel-agents--resize-timer nil
+  "Pending check for a stable overview width during a graphical resize.")
+
 (defvar-local herdrel-agents--last-width nil
   "Overview width at the last render.")
 
@@ -1269,16 +1272,38 @@ visible window, marks it dirty and defers rendering until next display."
               (herdrel-agents--render)
             (setq herdrel-agents--dirty t)))))))
 
+(defun herdrel-agents--resize (buffer &optional previous-width)
+  "Redraw BUFFER once its width matches the sampled PREVIOUS-WIDTH."
+  (with-current-buffer buffer
+    (setq herdrel-agents--resize-timer nil)
+    (when (herdrel-agents--window)
+      (let ((width (herdrel-agents--width)))
+        (unless (equal width herdrel-agents--last-width)
+          (if (equal width previous-width)
+              (herdrel-agents--render)
+            (setq herdrel-agents--resize-timer
+                  (run-with-timer 0.1 nil #'herdrel-agents--resize buffer width))))))))
+
 (defun herdrel-agents--on-pre-redisplay (window)
   "Refresh the overview when its layout WINDOW becomes visible or resizes."
   (when (and (derived-mode-p 'herdrel-agents-mode)
-             (or (null window) (eq window (herdrel-agents--window window)))
-             (or herdrel-agents--dirty
-                 (not (equal herdrel-agents--last-width (herdrel-agents--width)))))
-    (herdrel-agents--render)))
+             (or (null window) (eq window (herdrel-agents--window window))))
+    (let ((width (herdrel-agents--width)))
+      (cond
+       ((or herdrel-agents--dirty (null herdrel-agents--last-width))
+        (herdrel-agents--render))
+       ((/= width herdrel-agents--last-width)
+        ;; Rebuilding every cell inside a live drag stalls native resize events.
+        (if (and window (display-graphic-p (window-frame window)))
+            (unless herdrel-agents--resize-timer
+              (herdrel-agents--resize (current-buffer)))
+          (herdrel-agents--render)))))))
 
 (defun herdrel-agents--cleanup ()
-  "Cancel the duration timer when leaving Agents mode or killing the buffer."
+  "Cancel overview timers when leaving Agents mode or killing the buffer."
+  (when herdrel-agents--resize-timer
+    (cancel-timer herdrel-agents--resize-timer)
+    (setq herdrel-agents--resize-timer nil))
   (when herdrel-agents--age-timer
     (cancel-timer herdrel-agents--age-timer)
     (setq herdrel-agents--age-timer nil)))
