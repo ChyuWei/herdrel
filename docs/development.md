@@ -13,6 +13,20 @@ all ERT files against the compiled code. It uses temporary XDG directories and
 isolated Core sessions. The live dual-viewer test requires a Core that advertises
 `size_control`. Check the ERT summary for skipped tests.
 
+To check column alignment with a proportional font, run a separate
+graphical Emacs with the same dependency paths. This check uses sample
+rows and exits after measuring the rendered text and dividers.
+
+```sh
+work=$(mktemp -d /tmp/herdrel-font.XXXXXXXX)
+unset HC_SOCKET HC_SCOPE HC_TERMINAL_ID HC_TERMINAL_SOCKET
+mkdir -m 700 "$work/r" "$work/c" "$work/s"
+HC_SESSION="herdrel-font-$$" XDG_RUNTIME_DIR="$work/r" \
+  XDG_CONFIG_HOME="$work/c" XDG_STATE_HOME="$work/s" \
+  emacs -Q -L "$PWD" -L /path/to/ghostel -L /path/to/compat -L /path/to/evil \
+  -l "$PWD/test/agents-font.el" -f herdrel-test-font-and-exit
+```
+
 CI runs on pushes, pull requests, manual dispatch and Mondays at 04:23 UTC.
 Alongside the minimum and pinned configurations, it tests the latest Ghostel
 release, the published Ghostel MELPA package and the latest Herdr Core

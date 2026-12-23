@@ -483,6 +483,22 @@ shortens the generic `Needs you' mark."
           (add-face-text-property 0 (length text) face t text))))
     (replace-regexp-in-string "[[:cntrl:]]+" " " text)))
 
+(defvar herdrel-agents--pixel-window nil
+  "Graphical window used to measure a customized overview during rendering.")
+
+(defun herdrel-agents--text-width (text)
+  "Measure styled TEXT in frame columns, rounding up for alignment."
+  (if-let* ((win herdrel-agents--pixel-window))
+      ;; Measure in the actual buffer so remappings and fallback fonts apply.
+      (let ((start (point)))
+        (unwind-protect
+            (progn
+              (insert text)
+              (ceiling (car (window-text-pixel-size win start (point) t))
+                       (frame-char-width (window-frame win))))
+          (delete-region start (point))))
+    (string-width text)))
+
 (defun herdrel-agents--cells (columns rec status helpers now by-priority folded)
   "Collect and measure COLUMNS for REC, STATUS and HELPERS at NOW.
 When BY-PRIORITY is non-nil, use compact marks.
@@ -536,7 +552,7 @@ Show a count for FOLDED helpers."
             (unless (string-empty-p text) (setq populated t))
             (setf (herdrel-agents--col-measured col)
                   (max (herdrel-agents--col-measured col)
-                       (string-width text)))))))
+                       (herdrel-agents--text-width text)))))))
     cells))
 
 (defun herdrel-agents--column-name (field)
@@ -550,6 +566,11 @@ Show a count for FOLDED helpers."
     ('badge "▾")
     (_ (capitalize (symbol-name field)))))
 
+(defun herdrel-agents--heading (field)
+  "Return the styled column heading for FIELD."
+  (propertize (herdrel-agents--column-name field)
+              'face 'herdrel-agents-column-header))
+
 (defun herdrel-agents--fit-columns (parsed width &optional compact)
   "Fit measured PARSED columns into WIDTH.
 For COMPACT pickers, omit header widths and trailing alignment gaps."
@@ -561,7 +582,8 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
         (when (or min (> measured 0))
           (let* ((natural (max measured
                                (if compact 0
-                                 (string-width (herdrel-agents--column-name field)))))
+                                 (herdrel-agents--text-width
+                                  (herdrel-agents--heading field)))))
                  (base (or min
                            (and (memq field herdrel-agents--protected-fields)
                                 natural)
@@ -578,8 +600,9 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
                            (< width (* 8 (length columns))))
                       " │"
                     herdrel-agents-column-separator))
-    (let ((room (max 0 (- width (* (string-width divider) (1- (length columns)))
-                          (length columns)))))
+    (let* ((separators (* (herdrel-agents--text-width divider)
+                          (1- (length columns))))
+           (room (max 0 (- width separators (length columns)))))
       (dolist (batch (list minima growth))
         (let ((remaining (length batch)))
           (dolist (request (sort batch (lambda (a b) (< (car a) (car b)))))
@@ -605,8 +628,8 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
           (vconcat
            (cl-loop for col in columns
                     for prefix = (if (string-prefix-p " " divider) 1 0)
-                    then (string-width divider)
-                    collect (list (herdrel-agents--column-name
+                    then (herdrel-agents--text-width divider)
+                    collect (list (herdrel-agents--heading
                                    (herdrel-agents--col-field col))
                                   (+ prefix (herdrel-agents--col-width col)
                                      (herdrel-agents--col-gap col))
@@ -615,29 +638,53 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
 (defun herdrel-agents--fit-cell (col text)
   "Fit TEXT into COL, substituting a narrow star when necessary."
   (let ((width (herdrel-agents--col-width col)))
-    (if (and (eq (herdrel-agents--col-field col) 'pin)
-             (equal text "★") (> (string-width text) width))
-        (propertize "*" 'face (get-text-property 0 'face text))
-      (herdrel-agents--truncate text width))))
+    (cond
+     ((<= (herdrel-agents--text-width text) width) text)
+     ((and (eq (herdrel-agents--col-field col) 'pin) (equal text "★"))
+      (propertize "*" 'face (get-text-property 0 'face text)))
+     (herdrel-agents--pixel-window
+      ;; Find the longest prefix that fits with an ellipsis.
+      (let ((lo 0) (hi (length text)))
+        (while (< (1+ lo) hi)
+          (let ((mid (/ (+ lo hi) 2)))
+            (if (<= (herdrel-agents--text-width
+                     (concat (substring text 0 mid) "…")) width)
+                (setq lo mid)
+              (setq hi mid))))
+        (if (> (herdrel-agents--text-width "…") width) "."
+          (concat (substring text 0 lo) "…"))))
+     (t (herdrel-agents--truncate text width)))))
 
 (defun herdrel-agents--print-entry (layout &optional address cells)
   "Print CELLS for ADDRESS or the shared column headings using LAYOUT."
   (pcase-let* ((`(,columns ,divider ,format) layout)
                (tabulated-list-format format)
                (tabulated-list-padding 0)
-               (start (point)))
-    (tabulated-list-print-entry
-     address
-     (vconcat
-      (cl-loop for col in columns
-               for descriptor across format
-               for prefix = "" then divider
-               for text = (if address
-                              (or (aref cells (herdrel-agents--col-index col))
-                                  "")
-                            (propertize (car descriptor) 'face
-                                        'herdrel-agents-column-header))
-               collect (concat prefix (herdrel-agents--fit-cell col text)))))
+               (start (point))
+               (x 0)
+               (entry (make-vector (length columns) nil)))
+    (when herdrel-agents--pixel-window
+      (setq tabulated-list-format (copy-sequence format)))
+    (cl-loop for (col . rest) on columns
+             for i from 0
+             for descriptor across format
+             for prefix = "" then divider
+             for text = (if address
+                            (or (aref cells (herdrel-agents--col-index col)) "")
+                          (car descriptor))
+             for label = (concat prefix (herdrel-agents--fit-cell col text))
+             do
+             (when herdrel-agents--pixel-window
+               ;; Supply the alignment space ourselves.  Native character
+               ;; padding would truncate narrow glyphs that fit on screen.
+               (cl-incf x (cadr descriptor))
+               (when rest
+                 (setq label (concat label (propertize
+                                            " " 'display `(space :align-to ,x)))))
+               (aset tabulated-list-format i
+                     (list (car descriptor) (string-width label) nil :pad-right 0)))
+             (aset entry i label))
+    (tabulated-list-print-entry address entry)
     (unless address
       (remove-list-of-text-properties
        start (point) '(tabulated-list-entry tabulated-list-id))
@@ -1142,7 +1189,13 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                  'face 'shadow)
                 "\n")
       ;; Measure all open sections before printing any of their rows.
-      (let* ((sections
+      (let* ((win (herdrel-agents--window))
+             (herdrel-agents--pixel-window
+              (and win (display-graphic-p (window-frame win))
+                   (face-differs-from-default-p 'herdrel-agents-default
+                                                (window-frame win))
+                   win))
+             (sections
               (mapcar (lambda (group)
                         (herdrel-agents--prepare-section
                          group helpers columns now by-priority))

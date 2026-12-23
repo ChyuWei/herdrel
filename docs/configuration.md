@@ -87,6 +87,11 @@ The shared column headings use `herdrel-agents-column-header` (bold by
 default). Status colors and column formatters still apply. These faces
 leave terminal buffers and completion candidates alone.
 
+In a graphical frame, Herdrel measures the customized table font in
+pixels. A fixed width of 10 still reserves ten frame columns, so more
+than ten narrow letters can fit. Reopen the overview after changing
+the font to recalculate the layout.
+
 ## Terminal fields
 
 `herdrel-agents` and `herdrel-list` share the same columns. The commands
