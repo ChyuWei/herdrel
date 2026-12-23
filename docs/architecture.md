@@ -38,17 +38,22 @@ argument collection and the underlying operations.
 1. [herdrel.el](../herdrel.el) loads the full package. Individual commands can
    also autoload [herdrel-ui.el](../herdrel-ui.el) directly. The grouped agent
    overview derives from `special-mode` and uses `tabulated-list-print-entry`
-   for column alignment. Herdrel manages the shared header, section folding
-   and helper trees. The flat machine list uses `tabulated-list-mode`.
+   for column alignment rather than `vtable.el`: beyond Emacs 28.1
+   compatibility, the view mixes collapsible sections sharing one column
+   layout, spanning sub-agent tree rows, and overlay message previews. Herdrel
+   manages the shared header, section folding and helper trees. The flat
+   machine list uses `tabulated-list-mode`.
    [herdrel-commands.el](../herdrel-commands.el) provides general interactive
    commands, buffer context and minibuffer readers. Interactive commands
    resolve the target before dismissing a Herdrel popup. The shared reader for
    `herdrel-run` takes launch defaults from the row or heading at point.
-   Commands can load without the overview UI.
+   Commands can load without the overview UI. [herdrel-doctor.el](../herdrel-doctor.el)
+   is autoloaded on demand to produce redacted environment diagnostics.
 2. [herdrel-core.el](../herdrel-core.el) provides the non-interactive API for
    terminal queries, creation and attachment, groups, machines, file transfers
    and command execution. State reads fields from cached records through
-   `herdrel-terminal-field`. Core writes [editable fields](function-layers.md#terminal-fields)
+   `herdrel-terminal-field`, delegating program recognition to
+   [herdrel-programs.el](../herdrel-programs.el). Core writes [editable fields](function-layers.md#terminal-fields)
    by address through `herdrel-terminal-set-field`. Opening a terminal reuses its live buffer or
    requests an attach through [herdrel-rpc.el](../herdrel-rpc.el).
 3. [herdrel-session.el](../herdrel-session.el) owns the connection, subscriptions,
@@ -125,10 +130,10 @@ records the alternatives and measurements for the versions tested at the time.
 ## Native Workflows and Emacs Ecosystem Integration
 
 - **Commands & keymaps**: All commands use the `herdrel-` prefix; options use `defcustom`; `herdrel-command-map` is composable and never bound globally by default; built-in `transient` menus (`?` / `herdrel-menu`) provide interactive discoverability.
-- **Rich completion metadata**: `herdrel-switch` registers completion category `herdrel-terminal` with `group-function` and `affixation-function`, integrating natively with `fido`/`icomplete`, Vertico, Marginalia, Orderless, and Embark.
+- **Rich completion metadata**: Terminal pickers register completion category `herdrel-terminal` with `group-function` (`herdrel-read-terminal` adds `affixation-function`, while `herdrel-switch` formats aligned columns with hidden search terms), integrating natively with `fido`/`icomplete`, Vertico, Marginalia, Orderless, and Embark.
 - **`default-directory` synchronization**: Local terminal buffers track `foreground.cwd` (falling back to initial `cwd`) so `find-file`, `project.el`, `vc`, `grep`, `dired`, and Magit follow the agent's current directory. Remote terminals sync `default-directory` only when explicitly mapped in `herdrel-machine-tramp-alist`.
 - **Foreground visibility**: Driven by `after-focus-change-function`, `frame-focus-state`, and `window-buffer-change-functions`, unifying Core `FOCUS` frames and `herdr.seen` updates.
-- **Editor ↔ Agent & session workflows**: `herdrel-send-region`, dedicated `herdrel-compose` buffer, `project.el` commands, `bookmark.el` / `desktop.el` persistence, optional `herdrel-mode-line-mode` and `herdrel-notify-mode`, read-mode `goto-address-mode` + `herdrel-open-at-point`, `terminal.put_*` uploads, and lazy `with-eval-after-load 'evil` support.
+- **Editor ↔ Agent & session workflows**: `herdrel-send-context`, `herdrel-send-region`, dedicated `herdrel-compose` buffer, `project.el` commands, `bookmark.el` / `desktop.el` persistence, optional `herdrel-mode-line-mode`, `herdrel-notify-mode`, and `herdrel-navigation-repeat-mode`, read-mode `goto-address-mode` + `herdrel-open-at-point`, `terminal.put_*` uploads, and lazy `with-eval-after-load 'evil` support.
 
 ## State Ownership and Remote Files
 
@@ -143,14 +148,11 @@ records the alternatives and measurements for the versions tested at the time.
 
 ## Verification status
 
-[Run the checks](development.md) in an isolated Core session.
-
-| Coverage | Tests |
-| --- | --- |
-| Framing, RPC cleanup, split NDJSON, flow control and simulated size handoff | [Unit tests](../test/herdrel-p0-unit-test.el) |
-| Live Core, terminal attach, Vim, less, large output and observer behavior | [Integration tests](../test/herdrel-p0-integration-test.el) |
-| Session lifecycle, groups, files, project and editor integration | [Session tests](../test/herdrel-p1-test.el) and [editor tests](../test/herdrel-p2-test.el) |
-| Reconnection, stale callbacks, redraws and timer cleanup | [Regression tests](../test/herdrel-review-fixes-test.el) |
+[Run the checks](development.md) with `test/check.sh`. It byte-compiles all
+modules with warnings as errors, runs `checkdoc`, and executes every ERT suite
+in `test/*-test.el` against isolated Core sessions — covering binary framing,
+RPC cleanup, state and program recognition, session recovery, overview and
+switch columns, context sending, doctor diagnostics, and live Core integration.
 
 Live dual-viewer handoff is gated by the negotiated `size_control` feature.
 Core 0.1.23 skips that case. Passing the simulation does not verify a live
@@ -159,7 +161,7 @@ handoff. GUI focus, input methods and multi-frame sizing still need manual check
 ## References
 
 - [Implementation history](implementation-history.md) — Original P0–P2 milestones.
-- [docs/p0.1-vt-evaluation.md](p0.1-vt-evaluation.md) — VT backend evaluation, benchmarks, and isolated Core verification.
+- [VT evaluation](p0.1-vt-evaluation.md) — VT backend evaluation, benchmarks, and isolated Core verification.
 - Herdr Core protocol & OpenRPC specification (`hc schema` / `rpc.discover`).
 - GNU Emacs built-in `jsonrpc.el` (`jsonrpc-connection` extension API).
 - `ghostel` Bridged Terminal API (`ghostel-make-terminal`, `ghostel-write-output`, `ghostel-set-size`).
