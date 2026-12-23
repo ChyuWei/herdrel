@@ -43,7 +43,31 @@
         (goto-char (herdrel-agents--find-prop 'herdrel-address "iiiiiiiiii"))
         (should (looking-at "iiiiiiiiii"))
         (goto-char (herdrel-agents--find-prop 'herdrel-address "WWWWWWWWWW"))
-        (should (looking-at "W*…"))))))
+        (should (looking-at "W*…")))
+      ;; Helpers use their own lines outside the tabulated parent rows.
+      (dolist (name '("iiiiiiiiii" "WWWWWWWWWW" "long"))
+        (puthash name (list :address name :state "live" :parent "parent"
+                            :name (if (equal name "long") (make-string 300 ?W) name)
+                            :status '(:state "working"))
+                 (herdrel-state-terminals herdrel--state)))
+      (puthash "parent" '(:address "parent" :state "live" :title "Project"
+                           :status (:state "working"))
+               (herdrel-state-terminals herdrel--state))
+      (setf (herdrel-state-order herdrel--state)
+            '("parent" "iiiiiiiiii" "WWWWWWWWWW" "long"))
+      (dolist (show-status '(t nil))
+        (let ((herdrel-agents-columns (if show-status '(title address status)
+                                       '(title address)))
+              marks)
+          (herdrel-agents--render)
+          (goto-char (point-min))
+          (redisplay t)
+          (while (search-forward "◐" nil t)
+            (push (car (posn-x-y (posn-at-point (1- (point))))) marks))
+          (message "Status positions %S" marks)
+          (should (= (length marks) (if show-status 4 3)))
+          (should (apply #'= marks))
+          (should (> (car marks) (* 0.75 (window-body-width nil t)))))))))
 
 (defun herdrel-test-font-and-exit ()
   "Run the font check in a dedicated graphical Emacs and exit."

@@ -30,6 +30,19 @@ Boundary rules:
 - **Delegated window placement**: All terminal buffers, list views, diffs, and file previews open through `display-buffer` / `pop-to-buffer` with stable major modes and configurable buffer names, honoring `display-buffer-alist` and never hijacking user layout tools (`winner-mode`, `tab-bar`, `activities`, frames, etc.).
 - **Single buffer in multiple windows**: A terminal buffer can be displayed in multiple windows simultaneously, sharing one VT state, while at most one **leader window** owns outbound resize requests to prevent multi-window resize ping-pong.
 
+### Agents and List alignment
+
+Emacs 29 introduced [`vtable.el` for formatting tabular data](https://github.com/emacs-mirror/emacs/blob/emacs-31.1/etc/NEWS.29#L2839-L2843)
+with variable-pitch fonts. To support [Emacs 28.1](../herdrel.el),
+Herdrel keeps `tabulated-list-print-entry` for parent rows. Its printer
+measures labels with [`(string-width label)`](https://github.com/emacs-mirror/emacs/blob/emacs-31.1/lisp/emacs-lisp/tabulated-list.el#L599),
+so Herdrel measures proportional text in pixels before fitting the columns.
+
+Helper rows span columns to preserve the tree. A stretch space with
+`:align-to` puts each helper mark at the parent status column regardless
+of the label’s width. Without a trailing status column, Emacs can anchor
+the mark relative to the [right edge of the text area](https://github.com/emacs-mirror/emacs/blob/emacs-31.1/doc/lispref/display.texi#L5115-L5122).
+
 ## From an Emacs command to a terminal
 
 See [Function layers](function-layers.md) for command entry points,

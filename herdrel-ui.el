@@ -383,12 +383,6 @@ shortens the generic `Needs you' mark."
               items
               initial))
 
-(defun herdrel-agents--align-line (left right width)
-  "Combine LEFT and RIGHT strings padded with spaces to WIDTH."
-  (concat left
-          (make-string (max 2 (- width (string-width left) (string-width right))) ?\s)
-          right))
-
 (defun herdrel-agents--section-label (section-id)
   "Return human-readable section heading for priority SECTION-ID."
   (pcase section-id
@@ -407,15 +401,6 @@ shortens the generic `Needs you' mark."
     ("working" 'herdrel-status-working)
     ((or "idle" "finished") 'herdrel-status-idle)
     (_ 'herdrel-agents-section)))
-
-(defun herdrel-agents--truncate (str max-width)
-  "Truncate STR cleanly to MAX-WIDTH display columns with `…'."
-  (cond
-   ((<= max-width 0) "")
-   ((<= (string-width str) max-width) str)
-   ;; Leave the next column's alignment space intact in CJK environments.
-   ((< max-width (string-width "…")) ".")
-   (t (truncate-string-to-width str max-width nil nil "…"))))
 
 (cl-defstruct (herdrel-agents--column (:constructor herdrel-agents--column)
                                      (:conc-name herdrel-agents--col-))
@@ -486,18 +471,53 @@ shortens the generic `Needs you' mark."
 (defvar herdrel-agents--pixel-window nil
   "Graphical window used to measure a customized overview during rendering.")
 
+(defun herdrel-agents--pixels (text)
+  "Measure styled TEXT in the overview window with its face remappings."
+  (let ((start (point)))
+    (unwind-protect
+        (progn
+          (insert text)
+          (car (window-text-pixel-size herdrel-agents--pixel-window start (point) t)))
+      (delete-region start (point)))))
+
 (defun herdrel-agents--text-width (text)
   "Measure styled TEXT in frame columns, rounding up for alignment."
   (if-let* ((win herdrel-agents--pixel-window))
-      ;; Measure in the actual buffer so remappings and fallback fonts apply.
-      (let ((start (point)))
-        (unwind-protect
-            (progn
-              (insert text)
-              (ceiling (car (window-text-pixel-size win start (point) t))
-                       (frame-char-width (window-frame win))))
-          (delete-region start (point))))
+      (ceiling (herdrel-agents--pixels text) (frame-char-width (window-frame win)))
     (string-width text)))
+
+(defun herdrel-agents--truncate (text width)
+  "Fit TEXT into WIDTH frame columns, using an ellipsis when shortened."
+  (cond
+   ((<= width 0) "")
+   ((<= (herdrel-agents--text-width text) width) text)
+   ((< width (herdrel-agents--text-width "…")) ".")
+   (herdrel-agents--pixel-window
+    ;; Find the longest prefix that fits with an ellipsis.
+    (let ((lo 0) (hi (length text)))
+      (while (< (1+ lo) hi)
+        (let ((mid (/ (+ lo hi) 2)))
+          (if (<= (herdrel-agents--text-width
+                   (concat (substring text 0 mid) "…")) width)
+              (setq lo mid)
+            (setq hi mid))))
+      (concat (substring text 0 lo) "…")))
+   (t (truncate-string-to-width text width nil nil "…"))))
+
+(defun herdrel-agents--align-line (left right width status-x)
+  "Fit LEFT before RIGHT at STATUS-X pixels or the edge of WIDTH columns."
+  (if-let* ((win herdrel-agents--pixel-window))
+      (let* ((unit (frame-char-width (window-frame win)))
+             (mark (herdrel-agents--pixels right))
+             (limit (- (* width unit) mark))
+             (stop (and status-x (<= status-x limit) status-x))
+             (target (if stop (list stop) `(- right 1 (,mark)))))
+        (concat (herdrel-agents--truncate left (- (/ (or stop limit) unit) 2))
+                (propertize " " 'display `(space :align-to ,target))
+                right))
+    (concat left
+            (make-string (max 2 (- width (string-width left) (string-width right))) ?\s)
+            right)))
 
 (defun herdrel-agents--cells (columns rec status helpers now by-priority folded)
   "Collect and measure COLUMNS for REC, STATUS and HELPERS at NOW.
@@ -635,25 +655,30 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
                                      (herdrel-agents--col-gap col))
                                   nil :pad-right 0))))))
 
+(defun herdrel-agents--status-x (layout)
+  "Return the trailing status column's pixel position in LAYOUT, if any."
+  (when (and layout herdrel-agents--pixel-window)
+    (pcase-let ((`(,columns ,divider ,format) layout))
+      ;; The parent printer aligns the divider, then prints the cell.
+      (cl-loop with x = 0
+               with unit = (frame-char-width (window-frame herdrel-agents--pixel-window))
+               for (col . rest) on columns
+               for descriptor across format
+               when (and (> x 0) (eq (herdrel-agents--col-field col) 'status)
+                         (cl-every (lambda (c)
+                                     (memq (herdrel-agents--col-field c)
+                                           herdrel-agents--trailing-fields))
+                                   rest))
+               return (+ (* x unit) (herdrel-agents--pixels divider))
+               do (cl-incf x (cadr descriptor))))))
+
 (defun herdrel-agents--fit-cell (col text)
   "Fit TEXT into COL, substituting a narrow star when necessary."
   (let ((width (herdrel-agents--col-width col)))
-    (cond
-     ((<= (herdrel-agents--text-width text) width) text)
-     ((and (eq (herdrel-agents--col-field col) 'pin) (equal text "★"))
-      (propertize "*" 'face (get-text-property 0 'face text)))
-     (herdrel-agents--pixel-window
-      ;; Find the longest prefix that fits with an ellipsis.
-      (let ((lo 0) (hi (length text)))
-        (while (< (1+ lo) hi)
-          (let ((mid (/ (+ lo hi) 2)))
-            (if (<= (herdrel-agents--text-width
-                     (concat (substring text 0 mid) "…")) width)
-                (setq lo mid)
-              (setq hi mid))))
-        (if (> (herdrel-agents--text-width "…") width) "."
-          (concat (substring text 0 lo) "…"))))
-     (t (herdrel-agents--truncate text width)))))
+    (if (and (eq (herdrel-agents--col-field col) 'pin)
+             (equal text "★") (> (herdrel-agents--text-width text) width))
+        (propertize "*" 'face (get-text-property 0 'face text))
+      (herdrel-agents--truncate text width))))
 
 (defun herdrel-agents--print-entry (layout &optional address cells)
   "Print CELLS for ADDRESS or the shared column headings using LAYOUT."
@@ -805,23 +830,25 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
     (or (plist-get (gethash choice records) :address)
         (user-error "No terminal selected"))))
 
-(defun herdrel-agents--format-helper-row (helper by-priority width)
+(defun herdrel-agents--format-helper-row (helper by-priority width status-x)
   "Render a nested HELPER `(REC STATUS PREFIX)' sub-row for WIDTH.
-BY-PRIORITY controls compact status mark formatting."
+BY-PRIORITY controls compact marks.  STATUS-X is their pixel position."
   (pcase-let* ((`(,rec ,status ,tree) helper)
                (addr (plist-get rec :address))
                (label (or (herdrel-terminal-field rec 'name)
                           (herdrel-terminal-field rec 'program)))
                (prefix (concat "    " (propertize tree 'face 'shadow)))
                (mark (herdrel-agents--status-mark status by-priority rec))
-               (avail (max 10 (- width (string-width prefix)
-                                 (string-width mark) 2)))
+               (text (if herdrel-agents--pixel-window label
+                       (herdrel-agents--truncate
+                        label (max 10 (- width (string-width prefix)
+                                         (string-width mark) 2)))))
                (left (concat prefix
-                             (propertize (herdrel-agents--truncate label avail)
+                             (propertize text
                                          'face (if (equal status "idle")
                                                    'herdrel-status-idle
                                                  'default)))))
-    (propertize (herdrel-agents--align-line left mark width)
+    (propertize (herdrel-agents--align-line left mark width status-x)
                 'herdrel-address addr
                 'help-echo (format "Sub-agent %s (%s)" label addr))))
 
@@ -1091,8 +1118,9 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
       (princ "\n\n")
       (princ msg))))
 
-(defun herdrel-agents--insert-section (section layout width by-priority)
-  "Insert SECTION using LAYOUT and WIDTH, with compact marks if BY-PRIORITY."
+(defun herdrel-agents--insert-section (section layout width by-priority status-x)
+  "Insert SECTION using LAYOUT and WIDTH, with marks at STATUS-X.
+Use compact marks if BY-PRIORITY."
   (pcase-let* ((`(,group ,open ,rows) section)
                (members (plist-get group :members))
                (face (herdrel-agents--section-face (plist-get group :state)))
@@ -1106,7 +1134,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                       (herdrel-agents--max-urgency members #'cdr)))
                (heading (if (and top (not (equal top "idle")))
                             (herdrel-agents--align-line
-                             left (herdrel-agents--status-mark top t) width)
+                             left (herdrel-agents--status-mark top t) width status-x)
                           left)))
     (insert (propertize heading
                         'herdrel-agents-section (plist-get group :id)
@@ -1128,7 +1156,7 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
         (herdrel-agents--preview rec width)
         (unless folded
           (dolist (h kids)
-            (insert (herdrel-agents--format-helper-row h by-priority width)
+            (insert (herdrel-agents--format-helper-row h by-priority width status-x)
                     "\n")
             (herdrel-agents--preview (car h) width (nth 2 h))))))))
 
@@ -1201,12 +1229,13 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
                          group helpers columns now by-priority))
                       groups))
              (layout (when (seq-some #'cadr sections)
-                       (herdrel-agents--layout columns width))))
+                       (herdrel-agents--layout columns width)))
+             (status-x (herdrel-agents--status-x layout)))
         (when layout
           (herdrel-agents--print-entry layout))
         (dolist (section sections)
           (unless (eq section (car sections)) (insert "\n"))
-          (herdrel-agents--insert-section section layout width by-priority))))
+          (herdrel-agents--insert-section section layout width by-priority status-x))))
     ;; Restore point to the same agent or section header when possible.
     (goto-char (point-min))
     (if-let* ((pos (or (and prev-addr
