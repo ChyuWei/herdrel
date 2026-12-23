@@ -1,19 +1,20 @@
-# herdrel
+# Herdrel — Emacs Frontend for Herdr Core
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**A native Emacs frontend for [Herdr Core](https://github.com/herdrdev/herdr-core).**
+**A native Emacs client and frontend for [Herdr Core](https://github.com/herdrdev/herdr-core) (`herdr-core` / `hc`).**
 
-Run coding agents and shell commands in persistent terminals from Emacs.
+Run and monitor persistent Herdr terminals, shells, and AI coding agents
+(such as Claude Code and Codex) directly inside Emacs.
 
-Herdr Core (`hc`) keeps those terminals running even after you quit Emacs.
+Herdr Core keeps those terminals running even after you quit Emacs.
 Agents can use `hc` to start other agents, delegate tasks, and get results back.
 
 With Herdrel, you can follow agents and their sub-agents in one Emacs buffer,
 jump to a terminal that needs your input, and take over at any time.
 Send file references or selected code to an agent, and review its changes in `diff-mode`.
 
-![Herdrel List showing four example terminals under Atlas API and Orbit Web with shared column headings, alongside search.js and its Git diff](docs/showcase/agent-groups.jpg)
+![Herdrel in Emacs showing Herdr Core terminals grouped under Atlas API and Orbit Web with shared column headings, alongside search.js and its Git diff](docs/showcase/agent-groups.jpg)
 
 *Press `m` to assign a terminal to a group, `s` to switch to By Group, and `d` to review the selected terminal’s Git diff.*
 
@@ -35,7 +36,7 @@ Send file references or selected code to an agent, and review its changes in `di
 
 ## Installation
 
-### 1. Check Herdr Core
+### 1. Install or check Herdr Core (`hc`)
 
 The Herdr desktop app is optional. Run `hc --version` in a shell. If you
 already have `hc`, skip to step 2. On macOS or Linux, you can use the
