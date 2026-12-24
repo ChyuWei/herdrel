@@ -30,7 +30,7 @@ Send file references or selected code to an agent, and review its changes in `di
 
 ## Requirements
 
-- **GNU Emacs 28.1+** built with `--with-modules` (Emacs 30+ recommended for built-in `use-package :vc` and native C JSON).
+- **GNU Emacs 29.1+** built with `--with-modules` (Emacs 30+ recommended for built-in `use-package :vc` and native C JSON).
 - **`hc`** (Herdr Core, tested on `0.1.23+`).
 - **Ghostel 0.65.0+** with its matching native module. If you already have an older Ghostel MELPA snapshot, upgrade it first.
 
@@ -62,8 +62,7 @@ archive first if you haven't already.
   :bind-keymap ("C-c h" . herdrel-command-map))
 ```
 
-On Emacs 29, install Herdrel with `M-x package-vc-install` first (on Emacs 28,
-clone the repository and add it to `load-path`), then omit `:vc`.
+On Emacs 29, install Herdrel with `M-x package-vc-install` first, then omit `:vc`.
 
 Restart Emacs. If Ghostel's native module is missing or outdated, run
 `M-x ghostel-download-module`. If Emacs can't find `hc`, see

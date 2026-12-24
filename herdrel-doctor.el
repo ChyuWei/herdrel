@@ -254,8 +254,8 @@ Replace PRIVATE values in the shareable report."
    "Herdrel"
    (or (herdrel-doctor--package-version "herdrel") "Unknown"))
   (herdrel-doctor--row "Emacs" (format "%s (%s)" emacs-version system-type)
-                       (when (version< emacs-version "28.1")
-                         "Use Emacs 28.1 or newer."))
+                       (when (version< emacs-version "29.1")
+                         "Use Emacs 29.1 or newer."))
   (if (bound-and-true-p module-file-suffix)
       (herdrel-doctor--row "Dynamic modules" "Supported")
     (herdrel-doctor--row "Dynamic modules" "Unavailable"

@@ -6,7 +6,7 @@
 ;; Version: 0.2.2
 ;; URL: https://github.com/ChyuWei/herdrel
 ;; Keywords: terminals, tools, processes
-;; Package-Requires: ((emacs "28.1") (ghostel "0.65.0") (jsonrpc "1.0.17"))
+;; Package-Requires: ((emacs "29.1") (ghostel "0.65.0") (jsonrpc "1.0.17"))
 
 ;; This file is not part of GNU Emacs.
 

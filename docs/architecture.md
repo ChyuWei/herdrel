@@ -37,9 +37,9 @@ argument collection and the underlying operations.
 
 1. [herdrel.el](../herdrel.el) loads the full package. Individual commands can
    also autoload [herdrel-ui.el](../herdrel-ui.el) directly. The grouped agent
-   overview derives from `special-mode`. The usual fixed-width layout,
-   text terminals and Emacs 28 use `tabulated-list-print-entry`. For a
-   customized overview face on graphical Emacs 29+, one `vtable` aligns
+   overview derives from `special-mode`. The usual fixed-width layout and
+   text terminals use `tabulated-list-print-entry`. For a customized
+   overview face on graphical frames, one `vtable` aligns
    the shared headings and visible parent rows in pixels. Herdrel still
    owns the keymap and folding. It interleaves section headings and
    spanning helper rows after inserting the table, so neither changes
