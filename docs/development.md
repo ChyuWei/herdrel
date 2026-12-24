@@ -13,6 +13,18 @@ all ERT files against the compiled code. It uses temporary XDG directories and
 isolated Core sessions. The live dual-viewer test requires a Core that advertises
 `size_control`. Check the ERT summary for skipped tests.
 
+Run the graphical checks with absolute dependency paths in a desktop session
+with graphical Emacs 29 or later.
+The script starts a fresh Emacs, measures proportional text, dividers and
+helper marks, and resizes the frame. It then creates two terminals in an
+isolated Core session, switches from List to Agents, folds and expands a
+section, renames an agent and opens its terminal with Return. Set `EMACS`
+to select a particular graphical executable.
+
+```sh
+test/check-agents.sh -L /path/to/ghostel -L /path/to/compat -L /path/to/evil
+```
+
 CI runs on pushes, pull requests, manual dispatch and Mondays at 04:23 UTC.
 Alongside the minimum and pinned configurations, it tests the latest Ghostel
 release, the published Ghostel MELPA package and the latest Herdr Core
