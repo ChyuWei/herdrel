@@ -487,13 +487,17 @@ shortens the generic `Needs you' mark."
   "Graphical window used to measure a customized overview during rendering.")
 
 (defun herdrel-agents--pixels (text)
-  "Measure TEXT with the overview face without modifying the live buffer."
+  "Measure TEXT with the overview face on the layout frame."
   ;; Emacs 29 and 30 measure strings without buffer face remapping.
   (if (string-empty-p text) 0
     (let ((styled (copy-sequence text))
+          (frame (window-frame herdrel-agents--pixel-window))
           (inhibit-modification-hooks t))
       (add-face-text-property 0 (length styled) 'herdrel-agents-default t styled)
-      (string-pixel-width styled))))
+      (if (eq frame (selected-frame))
+          (string-pixel-width styled)
+        (with-selected-frame frame
+          (string-pixel-width styled))))))
 
 (defun herdrel-agents--text-width (text)
   "Measure styled TEXT in frame columns, rounding up for alignment."
@@ -743,7 +747,12 @@ interleaved without including them in column measurements."
              for descriptor across (nth 2 layout)
              do (setf (vtable-column-width column)
                       (format "%dpx" (* unit (cadr descriptor)))))
-    (vtable-insert table)
+    (if (eq frame (selected-frame))
+        (vtable-insert table)
+      (let ((buf (current-buffer)))
+        (with-selected-frame frame
+          (with-current-buffer buf
+            (vtable-insert table)))))
     ;; Sorting or reverting a flat table would discard the group structure.
     (remove-list-of-text-properties start (point-max) '(keymap))
     (forward-line 1)))
@@ -1271,28 +1280,37 @@ Use compact marks if BY-PRIORITY."
                  'face 'shadow)
                 "\n")
       ;; Measure all open sections before printing any of their rows.
-      (let* ((herdrel-agents--pixel-window (and frame win))
-             (sections
-              (mapcar (lambda (group)
-                        (herdrel-agents--prepare-section
-                         group helpers columns now by-priority))
-                      groups))
-             (layout (when (seq-some #'cadr sections)
-                       (herdrel-agents--layout columns width)))
-             (status-x (herdrel-agents--status-x layout)))
-        (when layout
-          (if herdrel-agents--pixel-window
-              (herdrel-agents--insert-table layout sections)
-            (herdrel-agents--print-entry layout))
-          (put-text-property (point-min) (point) 'herdrel-agents-column-header t))
-        (dolist (section sections)
-          (let ((start (point)))
-            (herdrel-agents--insert-section section layout width by-priority status-x)
-            (when (and herdrel-agents-section-spacing (not (eq section (car sections))))
-              ;; Anchor the gap to the heading so erasing it removes the overlay.
-              (let ((gap (make-overlay start (1+ start))))
-                (overlay-put gap 'evaporate t)
-                (overlay-put gap 'before-string "\n")))))))
+      ;; Select the layout frame once for the whole pass so cross-frame
+      ;; refreshes do not switch frames on every cell measurement.
+      (let ((buf (current-buffer)))
+        (cl-flet ((render-sections ()
+                    (let* ((herdrel-agents--pixel-window (and frame win))
+                           (sections
+                            (mapcar (lambda (group)
+                                      (herdrel-agents--prepare-section
+                                       group helpers columns now by-priority))
+                                    groups))
+                           (layout (when (seq-some #'cadr sections)
+                                     (herdrel-agents--layout columns width)))
+                           (status-x (herdrel-agents--status-x layout)))
+                      (when layout
+                        (if herdrel-agents--pixel-window
+                            (herdrel-agents--insert-table layout sections)
+                          (herdrel-agents--print-entry layout))
+                        (put-text-property (point-min) (point) 'herdrel-agents-column-header t))
+                      (dolist (section sections)
+                        (let ((start (point)))
+                          (herdrel-agents--insert-section section layout width by-priority status-x)
+                          (when (and herdrel-agents-section-spacing (not (eq section (car sections))))
+                            ;; Anchor the gap to the heading so erasing it removes the overlay.
+                            (let ((gap (make-overlay start (1+ start))))
+                              (overlay-put gap 'evaporate t)
+                              (overlay-put gap 'before-string "\n"))))))))
+          (if (and frame (not (eq frame (selected-frame))))
+              (with-selected-frame frame
+                (with-current-buffer buf
+                  (render-sections)))
+            (render-sections)))))
     ;; Vtable has already styled its own rows, including relative heights.
     (let ((pos (point-min)))
       (while (< pos (point-max))
