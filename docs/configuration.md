@@ -55,6 +55,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-switch-sort` | `'recent` | Order groups and terminals by buffer recency in Switch and Project Switch. Set to `'priority` for the original pin and status order |
 | `herdrel-switch-columns` | `'(pin address program name cwd status)` | Columns in Switch and Project Switch |
 | `herdrel-agents-column-separator` | `" │ "` | Divider between columns. Set to `"  "` for a borderless table. |
+| `herdrel-agents-section-spacing` | `nil` | Set to `t` for one visual blank line between sections in Agents and List. Cursor movement skips the gap. |
 | `herdrel-agents-fold` | `nil` | Sections and sub-agent trees start expanded. Set to `t` to fold them by default in all three views. |
 | `herdrel-agents-include-non-agents` | `nil` | Include live non-agent shells in `herdrel-agents` by default (`herdrel-list` always passes `:all t`) |
 | `herdrel-ui-popup-child-frame` | `nil` | Display Agents, List and Machines in a shared child frame on graphical displays |
@@ -71,6 +72,27 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-machine-tramp-alist` | `nil` | Optional `(MACHINE . "/ssh:host:")` mapping for remote TRAMP cwd & editing |
 | `herdrel-put-chunk-size` | `524288` (512 KiB) | Chunk size for `terminal.put_chunk` uploads (Core max 1 MiB) |
 | `herdrel-evil-setup` | `t` | Install overview and compose bindings when `evil` is loaded |
+
+## Agents and List fonts
+
+Use `M-x customize-face RET herdrel-agents-default RET` to change the font in
+both overviews. By default they use the buffer’s normal font. To use
+your Emacs UI font at 90% size, add this to your init file:
+
+```elisp
+(custom-set-faces
+ '(herdrel-agents-default ((t (:inherit variable-pitch :height 0.9)))))
+```
+
+The shared column headings use `herdrel-agents-column-header` (bold by
+default). Status colors and column formatters still apply. These faces
+leave terminal buffers and completion candidates alone.
+
+In graphical Emacs 29 or later, Herdrel measures the customized table font in
+pixels. A fixed width of 10 still reserves ten frame columns, so more
+than ten narrow letters can fit. Reopen the overview after changing
+the font to recalculate the layout. Emacs 28 and text terminals use
+character widths, so use a fixed-pitch font there.
 
 ## Terminal fields
 

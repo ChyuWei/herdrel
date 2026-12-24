@@ -37,12 +37,14 @@ argument collection and the underlying operations.
 
 1. [herdrel.el](../herdrel.el) loads the full package. Individual commands can
    also autoload [herdrel-ui.el](../herdrel-ui.el) directly. The grouped agent
-   overview derives from `special-mode` and uses `tabulated-list-print-entry`
-   for column alignment rather than `vtable.el`: beyond Emacs 28.1
-   compatibility, the view mixes collapsible sections sharing one column
-   layout, spanning sub-agent tree rows, and overlay message previews. Herdrel
-   manages the shared header, section folding and helper trees. The flat
-   machine list uses `tabulated-list-mode`.
+   overview derives from `special-mode`. The usual fixed-width layout,
+   text terminals and Emacs 28 use `tabulated-list-print-entry`. For a
+   customized overview face on graphical Emacs 29+, one `vtable` aligns
+   the shared headings and visible parent rows in pixels. Herdrel still
+   owns the keymap and folding. It interleaves section headings and
+   spanning helper rows after inserting the table, so neither changes
+   column widths. Message previews remain overlays. The flat machine
+   list uses `tabulated-list-mode`.
    [herdrel-commands.el](../herdrel-commands.el) provides general interactive
    commands, buffer context and minibuffer readers. Interactive commands
    resolve the target before dismissing a Herdrel popup. The shared reader for
