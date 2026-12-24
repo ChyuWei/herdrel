@@ -205,6 +205,12 @@ Set to two spaces for a borderless overview."
   :type 'string
   :group 'herdrel)
 
+(defcustom herdrel-agents-section-spacing nil
+  "When non-nil, show a blank line between sections in Agents and List.
+The gap is visual only, so cursor movement skips it."
+  :type 'boolean
+  :group 'herdrel)
+
 (defcustom herdrel-agents-fold nil
   "When non-nil, initially fold all sections and sub-agent trees.
 Manual folds take precedence.  Blocked helpers remain visible under
@@ -1140,8 +1146,13 @@ logical group.  Returns `(:total N :needs N :groups GROUPS :helpers HT)'."
         (when layout
           (herdrel-agents--print-entry layout))
         (dolist (section sections)
-          (unless (eq section (car sections)) (insert "\n"))
-          (herdrel-agents--insert-section section layout width by-priority))))
+          (let ((start (point)))
+            (herdrel-agents--insert-section section layout width by-priority)
+            (when (and herdrel-agents-section-spacing (not (eq section (car sections))))
+              ;; Anchor the gap to the heading so erasing it removes the overlay.
+              (let ((gap (make-overlay start (1+ start))))
+                (overlay-put gap 'evaporate t)
+                (overlay-put gap 'before-string "\n")))))))
     ;; Restore point to the same agent or section header when possible.
     (goto-char (point-min))
     (if-let* ((pos (or (and prev-addr
