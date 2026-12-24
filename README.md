@@ -18,7 +18,7 @@ Send file references or selected code to an agent, and review its changes in `di
 
 *Press `m` to assign a terminal to a group, `s` to switch to By Group, and `d` to review the selected terminal’s Git diff.*
 
-[Install](#installation) · [Quick start](#quick-start) · [Keybindings](#essential-keybindings) · [Documentation](#documentation) · [Troubleshooting](docs/troubleshooting.md)
+[Showcase](docs/showcase.md) · [Install](#installation) · [Quick start](#quick-start) · [Keybindings](#essential-keybindings) · [Documentation](#documentation) · [Troubleshooting](docs/troubleshooting.md)
 
 ## Features
 
@@ -27,6 +27,21 @@ Send file references or selected code to an agent, and review its changes in `di
 - **[Code and prompts](docs/context.md)** — Send file references or selected code to an agent, or collect snippets from several files in one draft.
 - **[Remote work](docs/usage.md#remote-machines-files--uploads)** — Launch remote terminals, upload files and edit them through TRAMP.
 - **[Emacs integration](docs/configuration.md#optional-minor-modes-off-by-default)** — Track agent activity in the mode line and get desktop notifications when an agent needs you.
+
+## Showcase
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="docs/showcase.md#divinedominion-christian-tietze">
+        <img src="docs/showcase/proportional-overview.png" width="420" alt="Custom borderless proportional-font overview by Christian Tietze" />
+      </a><br />
+      <a href="docs/showcase.md#divinedominion-christian-tietze">@DivineDominion — Borderless proportional-font overview</a>
+    </td>
+  </tr>
+</table>
+
+Browse community setups and configuration snippets in [docs/showcase.md](docs/showcase.md) (PRs welcome).
 
 ## Requirements
 
@@ -112,6 +127,7 @@ in Core. Reattach with `C-c h l` and `RET`, or stop it with `M-x herdrel-kill`.
 
 ## Documentation
 
+- [Showcase](docs/showcase.md) — community setups, screenshots and custom configurations.
 - [Using Herdrel](docs/usage.md) — launch terminals, monitor agents, work with projects and remote machines.
 - [Sending context](docs/context.md) — reference files, paste code and collect selections in a draft.
 - [Configuration](docs/configuration.md) — customize the dashboard, notifications, window placement and TRAMP.

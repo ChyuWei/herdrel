@@ -94,6 +94,9 @@ than ten narrow letters can fit. Reopen the overview after changing
 the font to recalculate the layout. Text terminals use character
 widths, so use a fixed-pitch font there.
 
+See the [Showcase](showcase.md#divinedominion-christian-tietze) for a
+complete custom borderless setup using `variable-pitch`.
+
 ## Terminal fields
 
 `herdrel-agents` and `herdrel-list` share the same columns. The commands
