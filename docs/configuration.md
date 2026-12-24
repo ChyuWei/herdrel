@@ -88,11 +88,11 @@ The shared column headings use `herdrel-agents-column-header` (bold by
 default). Status colors and column formatters still apply. These faces
 leave terminal buffers and completion candidates alone.
 
-In graphical Emacs 29 or later, Herdrel measures the customized table font in
+In graphical frames, Herdrel measures the customized table font in
 pixels. A fixed width of 10 still reserves ten frame columns, so more
 than ten narrow letters can fit. Reopen the overview after changing
-the font to recalculate the layout. Emacs 28 and text terminals use
-character widths, so use a fixed-pitch font there.
+the font to recalculate the layout. Text terminals use character
+widths, so use a fixed-pitch font there.
 
 ## Terminal fields
 

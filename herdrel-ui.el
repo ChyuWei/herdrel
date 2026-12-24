@@ -15,14 +15,12 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'vtable nil t)  ; Built in since Emacs 29.
+(require 'vtable)
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
 (require 'transient)
 (require 'herdrel-commands)
-
-(declare-function string-pixel-width "subr-x")
 
 ;; Optional P2 commands defined in `herdrel-extras.el' (autoloaded).
 (declare-function herdrel-send-context "herdrel-extras" ())
@@ -726,31 +724,29 @@ For COMPACT pickers, omit header widths and trailing alignment gaps."
       (remove-list-of-text-properties
        start (point) '(tabulated-list-entry tabulated-list-id)))))
 
-;; The vtable column setter needs its struct definition at compile time.
-(if (eval-when-compile (featurep 'vtable))
-  (defun herdrel-agents--insert-table (layout sections)
-    "Insert the shared graphical table for SECTIONS according to LAYOUT.
-  Leave point before its first parent so headings and helpers can be
-  interleaved without including them in column measurements."
-    (let* ((start (point))
-           (rows (cl-loop for section in sections
-                          append (cl-loop for row in (nth 2 section)
-                                          collect (herdrel-agents--entry layout (car row)))))
-           ;; An ordinary first row keeps the shared headings in the buffer
-           ;; and leaves the header line available for the overview commands.
-           (table (make-vtable :objects (cons (herdrel-agents--entry layout) rows)
-                               :face 'herdrel-agents-default
-                               :separator-width 0 :insert nil))
-           (unit (frame-char-width (window-frame herdrel-agents--pixel-window))))
-      (cl-loop for column in (vtable-columns table)
-               for descriptor across (nth 2 layout)
-               do (setf (vtable-column-width column)
-                        (format "%dpx" (* unit (cadr descriptor)))))
-      (vtable-insert table)
-      ;; Sorting or reverting a flat table would discard the group structure.
-      (remove-list-of-text-properties start (point-max) '(keymap))
-      (forward-line 1)))
-  (declare-function herdrel-agents--insert-table "herdrel-ui" (layout sections)))
+(defun herdrel-agents--insert-table (layout sections)
+  "Insert the shared graphical table for SECTIONS according to LAYOUT.
+Leave point before its first parent so headings and helpers can be
+interleaved without including them in column measurements."
+  (let* ((start (point))
+         (frame (window-frame herdrel-agents--pixel-window))
+         (rows (cl-loop for section in sections
+                        append (cl-loop for row in (nth 2 section)
+                                        collect (herdrel-agents--entry layout (car row)))))
+         ;; An ordinary first row keeps the shared headings in the buffer
+         ;; and leaves the header line available for the overview commands.
+         (table (make-vtable :objects (cons (herdrel-agents--entry layout) rows)
+                             :face 'herdrel-agents-default
+                             :separator-width 0 :insert nil))
+         (unit (frame-char-width frame)))
+    (cl-loop for column in (vtable-columns table)
+             for descriptor across (nth 2 layout)
+             do (setf (vtable-column-width column)
+                      (format "%dpx" (* unit (cadr descriptor)))))
+    (vtable-insert table)
+    ;; Sorting or reverting a flat table would discard the group structure.
+    (remove-list-of-text-properties start (point-max) '(keymap))
+    (forward-line 1)))
 
 (defun herdrel-switch--row (columns cells)
   "Align CELLS using shared COLUMNS without buffer-specific display properties."
@@ -1206,7 +1202,7 @@ Use compact marks if BY-PRIORITY."
 
 (defun herdrel-agents--pixel-frame (window)
   "Return the frame for a customized graphical overview in WINDOW."
-  (when (and window (fboundp 'herdrel-agents--insert-table))
+  (when window
     (let ((frame (window-frame window)))
       (and (display-graphic-p frame)
            (face-differs-from-default-p 'herdrel-agents-default frame)
