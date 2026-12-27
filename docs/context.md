@@ -53,7 +53,8 @@ choose `c`, then `i`, type the note, press `RET` and choose `r`. At the
 first prompt `r` still means a file reference.
 
 Run follows the [usual machine, group and directory prompts](usage.md#start-or-duplicate-a-terminal).
-Edit the prefilled `herdrel-agent-command` to choose an installed agent.
+Edit the prefilled `herdrel-agent-command` to choose an installed agent. The
+option may be a command string or an argv list such as `("codex" "--no-daemon")`.
 A blank command is rejected. Run works even without any live terminals.
 It leaves your last destination for Paste and Compose unchanged.
 
