@@ -896,6 +896,39 @@
       (should-error (herdrel-terminal-set-field "t2" 'unread t) :type 'user-error)
       (should-error (herdrel-terminal-set-field "missing" 'unread nil) :type 'user-error))))
 
+(ert-deftest herdrel-custom-name-and-group-labels ()
+  "Read and write configured terminal name and group label keys."
+  (let ((herdrel-name-label "herdr.tab")
+        (herdrel-group-label "herdr.space")
+        (herdrel--doc nil)
+        calls)
+    (should (equal (herdrel-terminal-field
+                    '(:labels (:herdr.tab "tab-1" :herdr.space "space-1")) 'name)
+                   "tab-1"))
+    (should (equal (herdrel-terminal-field
+                    '(:labels (:herdr.tab "tab-1" :herdr.space "space-1")) 'group)
+                   "space-1"))
+    (cl-letf (((symbol-function 'herdrel--rpc)
+               (lambda (method params) (push (list method params) calls))))
+      (herdrel-rename-terminal "t1" "tab-2")
+      (should (equal calls
+                     '((terminal.label
+                        (:terminal "t1" :labels (:herdr.tab "tab-2")))))))
+    (let ((herdrel--state (herdrel-state-create)))
+      (herdrel-state-apply-snapshot
+       herdrel--state
+       '(:seq 1 :terminals [(:address "t1" :state "live"
+                             :labels (:herdr.space "space-1"))]))
+      (cl-letf (((symbol-function 'herdrel-rpc-async-request)
+                 (lambda (_conn method params)
+                   (push (list method params) calls))))
+        (herdrel--relabel-group "space-1" "space-2")
+        (should (equal (car calls)
+                       '(terminal.label
+                         (:terminal "t1" :labels (:herdr.space "space-2")))))))
+    (let ((herdrel-name-label ""))
+      (should-error (herdrel-rename-terminal "t1" "name") :type 'user-error))))
+
 (ert-deftest herdrel-terminal-field-query ()
   "Read typed status fields independently of the overview and buffer names."
   (let ((herdrel--doc '(:groups [(:name "ops" :terminals ["box/t1"])]))

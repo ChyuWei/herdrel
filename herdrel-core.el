@@ -137,7 +137,9 @@ Return (ADDRESS . BUF)."
                        :size (list :cols (or (car sz) 80) :rows (or (cdr sz) 24))
                        :display facts)))
     (when clean-name
-      (setq labels (plist-put labels :herdrel.name clean-name)
+      (setq labels (append (herdrel-state-label-plist
+                            herdrel-name-label clean-name)
+                           labels)
             params (plist-put params :name clean-name)))
     (setq params (plist-put params :labels labels))
     (cond (template
@@ -211,10 +213,12 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
     (user-error "Invalid terminal address: %S" address)))
 
 (defun herdrel-rename-terminal (address new-name)
-  "Set display name label `herdrel.name' to NEW-NAME for terminal ADDRESS."
+  "Set `herdrel-name-label' to NEW-NAME for terminal ADDRESS."
   (herdrel--check-field-address address)
   (herdrel--rpc 'terminal.label
-                (list :terminal address :labels (list :herdrel.name (or new-name "")))))
+                (list :terminal address
+                      :labels (herdrel-state-label-plist
+                               herdrel-name-label (or new-name "")))))
 
 (defun herdrel--set-unread (address unread)
   "Set the seen turn for ADDRESS according to UNREAD, even without a VT."
@@ -278,14 +282,15 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
          (list :groups (vconcat groups)))))))
 
 (defun herdrel--relabel-group (old-name new-value)
-  "Set `herdrel.group' to NEW-VALUE on all live terminals labeled OLD-NAME."
+  "Set `herdrel-group-label' to NEW-VALUE on live terminals labeled OLD-NAME."
   (when herdrel--state
     (dolist (rec (herdrel-state-terminals-list herdrel--state t))
-      (when (equal (herdrel-state-label rec "herdrel.group") old-name)
+      (when (equal (herdrel-state-label rec herdrel-group-label) old-name)
         (herdrel-rpc-async-request
          herdrel--conn 'terminal.label
          (list :terminal (plist-get rec :address)
-               :labels (list :herdrel.group new-value)))))))
+               :labels (herdrel-state-label-plist
+                        herdrel-group-label new-value)))))))
 
 (defun herdrel-group-rename (old-name new-name)
   "Rename logical group OLD-NAME to NEW-NAME and update matching terminal labels."
@@ -315,7 +320,7 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
   "Assign terminal ADDRESS to logical GROUP.
 Pass nil or an empty string to remove the group.
 Writes the authoritative `herdrel' document via CAS first and only updates
-the derived `herdrel.group' label after the document write succeeds."
+the derived `herdrel-group-label' after the document write succeeds."
   (herdrel--check-field-address address)
   (herdrel-ensure-connected)
   (let ((clean (and (stringp group) (string-trim group))))
@@ -340,7 +345,8 @@ the derived `herdrel.group' label after the document write succeeds."
     (herdrel-rpc-async-request
      herdrel--conn 'terminal.label
      (list :terminal address
-           :labels (list :herdrel.group (or clean ""))))))
+           :labels (herdrel-state-label-plist
+                    herdrel-group-label (or clean ""))))))
 
 ;;; Writable terminal fields
 

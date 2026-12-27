@@ -25,6 +25,21 @@
 (require 'herdrel-rpc)
 (require 'herdrel-programs)
 
+(defcustom herdrel-group-label "herdrel.group"
+  "Core terminal label used as the derived logical group.
+The `herdrel-document-name' document remains authoritative after it has
+been loaded.  Set this to \"herdr.space\" only when its values are valid
+Herdr App space IDs; group names are not converted to App IDs."
+  :type 'string
+  :group 'herdrel)
+
+(defcustom herdrel-name-label "herdrel.name"
+  "Core terminal label used for Herdrel's user-assigned terminal name.
+Set this to \"herdr.tab\" only when its values are valid Herdr App tab IDs;
+terminal names are not converted to App IDs."
+  :type 'string
+  :group 'herdrel)
+
 (defconst herdrel-state-initial-credit (* 1024 1024)
   "Initial CREDIT bytes granted to the `events.subscribe' stream.")
 
@@ -127,6 +142,14 @@ Listeners should refetch watched documents after this fires.")
     (let ((sym (intern (concat ":" key))))
       (plist-get labels sym))))
 
+(defun herdrel-state-label-plist (key value)
+  "Return a one-entry label plist mapping KEY to VALUE.
+Reject keys that Herdr Core rejects before making an RPC request."
+  (unless (and (stringp key) (not (string-empty-p key))
+               (not (string-match-p "=" key)))
+    (user-error "Invalid Core label key: %S" key))
+  (list (intern (concat ":" key)) value))
+
 (defvar herdrel--doc nil "Cached `herdrel' document value plist.")
 
 (defun herdrel--nonempty (str)
@@ -141,7 +164,7 @@ Listeners should refetch watched documents after this fires.")
 (defun herdrel-state--terminal-group (record)
   "Return logical group name for RECORD.
 When the `herdrel' Core document has been loaded, it is authoritative.
-Falls back to the derived `herdrel.group' label only if no document is loaded."
+Falls back to `herdrel-group-label' only if no document is loaded."
   (let ((addr (plist-get record :address)))
     (if herdrel--doc
         (when-let* ((g (and addr
@@ -149,7 +172,7 @@ Falls back to the derived `herdrel.group' label only if no document is loaded."
                                         (seq-position (plist-get g :terminals) addr #'equal))
                                       (plist-get herdrel--doc :groups)))))
           (plist-get g :name))
-      (herdrel-state-label record "herdrel.group"))))
+      (herdrel-state-label record herdrel-group-label))))
 
 (defun herdrel-state--terminal-cwd (record)
   "Return the foreground directory of RECORD or its launch directory."
@@ -216,7 +239,7 @@ A terminal is unread when its derived status is \"done\"."
     ('pinned (and (herdrel--nonempty (herdrel-state-label record "herdr.pinned")) t))
     ('machine (herdrel-address-machine (plist-get record :address)))
     ('group (herdrel--nonempty (herdrel-state--terminal-group record)))
-    ('name (or (herdrel--nonempty (herdrel-state-label record "herdrel.name"))
+    ('name (or (herdrel--nonempty (herdrel-state-label record herdrel-name-label))
                (herdrel--nonempty (plist-get record :name))))
     ((or 'agent 'program)
      (let* ((status (plist-get record :status))

@@ -670,7 +670,7 @@ command or nil LINE starts the default shell."
 
 ;;;###autoload
 (defun herdrel-rename (address new-name)
-  "Rename terminal ADDRESS to NEW-NAME using the `herdrel.name' label."
+  "Rename terminal ADDRESS to NEW-NAME using `herdrel-name-label'."
   (interactive
    (herdrel--read-rename-args
     (herdrel--current-or-read-terminal "Rename terminal: " nil t)))

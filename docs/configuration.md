@@ -23,6 +23,8 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-rpc-log-size` | `200000` | Maximum characters in the hidden RPC log. Set to `0` before connecting to stop recording. View recorded events with `M-x herdrel-show-events`. |
 | `herdrel-reconnect-delays` | `'(1 2 4 8 15 30)` | Backoff schedule (seconds) for reconnect attempts |
 | `herdrel-document-name` | `"herdrel"` | Core document name for logical groups (never set to `"herdr-app"`) |
+| `herdrel-group-label` | `"herdrel.group"` | Derived logical-group label. It may be set to `"herdr.space"`, but Herdrel writes group names without converting them to Herdr App space IDs. |
+| `herdrel-name-label` | `"herdrel.name"` | User-assigned terminal-name label. It may be set to `"herdr.tab"`, but Herdrel writes names without converting them to Herdr App tab IDs. |
 | `herdrel-default-env` | `(:TERM "xterm-256color" :COLORTERM "truecolor" :TERM_PROGRAM "herdr")` | Default environment variables passed to `terminal.run` (`COLORFGBG` is auto-added from theme background) |
 | `herdrel-open-terminal-display` | `'same-window` | How `herdrel-open-terminal` displays unshown terminals: `'same-window`, `'fullscreen`, or `'default` (always reuses visible windows and respects `display-buffer-alist`) |
 | `herdrel-status-change-hook` | `nil` | Called with `(ADDRESS OLD-STATUS NEW-STATUS RECORD)` on OSC 7501 changes |
@@ -189,8 +191,8 @@ Buffer names skip missing fields. An empty label falls back to the terminal addr
 | --- | --- | --- |
 | `address` | Both | Core terminal address, such as `t7` or `box/t7`. Use this with `hc send` on the same Core. |
 | `machine` | Both | Prefix of a remote address (`box` in `box/t7`). Empty for local terminals. |
-| `group` | Both | Group in the `herdrel` document. The `herdrel.group` label is used only when the document is unavailable. |
-| `name` | Both | User-assigned name. Herdrel alias (`r`, stored in `herdrel.name`) → Core `name`. |
+| `group` | Both | Group in the `herdrel` document. `herdrel-group-label` is used only when the document is unavailable. |
+| `name` | Both | User-assigned name. Herdrel alias (`r`, stored in `herdrel-name-label`) → Core `name`. |
 | `title` | Both | Live terminal title set by the running program (Core `title`). |
 | `program` | Both | [Recognized application](#program-recognition) with a display name such as `Claude Code`. |
 | `agent` | Both | Exact identity reported via OSC 7501 (`status.app`) → `program`. A shell can therefore show `zsh`. |
