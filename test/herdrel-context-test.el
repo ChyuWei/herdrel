@@ -219,6 +219,16 @@
                                      "Implement\n\nTask one\nTask two" nil)))
         (should (equal herdrel-context--last '("old" "/repo/" "t1")))))))
 
+(ert-deftest herdrel-context-run-argv-command-default ()
+  "Present an argv agent command as a safely quoted command line."
+  (let ((herdrel-agent-command '("codex" "--no-daemon" "a b")))
+    (cl-letf (((symbol-function 'herdrel-read-run-args)
+               (lambda (&rest _) '(nil nil "/repo/" nil)))
+              ((symbol-function 'read-string)
+               (lambda (_ initial) initial)))
+      (should (equal (herdrel-context--read-run-args)
+                     '(nil nil "/repo/" "codex --no-daemon a\\ b"))))))
+
 (ert-deftest herdrel-context-run-reference-before-launch ()
   (let ((herdrel-machine-tramp-alist '(("box" . "/ssh:dev:")))
         (herdrel-context-reference-prefix "")

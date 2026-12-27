@@ -130,7 +130,7 @@ draft. See [Sending context](context.md) for formats, actions and destinations.
 Use these commands in a project recognized by `project.el`.
 
 - **`M-x herdrel-project-run`** (`C-c h J`) starts a terminal at the project root. By default the project name becomes the group. Set `herdrel-project-auto-group` to `nil` to skip grouping.
-- **`M-x herdrel-project-run-agent`** (`C-c h K`) starts `herdrel-agent-command` (default `opencode`) at the same root. Use `C-u` to choose a command.
+- **`M-x herdrel-project-run-agent`** (`C-c h K`) starts `herdrel-agent-command` (default `opencode`) at the same root. The option accepts a command string or an argv list such as `("codex" "--no-daemon")`. Use `C-u` to choose a command.
 - **`M-x herdrel-project-switch`** (`C-c h j`) selects a live local terminal by its working directory.
 - **`M-x herdrel-project-list`** (`C-c h L`) opens `*herdrel-agents*` (all terminals) filtered to the current project group.
 

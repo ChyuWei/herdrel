@@ -155,6 +155,13 @@
       (should (equal (herdrel-project-run-agent)
                      '(:on "box" :cwd "/work/app/" :line "claude" :group "app")))
       (should-not prompts)
+      (let ((herdrel-agent-command '("codex" "--no-daemon")))
+        (should (equal (herdrel-project-run-agent)
+                       '(:on "box" :cwd "/work/app/"
+                         :argv ("codex" "--no-daemon") :group "app"))))
+      (let ((herdrel-agent-command nil))
+        (should (equal (herdrel-project-run-agent)
+                       '(:on "box" :cwd "/work/app/" :group "app"))))
       (dolist (herdrel-machine-tramp-alist
                '(nil (("box" . "/ssh:dev:") ("other" . "/ssh:dev:"))))
         (setq prompts nil)

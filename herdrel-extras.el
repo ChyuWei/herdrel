@@ -39,9 +39,11 @@
 
 (defcustom herdrel-agent-command "opencode"
   "Command for `herdrel-project-run-agent' and initial input for context Run.
-An empty string starts a plain shell.  Set this to the coding agent
-you prefer, e.g. \"opencode\" or \"claude\"."
-  :type 'string
+Set this to a command string or an argv list such as
+`(\"codex\" \"--no-daemon\")'.  An empty string or list starts a plain
+shell when used by `herdrel-project-run-agent'."
+  :type '(choice (string :tag "Shell command line")
+                 (repeat :tag "Program and arguments" string))
   :group 'herdrel)
 
 (defcustom herdrel-mode-line-show-when-idle nil
@@ -590,7 +592,9 @@ With FROM and TO, map only the selected lines within that hunk."
   "Read ordinary launch arguments with a required agent command."
   (pcase-let ((`(,machine ,group ,cwd ,_)
                (herdrel-read-run-args :line nil :prompt-all nil)))
-    (list machine group cwd (read-string "Agent command: " herdrel-agent-command))))
+    (list machine group cwd
+          (read-string "Agent command: "
+                       (herdrel--agent-command-line herdrel-agent-command)))))
 
 (defun herdrel-context--run (conn args text warning)
   "Launch ARGS on CONN and submit TEXT once ready, including WARNING in feedback."
@@ -851,10 +855,20 @@ When LIVE-ONLY is non-nil, include only live terminals."
                 (herdrel--path-under-p cwd target))))
        (herdrel--ordered-terminals live-only)))))
 
+(defun herdrel--agent-command-line (command)
+  "Return agent COMMAND as a shell command line.
+COMMAND may be a string or a list of argv strings."
+  (cond
+   ((stringp command) command)
+   ((and (listp command) (seq-every-p #'stringp command))
+    (mapconcat #'shell-quote-argument command " "))
+   (t (user-error "Expected an agent command string or argv list"))))
+
 ;;;###autoload
-(defun herdrel-project-run (&optional line)
+(cl-defun herdrel-project-run (&optional (line nil line-p))
   "Start a new Herdr Core terminal in the current `project.el' root.
-Use LINE when supplied.  An empty LINE starts a plain shell.
+Use LINE when supplied.  LINE may also be a list of argv strings.
+An empty string or list starts a plain shell.
 For a TRAMP root, use its unique remote machine mapping or ask for one."
   (interactive)
   (herdrel-ensure-connected)
@@ -867,9 +881,18 @@ For a TRAMP root, use its unique remote machine mapping or ask for one."
     (let ((machine (when prefix
                      (or (herdrel--tramp-machine prefix)
                          (herdrel-read-machine (format "Remote machine for %s: " prefix) t))))
-          (command (or line (read-string (format "Command in %s (empty for shell): " pname)))))
-      (herdrel-create-terminal :on machine :cwd cwd :line (herdrel--nonempty command)
-                               :group (when herdrel-project-auto-group pname)))))
+          (command (if line-p line
+                     (read-string (format "Command in %s (empty for shell): " pname))))
+          (group (when herdrel-project-auto-group pname)))
+      (if (listp command)
+          (progn
+            (unless (seq-every-p #'stringp command)
+              (user-error "Expected argv to contain only strings"))
+            (if command
+                (herdrel-create-terminal :on machine :cwd cwd :argv command :group group)
+              (herdrel-create-terminal :on machine :cwd cwd :group group)))
+        (herdrel-create-terminal :on machine :cwd cwd :line (herdrel--nonempty command)
+                                 :group group)))))
 
 ;;;###autoload
 (defun herdrel-project-run-agent ()
@@ -878,7 +901,9 @@ The terminal is created in the current `project.el' root and tagged
 with the project name like `herdrel-project-run'.  With a prefix
 argument, prompt for the command instead of using the default."
   (interactive)
-  (herdrel-project-run (unless current-prefix-arg herdrel-agent-command)))
+  (if current-prefix-arg
+      (herdrel-project-run)
+    (herdrel-project-run herdrel-agent-command)))
 
 ;;;###autoload
 (defun herdrel-project-switch ()
