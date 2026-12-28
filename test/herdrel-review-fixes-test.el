@@ -348,15 +348,19 @@
 ;;; =====================================================================
 
 (ert-deftest herdrel-fix-6-authoritative-group-doc-over-stale-label ()
-  "Authoritative `herdrel' doc governs reads and is written before derived labels."
-  ;; Part A: Read priority prefers loaded `herdrel--doc' over stale `herdrel.group' label.
+  "Document membership wins; otherwise labels supply externally created groups."
+  ;; Part A: Read priority prefers loaded document membership, then the group label.
   (let ((rec '(:address "t1" :state "live" :labels (:herdrel.group "stale-lbl"))))
     (let ((herdrel--doc '(:groups [(:name "doc-grp" :terminals ["t1"])])))
       (should (equal (herdrel-terminal-group rec) "doc-grp")))
     (let ((herdrel--doc '(:groups [])))
-      (should (null (herdrel-terminal-group rec))))
+      (should (equal (herdrel-terminal-group rec) "stale-lbl")))
     (let ((herdrel--doc nil))
-      (should (equal (herdrel-terminal-group rec) "stale-lbl"))))
+      (should (equal (herdrel-terminal-group rec) "stale-lbl")))
+    (let ((herdrel--doc '(:groups [])))
+      (should-not (herdrel-terminal-group '(:address "t1" :labels nil)))
+      (should-not (herdrel-terminal-group
+                   '(:address "t1" :labels (:herdrel.group ""))))))
 
   ;; Part B: Failed `doc.set' must NEVER write `terminal.label'; success writes doc first.
   (let* ((fake (herdrel-rf--make-fake-conn "core-6"))

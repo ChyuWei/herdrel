@@ -190,7 +190,7 @@ Buffer names skip missing fields. An empty label falls back to the terminal addr
 | --- | --- | --- |
 | `address` | Both | Core terminal address, such as `t7` or `box/t7`. Use this with `hc send` on the same Core. |
 | `machine` | Both | Prefix of a remote address (`box` in `box/t7`). Empty for local terminals. |
-| `group` | Both | Group in the `herdrel` document. The `herdrel.group` label is used only when the document is unavailable. |
+| `group` | Both | Group in the `herdrel` document. Membership there takes precedence; otherwise the `herdrel.group` label supplies the fallback. |
 | `name` | Both | User-assigned name. Herdrel alias (`r`, stored in `herdrel.name`) → Core `name`. |
 | `title` | Both | Live terminal title set by the running program (Core `title`). |
 | `program` | Both | [Recognized application](#program-recognition) with a display name such as `Claude Code`. |

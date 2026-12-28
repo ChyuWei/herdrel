@@ -140,16 +140,16 @@ Listeners should refetch watched documents after this fires.")
 
 (defun herdrel-state--terminal-group (record)
   "Return logical group name for RECORD.
-When the `herdrel' Core document has been loaded, it is authoritative.
-Falls back to the derived `herdrel.group' label only if no document is loaded."
+Membership in the loaded `herdrel' Core document takes precedence.
+When RECORD is absent from every document group, fall back to
+the derived `herdrel.group' label."
   (let ((addr (plist-get record :address)))
-    (if herdrel--doc
-        (when-let* ((g (and addr
-                            (seq-find (lambda (g)
-                                        (seq-position (plist-get g :terminals) addr #'equal))
-                                      (plist-get herdrel--doc :groups)))))
+    (or (when-let* ((g (and herdrel--doc addr
+                             (seq-find (lambda (g)
+                                         (seq-position (plist-get g :terminals) addr #'equal))
+                                       (plist-get herdrel--doc :groups)))))
           (plist-get g :name))
-      (herdrel-state-label record "herdrel.group"))))
+        (herdrel-state-label record "herdrel.group"))))
 
 (defun herdrel-state--terminal-cwd (record)
   "Return the foreground directory of RECORD or its launch directory."
