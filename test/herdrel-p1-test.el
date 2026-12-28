@@ -896,6 +896,122 @@
       (should-error (herdrel-terminal-set-field "t2" 'unread t) :type 'user-error)
       (should-error (herdrel-terminal-set-field "missing" 'unread nil) :type 'user-error))))
 
+(ert-deftest herdrel-label-filter-contract ()
+  "Keep the original delta intact, even when a filter mutates its arguments."
+  (let ((address (copy-sequence "box/t1"))
+        (labels (list :herdrel.name (copy-sequence "agent")))
+        (herdrel-label-filter-function nil))
+    (should (eq labels (herdrel-build-labels 'rename address labels)))
+    (should-error (herdrel-build-labels 'unknown address labels))
+    (let ((herdrel-label-filter-function
+           (lambda (_action addr delta)
+             (aset addr 0 ?x)
+             (aset (plist-get delta :herdrel.name) 0 ?x)
+             nil)))
+      (should (eq labels (herdrel-build-labels 'rename address labels)))
+      (should (equal address "box/t1"))
+      (should (equal labels '(:herdrel.name "agent"))))
+    ;; The user chooses the keys.  Preview the result without sending it.
+    (dolist (result '((:herdrel.name "new" :herdrel.group "ops" :herdrel.client "test")
+                      (:herdr.seen "1" :herdr.pinned "")
+                      (:herdr.space "s1" :herdr.tab "tab1")))
+      (let ((herdrel-label-filter-function (lambda (_action _addr _delta) result)))
+        (should (equal (herdrel-build-labels 'rename address labels) result))
+        (should (equal labels '(:herdrel.name "agent")))))
+    (dolist (result '((:custom 1) (:bad=key "a") (:custom) (custom "x")
+                      (:custom "x" :custom "y") (:custom . "x") error))
+      (let ((herdrel-label-filter-function
+             (lambda (_action _addr _delta)
+               (if (eq result 'error) (error "Filter failed") result)))
+            warned)
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (&rest _) (setq warned t))))
+          (should (eq labels (herdrel-build-labels 'rename address labels)))
+          (should warned))))))
+
+(ert-deftest herdrel-label-params-multiple-changes ()
+  "Pass a whole update to the filter once, including label removals."
+  (let ((labels '(:herdrel.name "demo" :example.old ""))
+        (herdrel-label-filter-function nil)
+        calls)
+    (should (equal (herdrel--label-params 'rename "t1" labels)
+                   '(:terminal "t1" :labels (:herdrel.name "demo" :example.old ""))))
+    (let ((herdrel-label-filter-function
+           (lambda (action address delta)
+             (push (list action address (copy-sequence delta)) calls)
+             (plist-put delta :example.new "ops"))))
+      (should (equal (herdrel--label-params 'rename "t1" labels)
+                     '(:terminal "t1" :labels
+                                 (:herdrel.name "demo" :example.old "" :example.new "ops"))))
+      (should (equal calls '((rename "t1" (:herdrel.name "demo" :example.old ""))))))))
+
+(ert-deftest herdrel-label-filter-outgoing-writes ()
+  "Filter each outgoing delta once, keeping synchronous and asynchronous RPCs."
+  (let* ((herdrel--state (herdrel-state-create))
+         (herdrel--seen-written (make-hash-table :test 'equal))
+         (record (list :address "box/t1" :state "live" :turn 3
+                       :labels '(:herdrel.group "ops")))
+         (writes nil)
+         (pending nil)
+         (herdrel-label-filter-function
+          (lambda (action address labels)
+            (push (list action address (copy-sequence labels)) pending)
+            (plist-put labels :example.action (symbol-name action))))
+         (capture
+          (lambda (mode method params)
+            (should (length= pending 1))
+            (pcase-let ((`(,action ,address ,delta) (pop pending)))
+              (should (equal address (unless (eq action 'create) "box/t1")))
+              (should (eq method (if address 'terminal.label 'terminal.run)))
+              (should (equal (plist-get params :terminal) address))
+              (should (equal (plist-get params :labels)
+                             (append delta (list :example.action (symbol-name action)))))
+              (push (list mode action delta) writes)))))
+    (herdrel-state-apply-snapshot herdrel--state (list :seq 1 :terminals (vector record)))
+    (cl-letf (((symbol-function 'herdrel-vt-ensure-ghostel) #'ignore)
+              ((symbol-function 'herdrel-ensure-connected) #'ignore)
+              ((symbol-function 'herdrel-connected-p) #'always)
+              ((symbol-function 'herdrel--live-buffer) (lambda (_) (current-buffer)))
+              ((symbol-function 'herdrel-open-terminal) (lambda (&rest _) (current-buffer)))
+              ((symbol-function 'herdrel--update-doc) (lambda (_) (push 'doc writes)))
+              ((symbol-function 'herdrel-rpc-request)
+               (lambda (_ method params &rest _)
+                 (funcall capture 'sync method params)
+                 '(:address "box/t1")))
+              ((symbol-function 'herdrel-rpc-async-request)
+               (lambda (_ method params &rest _) (funcall capture 'async method params))))
+      (cl-letf (((symbol-function 'herdrel--update-doc) (lambda (_) (error "CAS failed"))))
+        (should-error (herdrel-terminal-set-group "box/t1" "ops"))
+        (should-not pending)
+        (should-not writes))
+      (herdrel-create-terminal :on "box" :name " demo " :group "ops")
+      (herdrel-rename-terminal "box/t1" nil)
+      (herdrel-set-pinned "box/t1" t)
+      (herdrel-set-pinned "box/t1" nil)
+      (herdrel-mark-unread "box/t1")
+      (herdrel-terminal-set-field "box/t1" 'unread nil)
+      (herdrel-maybe-mark-seen "box/t1" t)
+      (herdrel-group-rename "ops" "new")
+      ;; Simulate the label event after the rename.  No outgoing filter here.
+      (herdrel-state--apply-event
+       herdrel--state '(:type "labels" :terminal "box/t1"
+                              :data (:labels (:herdrel.group "new"))))
+      (herdrel-group-delete "new")
+      (herdrel-terminal-set-group "box/t1" nil)
+      (should-not pending)
+      (should (equal (nreverse writes)
+                     '((sync create (:herdrel.client "emacs" :herdr.seen "0" :herdrel.name "demo"))
+                       doc (async set-group (:herdrel.group "ops"))
+                       (sync rename (:herdrel.name ""))
+                       (sync pin (:herdr.pinned "1"))
+                       (sync unpin (:herdr.pinned ""))
+                       (sync mark-unread (:herdr.seen "2"))
+                       (sync mark-read (:herdr.seen "3"))
+                       (async auto-read (:herdr.seen "3"))
+                       doc (async rename-group (:herdrel.group "new"))
+                       doc (async delete-group (:herdrel.group ""))
+                       doc (async set-group (:herdrel.group ""))))))))
+
 (ert-deftest herdrel-terminal-field-query ()
   "Read typed status fields independently of the overview and buffer names."
   (let ((herdrel--doc '(:groups [(:name "ops" :terminals ["box/t1"])]))
@@ -1040,6 +1156,13 @@
 
           ;; 3. Create a live terminal in group "agents" that reports OSC 7501 working -> idle.
           (let* ((script "printf '\\033]7501;state=working\\007'; sleep 0.15; printf '\\033]7501;state=idle\\007READY-P1\\r\\n'; sleep 10")
+                 (herdrel-label-filter-function
+                  (lambda (action _addr labels)
+                    (pcase action
+                      ('create (plist-put labels :example.origin "project"))
+                      ('set-group
+                       (plist-put labels :example.team
+                                  (plist-get labels :herdrel.group))))))
                  (pair (herdrel-create-terminal
                         :argv (list "/bin/sh" "-c" script)
                         :cwd repo-dir
@@ -1054,7 +1177,9 @@
           (should (herdrel-p1-test--wait-until
                    (lambda ()
                      (let ((rec (herdrel-state-terminal herdrel--state addr)))
-                       (and rec (>= (or (plist-get rec :turn) 0) 1))))
+                       (and rec (>= (or (plist-get rec :turn) 0) 1)
+                            (equal (herdrel-state-label rec "example.origin") "project")
+                            (equal (herdrel-state-label rec "example.team") "agents"))))
                    5.0))
 
           ;; 4. Verify `herdrel-list' renders the unified overview with address, name & group filter.

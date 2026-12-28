@@ -131,8 +131,8 @@ in Core. Reattach with `C-c h l` and `RET`, or stop it with `M-x herdrel-kill`.
 - [Using Herdrel](docs/usage.md) — launch terminals, monitor agents, work with projects and remote machines.
 - [Sending context](docs/context.md) — reference files, paste code and collect selections in a draft.
 - [Configuration](docs/configuration.md) — customize the dashboard, notifications, window placement and TRAMP.
-- [Writing Lisp commands](docs/lisp.md) — build commands with the [function reference](docs/function-layers.md).
-- [Troubleshooting](docs/troubleshooting.md) — resolve connection, status, clipboard and keybinding issues.
+- [Writing Lisp commands](docs/lisp.md) — build commands with the [function reference](docs/function-layers.md) and [add custom terminal labels](docs/configuration.md#custom-terminal-labels).
+- [Troubleshooting and FAQ](docs/troubleshooting.md) — [use Herdrel with Herdr App](docs/troubleshooting.md#can-i-use-herdrel-and-the-official-herdr-app-together) and resolve connection, status, clipboard and keybinding issues.
 - [Development and testing](docs/development.md) — run the checks and explore the [architecture](docs/architecture.md).
 
 ## Possible extensions

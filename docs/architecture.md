@@ -142,7 +142,7 @@ records the alternatives and measurements for the versions tested at the time.
 - **Status source**: Strictly Core's OSC 7501 `status` and `turn`; never inferred from terminal text.
 - **Document & label isolation**:
   - Logical groups live in the `herdrel` Core document (CAS updates with `conflict` retry) and `herdrel.*` labels. Local Emacs window layouts, focus, and reading positions are never persisted in Core documents.
-  - Herdrel leaves Herdr App’s private layout document and labels untouched. Unassigned terminals appear under `Ungrouped` in the Group view.
+  - Herdrel’s built-in operations leave Herdr App’s private layout document and labels untouched. A [user-defined label filter](configuration.md#custom-terminal-labels) controls the final outgoing label changes. Unassigned terminals appear under `Ungrouped` in the Group view.
   - Shared cross-client label conventions:
     - `herdr.seen=<turn>`: missing is not `0`; newly created terminals initialize `herdr.seen=0`; written at most once per turn while visibly displayed in a focused frame; mark-unread writes `turn - 1`.
     - `herdr.pinned=1`: non-empty means pinned; empty string (`herdr.pinned=`) unpins.

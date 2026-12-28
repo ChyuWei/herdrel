@@ -23,6 +23,7 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-rpc-log-size` | `200000` | Maximum characters in the hidden RPC log. Set to `0` before connecting to stop recording. View recorded events with `M-x herdrel-show-events`. |
 | `herdrel-reconnect-delays` | `'(1 2 4 8 15 30)` | Backoff schedule (seconds) for reconnect attempts |
 | `herdrel-document-name` | `"herdrel"` | Core document name for logical groups (never set to `"herdr-app"`) |
+| `herdrel-label-filter-function` | `nil` | [Filter outgoing terminal labels](#custom-terminal-labels) with `(ACTION ADDRESS LABELS)`. |
 | `herdrel-default-env` | `(:TERM "xterm-256color" :COLORTERM "truecolor" :TERM_PROGRAM "herdr")` | Default environment variables passed to `terminal.run` (`COLORFGBG` is auto-added from theme background) |
 | `herdrel-open-terminal-display` | `'same-window` | How `herdrel-open-terminal` displays unshown terminals: `'same-window`, `'fullscreen`, or `'default` (always reuses visible windows and respects `display-buffer-alist`) |
 | `herdrel-status-change-hook` | `nil` | Called with `(ADDRESS OLD-STATUS NEW-STATUS RECORD)` on OSC 7501 changes |
@@ -214,6 +215,78 @@ goes in parentheses. A program or agent matching the name appears only once.
 Emacs adds a suffix such as `<2>` for duplicate names. Fields update as the
 terminal changes, so including `cwd-name` can rename a buffer after `cd`.
 A manual `rename-buffer` takes precedence.
+
+## Custom terminal labels
+
+Use `herdrel-label-filter-function` to add, change or omit labels in a single
+Core request. For example, a dashboard can read `example.team` to group terminals
+by their Herdrel group. This filter also clears the label when a terminal
+leaves its group or the group is deleted.
+
+**Your filter controls which keys reach Core.** Herdrel checks the format
+of the returned plist. You are responsible for how those changes affect
+Herdrel and other clients. Prefer a prefix you own and preview the result
+with `herdrel-build-labels` before enabling a filter.
+
+| Key | What changing it affects |
+| --- | --- |
+| `herdrel.client` | Marks terminals launched by Herdrel as `emacs`. Changing it can hide their origin from tools that use this marker. |
+| `herdrel.name` | Overrides the displayed terminal name. Clearing it reveals the Core name. |
+| `herdrel.group` | Mirrors membership in the `herdrel` document. Changing the label alone can leave other clients showing a different group. |
+| `herdr.seen` | Records the last turn read. Changing it can hide unread work or mark it unread again across clients. |
+| `herdr.pinned` | A nonempty value pins the terminal across clients. An empty string unpins it. |
+
+**Herdr App labels (for reference only).** `herdr.space` and `herdr.tab`
+appear to identify layout positions, while `where` may hold a display
+name such as `Project / 1`. Changing these keys may affect terminal
+placement. Their meaning can vary by client and version. Herdrel makes
+no guarantees about how other clients interpret them. See
+[Using Herdrel and the official Herdr App together](troubleshooting.md#can-i-use-herdrel-and-the-official-herdr-app-together)
+for a preview using space and tab IDs.
+
+```elisp
+(require 'herdrel-core)
+
+(defun my-herdrel-labels (action _address labels)
+  (pcase action
+    ((or 'set-group 'rename-group 'delete-group)
+     (plist-put labels :example.team (plist-get labels :herdrel.group)))))
+
+;; Preview one write without connecting to Core.
+(let ((herdrel-label-filter-function #'my-herdrel-labels))
+  (herdrel-build-labels 'set-group "box/t1" '(:herdrel.group "ops")))
+;; => (:herdrel.group "ops" :example.team "ops")
+
+;; Enable for all Herdrel commands, or use let around a single command.
+(setq herdrel-label-filter-function #'my-herdrel-labels)
+```
+
+The filter and `herdrel-build-labels` take the same three arguments.
+`ACTION` is a symbol from `herdrel-label-actions`. `ADDRESS` includes the machine
+prefix for remote terminals and is `nil` until Core assigns an address.
+`LABELS` contains only the changes in this request.
+
+| Action | Labels in the request |
+| --- | --- |
+| `create` | `herdrel.client`, `herdr.seen` and optionally `herdrel.name` |
+| `rename` | `herdrel.name` |
+| `set-group`, `rename-group`, `delete-group` | `herdrel.group` |
+| `pin`, `unpin` | `herdr.pinned` |
+| `mark-read`, `mark-unread`, `auto-read` | `herdr.seen` |
+
+A grouped launch calls the filter for `create`, then for `set-group` after
+the group document write succeeds. Group renames and deletions call it once
+per matching live terminal. Incoming events and document-only changes such
+as creating an empty group never call the filter.
+
+Return the complete outgoing changes as a plist, or `nil` to keep the
+original changes. The filter receives a copy, so it can use `plist-put`.
+On update, omitting a key leaves its stored value unchanged. Returning
+an empty string for a key removes it. Use unique, nonempty keyword keys
+without `=` and string values. If the filter signals an error or returns
+a malformed plist, Herdrel warns and sends the original changes. Keep
+the filter fast and avoid RPCs inside it, since automatic read receipts
+also run it.
 
 ## Custom buffer names
 

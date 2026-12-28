@@ -139,7 +139,7 @@ Return (ADDRESS . BUF)."
     (when clean-name
       (setq labels (plist-put labels :herdrel.name clean-name)
             params (plist-put params :name clean-name)))
-    (setq params (plist-put params :labels labels))
+    (setq params (plist-put params :labels (herdrel-build-labels 'create nil labels)))
     (cond (template
            (setq params (plist-put params :argv
                                    (if (herdrel--nonempty task)
@@ -214,7 +214,8 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
   "Set display name label `herdrel.name' to NEW-NAME for terminal ADDRESS."
   (herdrel--check-field-address address)
   (herdrel--rpc 'terminal.label
-                (list :terminal address :labels (list :herdrel.name (or new-name "")))))
+                (herdrel--label-params 'rename address
+                                       (list :herdrel.name (or new-name "")))))
 
 (defun herdrel--set-unread (address unread)
   "Set the seen turn for ADDRESS according to UNREAD, even without a VT."
@@ -225,10 +226,11 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
     (unless rec (user-error "Unknown terminal: %s" address))
     (when (and unread (<= turn 0))
       (user-error "Terminal %s has no completed turn to mark unread" address))
-    (let ((seen (if unread (1- turn) turn)))
+    (let ((action (if unread 'mark-unread 'mark-read))
+          (seen (if unread (1- turn) turn)))
       (prog1 (herdrel--rpc 'terminal.label
-                           (list :terminal address
-                                 :labels (list :herdr.seen (number-to-string seen))))
+                           (herdrel--label-params action address
+                                                  (list :herdr.seen (number-to-string seen))))
         (puthash address seen herdrel--seen-written)))))
 
 (defun herdrel-mark-unread (address)
@@ -239,7 +241,8 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
   "Pin (PINNED non-nil -> `herdr.pinned=1') or unpin (`herdr.pinned=') ADDRESS."
   (herdrel--check-field-address address)
   (herdrel--rpc 'terminal.label
-                (list :terminal address :labels (list :herdr.pinned (if pinned "1" "")))))
+                (herdrel--label-params (if pinned 'pin 'unpin) address
+                                       (list :herdr.pinned (if pinned "1" "")))))
 
 ;;; Logical groups
 
@@ -277,15 +280,15 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
            (setq groups (append groups (list (list :name clean :terminals [])))))
          (list :groups (vconcat groups)))))))
 
-(defun herdrel--relabel-group (old-name new-value)
-  "Set `herdrel.group' to NEW-VALUE on all live terminals labeled OLD-NAME."
+(defun herdrel--relabel-group (action old-name new-value)
+  "Apply ACTION to live terminals labeled OLD-NAME, setting NEW-VALUE."
   (when herdrel--state
     (dolist (rec (herdrel-state-terminals-list herdrel--state t))
       (when (equal (herdrel-state-label rec "herdrel.group") old-name)
         (herdrel-rpc-async-request
          herdrel--conn 'terminal.label
-         (list :terminal (plist-get rec :address)
-               :labels (list :herdrel.group new-value)))))))
+         (herdrel--label-params action (plist-get rec :address)
+                                (list :herdrel.group new-value)))))))
 
 (defun herdrel-group-rename (old-name new-name)
   "Rename logical group OLD-NAME to NEW-NAME and update matching terminal labels."
@@ -300,7 +303,7 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
                                     (list :name clean :terminals (plist-get g :terminals))
                                   g))
                               (append (plist-get doc :groups) nil))))))
-    (herdrel--relabel-group old-name clean)))
+    (herdrel--relabel-group 'rename-group old-name clean)))
 
 (defun herdrel-group-delete (name)
   "Remove logical group NAME from the `herdrel' document (terminals keep running)."
@@ -309,7 +312,7 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
      (list :groups
            (vconcat (seq-remove (lambda (g) (equal (plist-get g :name) name))
                                 (append (plist-get doc :groups) nil))))))
-  (herdrel--relabel-group name ""))
+  (herdrel--relabel-group 'delete-group name ""))
 
 (defun herdrel-terminal-set-group (address group)
   "Assign terminal ADDRESS to logical GROUP.
@@ -339,8 +342,7 @@ the derived `herdrel.group' label after the document write succeeds."
          (list :groups (vconcat groups)))))
     (herdrel-rpc-async-request
      herdrel--conn 'terminal.label
-     (list :terminal address
-           :labels (list :herdrel.group (or clean ""))))))
+     (herdrel--label-params 'set-group address (list :herdrel.group (or clean ""))))))
 
 ;;; Writable terminal fields
 
