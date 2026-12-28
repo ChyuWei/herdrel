@@ -37,6 +37,29 @@ Never use `herdr-app', which is private to Herdr App."
   :type 'string
   :group 'herdrel)
 
+(defcustom herdrel-label-filter-function nil
+  "Optional function to transform outgoing terminal labels.
+Called with (ACTION ADDRESS LABELS) by `herdrel-build-labels'.
+ACTION is one of `herdrel-label-actions'.  ADDRESS is nil at creation.
+LABELS is a copy of the changes for this write.  Return the complete
+outgoing keyword plist of strings, or nil to keep the original changes.
+On update, an omitted key stays unchanged and an empty string clears it.
+
+Use your own key prefix when possible.  You control the keys you return
+and their effects on other clients.  Herdrel uses `herdrel.client' for
+the launch source, `herdrel.name' for the alias and `herdrel.group' for
+the group label.  Changing that label alone leaves membership unchanged.
+`herdr.seen' and `herdr.pinned' share read and pin state across clients.
+
+Herdr App appears to use `herdr.space' and `herdr.tab' for layout and
+`where' for display.  Changes may affect placement.  Behavior varies
+by client and version.  Herdrel makes no compatibility guarantees.
+
+Keep the function fast and free of side effects.  It also runs for
+automatic read receipts.  Bind it with `let' to scope it to a command."
+  :type '(choice (const :tag "Use original labels" nil) function)
+  :group 'herdrel)
+
 (defcustom herdrel-status-change-hook nil
   "Hook run with (ADDRESS OLD-STATUS NEW-STATUS RECORD) on status transitions."
   :type 'hook
@@ -429,6 +452,52 @@ subsequently drains and closes while the terminal is still live."
                          (error (message "herdrel: reattach restarted %s failed: %s"
                                          addr (error-message-string err))))))))))
 
+;;; Outgoing terminal labels
+
+(defconst herdrel-label-actions
+  '(create rename set-group rename-group delete-group
+           pin unpin mark-read mark-unread auto-read)
+  "Actions passed to `herdrel-label-filter-function' for outgoing writes.")
+
+(defun herdrel--check-filtered-labels (result)
+  "Check that RESULT is a Core label plist with unique keys."
+  (unless (proper-list-p result)
+    (error "Expected a label plist"))
+  (let (seen)
+    (cl-loop for (key value) on result by #'cddr do
+             (unless (and (keywordp key) (> (length (symbol-name key)) 1)
+                          (not (string-match-p "=" (symbol-name key)))
+                          (not (memq key seen)) (stringp value))
+               (error "Invalid or duplicate label %S" key))
+             (push key seen))))
+
+(defun herdrel-build-labels (action address labels)
+  "Build outgoing LABELS for ACTION on ADDRESS without contacting Core.
+ACTION is a symbol in `herdrel-label-actions'.  ADDRESS is nil for
+`create'.  LABELS contains just the changes for this write.
+The `herdrel-label-filter-function' may add, change or omit entries.
+On filter errors, warn and use the original LABELS."
+  (unless (memq action herdrel-label-actions)
+    (error "Unknown label action: %S" action))
+  (if (null herdrel-label-filter-function)
+      labels
+    (condition-case err
+        (let* ((changes (mapcar (lambda (x) (if (stringp x) (copy-sequence x) x))
+                                labels))
+               (result (funcall herdrel-label-filter-function
+                                action (copy-sequence address) changes)))
+          (when result (herdrel--check-filtered-labels result))
+          (or result labels))
+      (error
+       (display-warning 'herdrel (format "Ignoring label filter for %s: %s"
+                                         action (error-message-string err)))
+       labels))))
+
+(defun herdrel--label-params (action address labels)
+  "Build one `terminal.label' request for ACTION on ADDRESS with LABELS."
+  (list :terminal address
+        :labels (herdrel-build-labels action address labels)))
+
 ;;; Focus and seen synchronization
 
 (defun herdrel--buffer-visible-in-focused-frame-p (buffer)
@@ -455,8 +524,8 @@ Writes at most once per turn unless FORCE is non-nil."
           (puthash address turn herdrel--seen-written)
           (herdrel-rpc-async-request
            herdrel--conn 'terminal.label
-           (list :terminal address
-                 :labels (list :herdr.seen (number-to-string turn)))))))))
+           (herdrel--label-params 'auto-read address
+                                  (list :herdr.seen (number-to-string turn)))))))))
 
 (defun herdrel--check-visible-seen (&rest _)
   "Check all visibly displayed `herdrel' buffers and mark seen if in foreground."

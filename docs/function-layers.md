@@ -39,6 +39,7 @@ do not prompt or select a target from the row at point.
 | --- | --- |
 | Query cached terminals | `herdrel-terminals`, `herdrel-terminal-field` |
 | Write terminal fields | `herdrel-terminal-set-field` |
+| Build outgoing labels without sending a request | [`herdrel-build-labels`](configuration.md#custom-terminal-labels) |
 | Launch and attach | `herdrel-create-terminal`, `herdrel-open-terminal`, `herdrel-list-templates` |
 | Send input or interrupt | `herdrel-send-text`, `herdrel-interrupt-terminal` |
 | End a program or remove a finished record | `herdrel-kill-terminal`, `herdrel-remove-terminal` |

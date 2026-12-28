@@ -66,6 +66,38 @@ Core session. Compare `HC_SESSION` and `HC_SOCKET` in your shell with their
 values in Emacs (`M-: (getenv "HC_SESSION")` and `M-: (getenv "HC_SOCKET")`).
 After correcting the environment, run `M-x herdrel-connect` to reconnect.
 
+## Can I use Herdrel and the official Herdr App together?
+
+Yes. For a predictable layout, start the terminal in the space and tab you
+want in Herdr App. In Emacs, run `M-x herdrel-list` on the same Core session
+and press `RET` to work in that terminal or `o` to watch it read-only.
+Both clients share the running program, pins and read state. Assigning a
+Herdrel group in Emacs does not move the terminal in the App.
+
+**Can I start a terminal in Emacs and have it appear in an App tab?**
+You can experiment with a [label filter](configuration.md#custom-terminal-labels).
+With the App open, run `herdr-app ls` to find the IDs of an existing space
+and tab on the target machine. A display name like `Project / 1` is not
+an ID. This example previews the outgoing labels without starting a terminal
+or writing to Core.
+
+```elisp
+(require 'herdrel-commands)
+
+(let ((herdrel-label-filter-function
+       (lambda (action _address labels)
+         (when (eq action 'create)
+           (append labels '(:herdr.space "SPACE-ID" :herdr.tab "TAB-ID"))))))
+  (herdrel-build-labels 'create nil '(:herdrel.client "emacs" :herdr.seen "0")))
+```
+
+**Placement is experimental.** Herdr App may split a pane, create a new
+tab or space, or ignore the labels. Behavior can change between versions.
+Herdrel cannot guarantee placement or undo layout changes. To try it at
+your own risk, use a disposable tab, replace both placeholders with its
+space and tab IDs, and replace the preview call inside `let` with
+`(call-interactively #'herdrel-run)`. The filter applies only during that call.
+
 ## Which agents are supported, and why is my Agents view empty?
 
 You can run terminal programs such as Claude Code, Codex, and Pi. Live status
