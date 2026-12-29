@@ -96,6 +96,8 @@ or a temporary loss of the connection does not end the terminal."
   "Snapshot of Core-targeting env vars from the last `herdrel-connect'.")
 (defvar herdrel--machines nil "Cached list of `MachineView' plists from Core.")
 (defvar herdrel--doc-version 0 "Version of cached `herdrel' document.")
+(defvar herdrel--removed-members nil
+  "Set of confirmed removals awaiting a group document update.")
 (defvar herdrel--buffers (make-hash-table :test 'equal)
   "Map Core terminal address (string) -> live Emacs VT buffer.")
 (defvar herdrel--seen-written (make-hash-table :test 'equal)
@@ -337,6 +339,11 @@ Signals `user-error' if the buffer belongs to a different Core instance."
               (rec (or (plist-get detail :_record)
                        (and addr (herdrel-state-terminal state addr))))
               (buf (herdrel--live-buffer addr)))
+         ;; A preceding group assignment may still be loading from Core.
+         (when (and addr (equal type "removed"))
+           (if (herdrel-address-machine addr)
+               (herdrel--check-missing-member state addr)
+             (herdrel--queue-removed-member state herdrel-document-name addr)))
          ;; Sync `default-directory' on foreground/created/restarted.
          (when (and buf rec
                     (member type '("foreground" "created" "restarted")))
@@ -385,6 +392,95 @@ Signals `user-error' if the buffer belongs to a different Core instance."
          (herdrel--schedule-reconnect))))
     (herdrel--schedule-ui-refresh)))
 
+;;; Group membership cleanup
+
+(defun herdrel--cleanup-current-p (state name)
+  "Return non-nil if STATE can still clean up group document NAME."
+  (and (eq state herdrel--state) (equal name herdrel-document-name)
+       (not (equal name "herdr-app")) (herdrel-connected-p)))
+
+(defun herdrel--rpc-error-kind (err)
+  "Return the Core error kind from asynchronous RPC error ERR, if present."
+  (let ((data (plist-get err :data)))
+    (and (listp data) (plist-get data :kind))))
+
+(defun herdrel--without-removed-members (doc state removed)
+  "Return a copy of DOC without REMOVED addresses still absent from STATE.
+Return nil if no membership changed.  Preserve empty groups and metadata."
+  (let ((groups (copy-sequence (plist-get doc :groups)))
+        changed)
+    (dotimes (i (length groups))
+      (let* ((group (aref groups i))
+             (members (plist-get group :terminals))
+             (keep (seq-remove (lambda (addr)
+                                 (and (gethash addr removed)
+                                      (not (herdrel-state-terminal state addr))))
+                               members)))
+        (when (< (length keep) (length members))
+          (aset groups i (plist-put (copy-sequence group) :terminals (vconcat keep)))
+          (setq changed t))))
+    (when changed (plist-put (copy-sequence doc) :groups groups))))
+
+(defun herdrel--prune-group-members (state name removed retries)
+  "Drop REMOVED addresses from document NAME for STATE.
+Allow RETRIES on version conflicts."
+  (when (eq removed herdrel--removed-members)
+    (setq herdrel--removed-members nil))
+  (when (herdrel--cleanup-current-p state name)
+    ;; A synchronous request here could be unwound by an outstanding
+    ;; command's JSON-RPC reply.
+    (cl-labels
+        ((failed (err)
+           (when (herdrel--cleanup-current-p state name)
+             (if (and (> retries 0) (equal (herdrel--rpc-error-kind err) "conflict"))
+                 (herdrel--prune-group-members state name removed (1- retries))
+               (message "herdrel: group cleanup failed: %s" (plist-get err :message)))))
+         (update (res)
+           (when-let* (((herdrel--cleanup-current-p state name))
+                       (version (plist-get res :version))
+                       ((integerp version))
+                       (value (plist-get res :value))
+                       (doc (herdrel--without-removed-members value state removed)))
+             (herdrel-rpc-async-request
+              herdrel--conn 'doc.set (list :name name :version version :value doc)
+              :success-fn (lambda (reply)
+                            (herdrel--cache-newer-doc state name doc (plist-get reply :version)))
+              :error-fn #'failed))))
+      (herdrel-rpc-async-request herdrel--conn 'doc.get (list :name name)
+                                 :success-fn #'update :error-fn #'failed))))
+
+(defun herdrel--queue-removed-member (state name addr)
+  "Batch confirmed removals of ADDR for STATE and document NAME."
+  (when (herdrel--cleanup-current-p state name)
+    (unless herdrel--removed-members
+      (setq herdrel--removed-members (make-hash-table :test 'equal))
+      (run-at-time 0 nil #'herdrel--prune-group-members state name herdrel--removed-members 5))
+    (puthash addr t herdrel--removed-members)))
+
+(defun herdrel--check-missing-member (state addr)
+  "Ask Core whether ADDR missing from STATE was actually removed.
+A remote machine can disappear from a snapshot or emit synthetic
+removals when renamed.  Only a definite `not_found' warrants a write."
+  (let ((name herdrel-document-name))
+    (when (herdrel--cleanup-current-p state name)
+      (herdrel-rpc-async-request
+       herdrel--conn 'terminal.get (list :terminal addr)
+       :error-fn (lambda (err)
+                   (when (equal (herdrel--rpc-error-kind err) "not_found")
+                     (herdrel--queue-removed-member state name addr)))))))
+
+(defun herdrel--check-missing-members (state doc)
+  "Check members of DOC absent from STATE after connection or resync."
+  (let ((checked (make-hash-table :test 'equal)))
+    (seq-doseq (group (plist-get doc :groups))
+      (seq-doseq (addr (plist-get group :terminals))
+        (when (and (stringp addr) (not (herdrel-state-terminal state addr))
+                   (not (gethash addr checked)))
+          (puthash addr t checked)
+          (herdrel--check-missing-member state addr))))))
+
+;;; Document cache
+
 (defun herdrel--cache-doc (result)
   "Cache the group document RESULT and refresh managed group names."
   (setq herdrel--doc (plist-get result :value)
@@ -397,18 +493,25 @@ Signals `user-error' if the buffer belongs to a different Core instance."
                  (herdrel-vt-sync-buffer-name buf rec)))
              herdrel--buffers)))
 
+(defun herdrel--cache-newer-doc (state name value version)
+  "Cache VALUE at VERSION if it advances document NAME in the active STATE."
+  (when (and (eq state herdrel--state) (equal name herdrel-document-name)
+             (integerp version) (> version herdrel--doc-version)
+             (herdrel-connected-p))
+    (herdrel--cache-doc (list :value value :version version))
+    (herdrel--schedule-ui-refresh)))
+
 (defun herdrel--on-doc-change (state name version _machine)
   "Reload cached `herdrel' document NAME at VERSION when STATE matches."
   (when (and (eq state herdrel--state)
              (equal name herdrel-document-name)
-             (or (null version) (> version herdrel--doc-version))
+             (or (null version) (and (integerp version) (> version herdrel--doc-version)))
              (herdrel-connected-p))
     (herdrel-rpc-async-request
      herdrel--conn 'doc.get (list :name herdrel-document-name)
      :success-fn (lambda (res)
-                   (when (eq state herdrel--state)
-                     (herdrel--cache-doc res)
-                     (herdrel--schedule-ui-refresh))))))
+                   (herdrel--cache-newer-doc state name (plist-get res :value)
+                                             (plist-get res :version))))))
 
 (defun herdrel--on-missed (state _seq)
   "Refetch watched documents and recover detached buffers for STATE after `missed'.
@@ -587,6 +690,7 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
               herdrel--machines nil))
       (setq herdrel--conn conn
             herdrel--state st
+            herdrel--removed-members nil
             herdrel--last-connection-error nil
             herdrel--core-id core-id
             herdrel--reconnect-attempt 0))
@@ -607,6 +711,7 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
     (ignore-errors (herdrel-state-unsubscribe herdrel--state)))
   (herdrel--shutdown-conn)
   (setq herdrel--state nil
+        herdrel--removed-members nil
         herdrel--core-id nil
         herdrel--connect-command nil
         herdrel--connect-env nil
@@ -632,10 +737,14 @@ Optional COMMAND overrides `(list (herdrel-transport-find-hc) \"connect\")'."
 (defun herdrel-refresh-doc ()
   "Fetch the latest `herdrel' logical-group document from Core."
   (when (herdrel-connected-p)
-    (let ((res (herdrel-state-doc-get herdrel--conn herdrel-document-name)))
-      (herdrel--cache-doc res)
-      (run-hooks 'herdrel-ui-refresh-hook)
-      herdrel--doc)))
+    (let* ((state herdrel--state)
+           (name herdrel-document-name)
+           (res (herdrel-state-doc-get herdrel--conn name)))
+      (when (and (eq state herdrel--state) (equal name herdrel-document-name))
+        (herdrel--cache-doc res)
+        (herdrel--check-missing-members state herdrel--doc)
+        (run-hooks 'herdrel-ui-refresh-hook)
+        herdrel--doc))))
 
 ;;;###autoload
 (defun herdrel-refresh-machines ()
