@@ -252,8 +252,11 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
     (if (sequencep gs) (append gs nil) nil)))
 
 (defun herdrel-group-names ()
-  "Return list of logical group names."
-  (mapcar (lambda (g) (plist-get g :name)) (herdrel-groups)))
+  "Return stored group names followed by additional groups of live terminals."
+  (delete-dups
+   (append (mapcar (lambda (g) (plist-get g :name)) (herdrel-groups))
+           (delq nil (mapcar (lambda (rec) (herdrel-terminal-field rec 'group))
+                             (herdrel-terminals :live t))))))
 
 (defun herdrel--update-doc (transform-fn)
   "Apply TRANSFORM-FN to the `herdrel' document via CAS and update local cache."
@@ -261,9 +264,7 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
   (when (equal herdrel-document-name "herdr-app")
     (user-error "The herdr-app document is reserved for Herdr App"))
   (let ((res (herdrel-state-doc-cas-update
-              herdrel--conn herdrel-document-name
-              (lambda (cur)
-                (funcall transform-fn (or cur '(:groups [])))))))
+              herdrel--conn herdrel-document-name transform-fn :skip-unchanged t)))
     (herdrel--cache-doc res)
     (run-hooks 'herdrel-ui-refresh-hook)
     herdrel--doc))
@@ -278,41 +279,79 @@ When FORCE is non-nil, pass `:force t' to bypass busy-input guards."
        (let ((groups (append (plist-get doc :groups) nil)))
          (unless (seq-some (lambda (g) (equal (plist-get g :name) clean)) groups)
            (setq groups (append groups (list (list :name clean :terminals [])))))
-         (list :groups (vconcat groups)))))))
+         (plist-put (copy-sequence doc) :groups (vconcat groups)))))))
 
-(defun herdrel--relabel-group (action old-name new-value)
-  "Apply ACTION to live terminals labeled OLD-NAME, setting NEW-VALUE."
-  (when herdrel--state
-    (dolist (rec (herdrel-state-terminals-list herdrel--state t))
-      (when (equal (herdrel-state-label rec "herdrel.group") old-name)
-        (herdrel-rpc-async-request
-         herdrel--conn 'terminal.label
-         (herdrel--label-params action (plist-get rec :address)
-                                (list :herdrel.group new-value)))))))
+(defun herdrel--group-selection (name doc)
+  "Return (STORED-GROUP . LIVE-ADDRESSES) for NAME resolved against DOC."
+  (cons (seq-find (lambda (g) (equal (plist-get g :name) name))
+                  (plist-get doc :groups))
+        (cl-loop for rec in (herdrel-terminals :live t)
+                 when (equal (herdrel-state--terminal-group rec doc) name)
+                 collect (plist-get rec :address))))
+
+(defun herdrel--rename-group-in-doc (doc stored live new-name)
+  "Rename STORED and include LIVE addresses under NEW-NAME in a copy of DOC.
+If the destination already exists, preserve its members and metadata."
+  (let* ((groups (append (plist-get doc :groups) nil))
+         (target (seq-find (lambda (g) (equal (plist-get g :name) new-name)) groups))
+         (original (or target stored))
+         (members (append (plist-get target :terminals) (plist-get stored :terminals)
+                          (copy-sequence live)))
+         (renamed (plist-put (copy-sequence original) :name new-name)))
+    (setq renamed (plist-put renamed :terminals (vconcat (delete-dups members))))
+    (when (and target stored)
+      (setq groups (remove stored groups)))
+    (plist-put (copy-sequence doc) :groups
+               (if original
+                   (vconcat (cl-substitute renamed original groups :test #'equal))
+                 (vconcat groups (vector renamed))))))
+
+(defun herdrel--write-group-label (action address name)
+  "Publish NAME or a clear for ADDRESS after committing group ACTION."
+  (let ((state herdrel--state))
+    (cl-labels ((failed (reason)
+                  (when (eq state herdrel--state)
+                    (display-warning
+                     'herdrel (format "Group saved, but label update for %s failed: %s"
+                                      address reason)))))
+      (herdrel-rpc-async-request
+       herdrel--conn 'terminal.label
+       (herdrel--label-params action address (list :herdrel.group (or name "")))
+       :error-fn (lambda (err) (failed (or (and (listp err) (plist-get err :message)) err)))
+       :timeout-fn (lambda () (failed "timeout"))))))
+
+(defun herdrel--change-group (name new-name)
+  "Rename NAME to NEW-NAME, or delete it when NEW-NAME is nil.
+Freeze the selection before any writes.  Recheck it on every CAS attempt."
+  (herdrel-ensure-connected)
+  (let* ((selection (herdrel--group-selection name herdrel--doc))
+         (stored (car selection))
+         (live (cdr selection))
+         (action (if new-name 'rename-group 'delete-group)))
+    (unless (or stored live) (user-error "No such group: %s" name))
+    (herdrel--update-doc
+     (lambda (doc)
+       (unless (equal selection (herdrel--group-selection name doc))
+         (herdrel-refresh-doc)
+         (user-error "Group %s changed, review its members and retry" name))
+       (cond
+        (new-name (herdrel--rename-group-in-doc doc stored live new-name))
+        (stored (plist-put (copy-sequence doc) :groups (remove stored (plist-get doc :groups))))
+        (t doc))))
+    (dolist (addr live)
+      (herdrel--write-group-label action addr new-name))))
 
 (defun herdrel-group-rename (old-name new-name)
   "Rename logical group OLD-NAME to NEW-NAME and update matching terminal labels."
   (let ((clean (string-trim new-name)))
     (when (string-empty-p clean)
       (user-error "New group name cannot be empty"))
-    (herdrel--update-doc
-     (lambda (doc)
-       (list :groups
-             (vconcat (mapcar (lambda (g)
-                                (if (equal (plist-get g :name) old-name)
-                                    (list :name clean :terminals (plist-get g :terminals))
-                                  g))
-                              (append (plist-get doc :groups) nil))))))
-    (herdrel--relabel-group 'rename-group old-name clean)))
+    (unless (equal old-name clean)
+      (herdrel--change-group old-name clean))))
 
 (defun herdrel-group-delete (name)
   "Remove logical group NAME from the `herdrel' document (terminals keep running)."
-  (herdrel--update-doc
-   (lambda (doc)
-     (list :groups
-           (vconcat (seq-remove (lambda (g) (equal (plist-get g :name) name))
-                                (append (plist-get doc :groups) nil))))))
-  (herdrel--relabel-group 'delete-group name ""))
+  (herdrel--change-group name nil))
 
 (defun herdrel-terminal-set-group (address group)
   "Assign terminal ADDRESS to logical GROUP.
@@ -335,14 +374,12 @@ the derived `herdrel.group' label after the document write succeeds."
                     (when (and clean (equal gname clean))
                       (setq found t
                             terms (append terms (list address))))
-                    (list :name gname :terminals (vconcat terms))))
+                    (plist-put (copy-sequence g) :terminals (vconcat terms))))
                 (append (plist-get doc :groups) nil))))
          (when (and clean (not found))
            (setq groups (append groups (list (list :name clean :terminals (vector address))))))
-         (list :groups (vconcat groups)))))
-    (herdrel-rpc-async-request
-     herdrel--conn 'terminal.label
-     (herdrel--label-params 'set-group address (list :herdrel.group (or clean ""))))))
+         (plist-put (copy-sequence doc) :groups (vconcat groups)))))
+    (herdrel--write-group-label 'set-group address clean)))
 
 ;;; Writable terminal fields
 

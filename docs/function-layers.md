@@ -37,7 +37,7 @@ do not prompt or select a target from the row at point.
 
 | Task | Public functions |
 | --- | --- |
-| Query cached terminals | `herdrel-terminals`, `herdrel-terminal-field` |
+| Query cached terminals | `herdrel-terminals`, `herdrel-terminal-field`, [`herdrel-terminal-label`](configuration.md#reading-terminal-labels) |
 | Write terminal fields | `herdrel-terminal-set-field` |
 | Build outgoing labels without sending a request | [`herdrel-build-labels`](configuration.md#custom-terminal-labels) |
 | Launch and attach | `herdrel-create-terminal`, `herdrel-open-terminal`, `herdrel-list-templates` |
@@ -73,6 +73,8 @@ so guard a possibly missing address before taking the first record.
 [State](../herdrel-state.el) provides `herdrel-terminal-field`. Treat its
 input records as read-only. Query the cache again after Core delivers a
 label change. The group document cache updates on a successful write.
+`herdrel-groups` returns stored groups. `herdrel-group-names` includes
+those names and any additional groups resolved from live terminals.
 
 | Writable field | Accepted values | Effect |
 | --- | --- | --- |

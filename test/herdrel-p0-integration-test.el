@@ -16,7 +16,7 @@
 (require 'herdrel-rpc)
 (require 'herdrel-state)
 (require 'herdrel-vt)
-(require 'herdrel-session)
+(require 'herdrel-core)
 
 (defmacro herdrel-test-with-isolated-core (conn-var &rest body)
   "Start an isolated `hc connect' Core session, bind CONN-VAR, run BODY, clean up.
@@ -171,6 +171,52 @@ Honors `HERDREL_TEST_HC' env var when testing against a specific Core binary."
                 (should (equal herdrel--doc
                                (plist-get (herdrel-state-doc-get other "herdrel") :value))))))
         (herdrel-disconnect)))))
+
+(ert-deftest herdrel-int-label-reader-two-clients ()
+  "Use two clients to verify read-only discovery, assignment, rename and clear."
+  (herdrel-test-with-isolated-core herdrel--conn
+    (let* ((herdrel--state (herdrel-state-create))
+           (herdrel--doc nil) (herdrel--doc-version 0)
+           (herdrel--buffers (make-hash-table :test 'equal))
+           (herdrel-ui-refresh-hook nil)
+           (herdrel-label-reader-function
+            (lambda (rec) (list :group (herdrel-terminal-label rec "example.team"))))
+           (herdrel-label-filter-function
+            (lambda (_action _addr labels)
+              (plist-put labels :example.team (plist-get labels :herdrel.group))))
+           (hc (or (getenv "HERDREL_TEST_HC") (herdrel-transport-find-hc)))
+           (other (herdrel-rpc-connect :name "other" :command (list hc "connect"))))
+      (unwind-protect
+          (cl-labels
+              ((launch ()
+                 (plist-get (herdrel-rpc-request
+                             other 'terminal.run
+                             '(:argv ["/bin/sh" "-c" "sleep 30"] :size (:cols 80 :rows 24)
+                               :labels (:example.team "Backend"))) :address))
+               (team (addr)
+                 (herdrel-terminal-label (herdrel-state-terminal herdrel--state addr)
+                                         "example.team"))
+               (membership ()
+                 (plist-get (herdrel-state-doc-get other "herdrel") :value)))
+            (let ((a (launch)) (b (launch)))
+              (herdrel-state-subscribe herdrel--state herdrel--conn)
+              (should (equal (herdrel-group-names) '("Backend")))
+              (should-not (membership))
+              (herdrel-terminal-set-group a "Frontend")
+              (should (herdrel-test--wait-until (lambda () (equal (team a) "Frontend"))))
+              (should (equal (plist-get (aref (plist-get (membership) :groups) 0) :terminals)
+                             (vector a)))
+              (herdrel-group-rename "Backend" "API")
+              (should (herdrel-test--wait-until (lambda () (equal (team b) "API"))))
+              (should (equal (team a) "Frontend"))
+              (should (equal (plist-get (aref (plist-get (membership) :groups) 1) :terminals)
+                             (vector b)))
+              (herdrel-terminal-set-group b nil)
+              (should (herdrel-test--wait-until (lambda () (null (team b)))))
+              (should (equal (herdrel-group-names) '("Frontend" "API")))
+              (should (equal (plist-get (aref (plist-get (membership) :groups) 1) :terminals) []))
+              (should (= (plist-get (herdrel-state-doc-get other "herdr-app") :version) 0))))
+        (jsonrpc-shutdown other)))))
 
 ;;; =====================================================================
 ;;; P0.3 Live Integration: VT Attach, AUTOMATIC_INPUT, Flood Backpressure, Observe, Detach

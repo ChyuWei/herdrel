@@ -74,6 +74,20 @@ and press `RET` to work in that terminal or `o` to watch it read-only.
 Both clients share the running program, pins and read state. Assigning a
 Herdrel group in Emacs does not move the terminal in the App.
 
+**Can I group terminals by App space in Emacs?** A [label reader](configuration.md#reading-terminal-labels)
+can map known space IDs to names. Replace the example ID with one from
+your own session. Terminals from all tabs in that space appear together.
+
+```elisp
+(setq herdrel-label-reader-function
+      (lambda (record)
+        (when (equal (herdrel-terminal-label record "herdr.space") "SPACE-ID")
+          '(:group "Backend"))))
+```
+
+This mapping only reads labels. Herdrel does not need the App's layout
+document or a desktop client to use it.
+
 **Can I start a terminal in Emacs and have it appear in an App tab?**
 You can experiment with a [label filter](configuration.md#custom-terminal-labels).
 With the App open, run `herdr-app ls` to find the IDs of an existing space

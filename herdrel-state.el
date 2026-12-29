@@ -121,11 +121,52 @@ Listeners should refetch watched documents after this fires.")
 
 ;;; Helpers for plist records & labels
 
-(defun herdrel-state-label (record key)
-  "Read label KEY (string, e.g. \"herdr.seen\") from terminal RECORD plist."
-  (when-let* ((labels (plist-get record :labels)))
-    (let ((sym (intern (concat ":" key))))
-      (plist-get labels sym))))
+(defcustom herdrel-label-reader-function nil
+  "Optional function supplying group and name fallbacks from a live record.
+Called with one read-only terminal record.  Return nil or a plist with
+optional :group and :name strings.  Use `herdrel-terminal-label' to read
+labels.  The function can run repeatedly during display and completion,
+so keep it pure and avoid I/O.  Explicit Herdrel values take priority.
+For outgoing label changes see `herdrel-label-filter-function'."
+  :type '(choice (const :tag "Disabled" nil) function)
+  :group 'herdrel)
+
+(defvar herdrel-state--warned-reader nil
+  "Last reader and definition paired with the error types already reported.")
+
+(defun herdrel-terminal-label (record key)
+  "Read label KEY (string, e.g. \"herdr.seen\") from terminal RECORD plist.
+Return nil if KEY is absent or is not a string."
+  (when-let* (((stringp key))
+              (labels (plist-get record :labels)))
+    (plist-get labels (intern-soft (concat ":" key)))))
+
+(defalias 'herdrel-state-label #'herdrel-terminal-label)
+
+(defun herdrel-state--reader-field (record field)
+  "Return the label reader's fallback for FIELD on live RECORD."
+  (when (and herdrel-label-reader-function (equal (plist-get record :state) "live"))
+    (let ((reader herdrel-label-reader-function)
+          (herdrel-label-reader-function nil))
+      (condition-case err
+          (let ((result (funcall reader (copy-tree record t))))
+            (unless (and (proper-list-p result)
+                         (zerop (% (length result) 2))
+                         (cl-loop for (key value) on result by #'cddr
+                                  always (and (memq key '(:group :name))
+                                              (or (null value) (stringp value)))))
+              (error "Expected nil or a plist of :group and :name strings"))
+            (when-let* ((value (plist-get result field)))
+              (herdrel--nonempty (string-trim value))))
+        (error
+         (let ((key (list reader (and (symbolp reader) (symbol-function reader)))))
+           (unless (equal key (car herdrel-state--warned-reader))
+             (setq herdrel-state--warned-reader (list key)))
+           (unless (memq (car err) (cdr herdrel-state--warned-reader))
+             (push (car err) (cdr herdrel-state--warned-reader))
+             (display-warning 'herdrel (format "Ignoring label reader result: %s"
+                                               (error-message-string err)))))
+         nil)))))
 
 (defvar herdrel--doc nil "Cached `herdrel' document value plist.")
 
@@ -138,18 +179,16 @@ Listeners should refetch watched documents after this fires.")
   (when (and (stringp address) (string-match "\\`\\([^/]+\\)/" address))
     (match-string 1 address)))
 
-(defun herdrel-state--terminal-group (record)
-  "Return logical group name for RECORD.
-When the `herdrel' Core document has been loaded, it is authoritative.
-Falls back to the derived `herdrel.group' label only if no document is loaded."
-  (let ((addr (plist-get record :address)))
-    (if herdrel--doc
-        (when-let* ((g (and addr
-                            (seq-find (lambda (g)
-                                        (seq-position (plist-get g :terminals) addr #'equal))
-                                      (plist-get herdrel--doc :groups)))))
-          (plist-get g :name))
-      (herdrel-state-label record "herdrel.group"))))
+(defun herdrel-state--terminal-group (record doc)
+  "Resolve RECORD's group against DOC before consulting the label reader.
+Use the `herdrel.group' mirror only while DOC is unavailable."
+  (let* ((addr (plist-get record :address))
+         (group (and addr (seq-find (lambda (g)
+                                      (seq-contains-p (plist-get g :terminals) addr #'equal))
+                                    (plist-get doc :groups)))))
+    (or (herdrel--nonempty (if doc (plist-get group :name)
+                             (herdrel-terminal-label record "herdrel.group")))
+        (herdrel-state--reader-field record :group))))
 
 (defun herdrel-state--terminal-cwd (record)
   "Return the foreground directory of RECORD or its launch directory."
@@ -215,8 +254,9 @@ A terminal is unread when its derived status is \"done\"."
     ('unread (equal (herdrel-state--status-word record) "done"))
     ('pinned (and (herdrel--nonempty (herdrel-state-label record "herdr.pinned")) t))
     ('machine (herdrel-address-machine (plist-get record :address)))
-    ('group (herdrel--nonempty (herdrel-state--terminal-group record)))
+    ('group (herdrel-state--terminal-group record herdrel--doc))
     ('name (or (herdrel--nonempty (herdrel-state-label record "herdrel.name"))
+               (herdrel-state--reader-field record :name)
                (herdrel--nonempty (plist-get record :name))))
     ((or 'agent 'program)
      (let* ((status (plist-get record :status))
@@ -526,11 +566,12 @@ Returns plist (:value VALUE :version VERSION)."
     (herdrel-rpc-request conn 'doc.get params)))
 
 (cl-defun herdrel-state-doc-cas-update (conn name transform-fn
-                                             &key on (max-retries 5))
+                                             &key on (max-retries 5) skip-unchanged)
   "Atomically update Core document NAME over CONN via optimistic CAS retry loop.
 TRANSFORM-FN is called with the current `:value' (nil if unwritten) and
 returns the new value to store.  Keyword ON optionally targets a remote
-machine; MAX-RETRIES (default 5) limits retries on Core `conflict' errors.
+machine.  MAX-RETRIES (default 5) limits retries on Core `conflict' errors.
+With SKIP-UNCHANGED, return the current document if its value is unchanged.
 Returns plist (:value NEW-VALUE :version VERSION)."
   (let ((retries (or max-retries 5))
         (attempt 0)
@@ -540,6 +581,8 @@ Returns plist (:value NEW-VALUE :version VERSION)."
              (ver (plist-get cur :version))
              (new-val (funcall transform-fn (plist-get cur :value)))
              (params (list :name name :value new-val :version ver)))
+        (when (and skip-unchanged (equal new-val (plist-get cur :value)))
+          (cl-return-from herdrel-state-doc-cas-update cur))
         (when on (setq params (plist-put params :on on)))
         (condition-case err
             (let ((res (herdrel-rpc-request conn 'doc.set params)))
