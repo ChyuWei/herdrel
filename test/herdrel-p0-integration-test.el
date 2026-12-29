@@ -16,6 +16,7 @@
 (require 'herdrel-rpc)
 (require 'herdrel-state)
 (require 'herdrel-vt)
+(require 'herdrel-session)
 
 (defmacro herdrel-test-with-isolated-core (conn-var &rest body)
   "Start an isolated `hc connect' Core session, bind CONN-VAR, run BODY, clean up.
@@ -122,6 +123,54 @@ Honors `HERDREL_TEST_HC' env var when testing against a specific Core binary."
           (should (eq (plist-get rec :reported) t))))
 
       (herdrel-state-unsubscribe st))))
+
+(ert-deftest herdrel-int-group-removal-by-another-client ()
+  "Reconcile online and offline removals against the persisted document."
+  (herdrel-test-with-isolated-core other
+    (let* ((command (list (or (getenv "HERDREL_TEST_HC") (herdrel-transport-find-hc))
+                          "connect"))
+           (herdrel--conn nil) (herdrel--state nil) (herdrel--core-id nil)
+           (herdrel--doc nil) (herdrel--doc-version 0)
+           (herdrel--manual-disconnect nil) (herdrel--removed-members nil)
+           (herdrel--machines nil) (herdrel--connect-command nil) (herdrel--connect-env nil)
+           (herdrel--seen-written (make-hash-table :test 'equal))
+           (herdrel--last-status (make-hash-table :test 'equal))
+           (herdrel--buffers (make-hash-table :test 'equal))
+           (herdrel-auto-reconnect nil)
+           (addresses
+            (cl-loop repeat 2 collect
+                     (plist-get (herdrel-rpc-request
+                                 other 'terminal.run
+                                 '(:argv ["/bin/sh" "-c" "exit 0"] :size (:cols 80 :rows 24)))
+                                :address))))
+      (unwind-protect
+          (progn
+            (herdrel-state-doc-cas-update
+             other "herdrel"
+             (lambda (_)
+               (list :groups (vector (list :name "work" :terminals (vconcat addresses))))))
+            (herdrel-connect command)
+            (should (herdrel-test--wait-until
+                     (lambda ()
+                       (seq-every-p
+                        (lambda (addr)
+                          (equal (plist-get (herdrel-state-terminal herdrel--state addr) :state)
+                                 "finished"))
+                        addresses))))
+            (dolist (addr addresses)
+              (let* ((offline (equal addr (cadr addresses)))
+                     (remaining (if offline [] (vector (cadr addresses)))))
+                (when offline (herdrel-disconnect))
+                (herdrel-rpc-request other 'terminal.rm (list :terminal addr))
+                (when offline (herdrel-connect command))
+                (should (herdrel-test--wait-until
+                         (lambda ()
+                           (let ((group (elt (plist-get herdrel--doc :groups) 0)))
+                             (and (equal (plist-get group :name) "work")
+                                  (equal (plist-get group :terminals) remaining))))))
+                (should (equal herdrel--doc
+                               (plist-get (herdrel-state-doc-get other "herdrel") :value))))))
+        (herdrel-disconnect)))))
 
 ;;; =====================================================================
 ;;; P0.3 Live Integration: VT Attach, AUTOMATIC_INPUT, Flood Backpressure, Observe, Detach
