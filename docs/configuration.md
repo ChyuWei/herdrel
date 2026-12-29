@@ -23,7 +23,8 @@ All optional features are opt-in and built on Emacs's own extension points.
 | `herdrel-rpc-log-size` | `200000` | Maximum characters in the hidden RPC log. Set to `0` before connecting to stop recording. View recorded events with `M-x herdrel-show-events`. |
 | `herdrel-reconnect-delays` | `'(1 2 4 8 15 30)` | Backoff schedule (seconds) for reconnect attempts |
 | `herdrel-document-name` | `"herdrel"` | Core document name for logical groups (never set to `"herdr-app"`) |
-| `herdrel-label-filter-function` | `nil` | [Filter outgoing terminal labels](#custom-terminal-labels) with `(ACTION ADDRESS LABELS)`. |
+| `herdrel-label-reader-function` | `nil` | [Read group and name fallbacks](#reading-terminal-labels) from a live terminal record. |
+| `herdrel-label-filter-function` | `nil` | [Filter outgoing terminal labels](#writing-terminal-labels) with `(ACTION ADDRESS LABELS)`. |
 | `herdrel-default-env` | `(:TERM "xterm-256color" :COLORTERM "truecolor" :TERM_PROGRAM "herdr")` | Default environment variables passed to `terminal.run` (`COLORFGBG` is auto-added from theme background) |
 | `herdrel-open-terminal-display` | `'same-window` | How `herdrel-open-terminal` displays unshown terminals: `'same-window`, `'fullscreen`, or `'default` (always reuses visible windows and respects `display-buffer-alist`) |
 | `herdrel-status-change-hook` | `nil` | Called with `(ADDRESS OLD-STATUS NEW-STATUS RECORD)` on OSC 7501 changes |
@@ -190,8 +191,8 @@ Buffer names skip missing fields. An empty label falls back to the terminal addr
 | --- | --- | --- |
 | `address` | Both | Core terminal address, such as `t7` or `box/t7`. Use this with `hc send` on the same Core. |
 | `machine` | Both | Prefix of a remote address (`box` in `box/t7`). Empty for local terminals. |
-| `group` | Both | Group in the `herdrel` document. The `herdrel.group` label is used only when the document is unavailable. |
-| `name` | Both | User-assigned name. Herdrel alias (`r`, stored in `herdrel.name`) → Core `name`. |
+| `group` | Both | Explicit membership → reader's group. While the document is unavailable, `herdrel.group` stands in for explicit membership. |
+| `name` | Both | Herdrel alias (`r`, stored in `herdrel.name`) → reader's name → Core `name`. |
 | `title` | Both | Live terminal title set by the running program (Core `title`). |
 | `program` | Both | [Recognized application](#program-recognition) with a display name such as `Claude Code`. |
 | `agent` | Both | Exact identity reported via OSC 7501 (`status.app`) → `program`. A shell can therefore show `zsh`. |
@@ -218,6 +219,46 @@ A manual `rename-buffer` takes precedence.
 
 ## Custom terminal labels
 
+The optional reader and filter work independently. Both default to `nil`.
+They exchange terminal labels. [Herdrel writes only its own group document](terminal-labels-and-groups.md#design-goal).
+If you change `herdrel-document-name`, choose a name reserved for Herdrel.
+Other clients may still respond to the labels your filter writes.
+
+### Reading terminal labels
+
+To show terminals created by another client in Herdrel groups, supply a
+function that reads a cached live record and returns a plist. Both fields
+are optional. For example, a terminal with `example.team=Backend` appears
+in Backend and can be opened with `M-x herdrel-restore-group`.
+
+```elisp
+(defun my-herdrel-read-labels (record)
+  (list :group (herdrel-terminal-label record "example.team")
+        :name  (herdrel-terminal-label record "example.alias")))
+
+(setq herdrel-label-reader-function #'my-herdrel-read-labels)
+```
+
+Keep the reader pure. Display and completion may call it repeatedly.
+Return `nil` to skip a record. Blank strings are ignored. If the reader
+signals an error or returns a malformed plist, Herdrel falls back to its
+own fields and warns once per error type for that reader definition.
+Finished terminals skip the reader.
+
+Browsing and restoring leave inferred membership out of the document.
+Press `m` to store an explicit group or `r` to set an alias. Clearing an
+override can reveal the reader's value again. A group rename stores all
+its members, including live terminals found through the reader. Renaming
+to an existing group combines the two groups. A group
+deletion clears the group label on those live terminals. Equal names
+share a group across machines, so include a machine prefix in the reader
+if you want to keep them separate.
+
+Use the filter below to mirror group changes and clears to the same
+`example.team` key. See the [two-client example](terminal-labels-and-groups.md#example-across-two-clients).
+
+### Writing terminal labels
+
 Use `herdrel-label-filter-function` to add, change or omit labels in a single
 Core request. For example, a dashboard can read `example.team` to group terminals
 by their Herdrel group. This filter also clears the label when a terminal
@@ -231,7 +272,7 @@ with `herdrel-build-labels` before enabling a filter.
 | Key | What changing it affects |
 | --- | --- |
 | `herdrel.client` | Marks terminals launched by Herdrel as `emacs`. Changing it can hide their origin from tools that use this marker. |
-| `herdrel.name` | Overrides the displayed terminal name. Clearing it reveals the Core name. |
+| `herdrel.name` | Overrides the displayed terminal name. Clearing it reveals the reader's name or the Core name. |
 | `herdrel.group` | Mirrors membership in the `herdrel` document. Changing the label alone can leave other clients showing a different group. |
 | `herdr.seen` | Records the last turn read. Changing it can hide unread work or mark it unread again across clients. |
 | `herdr.pinned` | A nonempty value pins the terminal across clients. An empty string unpins it. |

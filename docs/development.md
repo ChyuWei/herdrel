@@ -39,5 +39,6 @@ compatibility regression.
 
 - [Architecture](architecture.md)
 - [Function layers](function-layers.md)
+- [Terminal labels and group membership across clients](terminal-labels-and-groups.md)
 - [Implementation history](implementation-history.md)
 - [VT backend evaluation](p0.1-vt-evaluation.md)
